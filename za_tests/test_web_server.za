@@ -31,7 +31,7 @@ println "✓ Caching and gzip enabled"
 # Test 3: Set up static serving rule
 println "\nTest 3: Setting up static serving rule"
 web_serve_path(handle, "s", "/static/(.*)", "/static/$1")
-web_serve_path(handle, "f", "/file-test", "serve_file")
+web_serve_path(handle, "f", "/file-test", "main::serve_file")
 println "✓ Static serving and file reply rules set"
 
 # Test 4: Set up proxy rule with rewrite
