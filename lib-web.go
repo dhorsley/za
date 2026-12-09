@@ -250,12 +250,36 @@ func writeResponse(w http.ResponseWriter, data []byte, use_gzip bool) {
 	}
 }
 
-func writeWebResponse(w http.ResponseWriter, resp web_response, use_gzip bool) {
+func writeWebResponse(w http.ResponseWriter, r *http.Request, resp web_response, use_gzip bool) {
 	for k, v := range resp.headers {
 		w.Header().Set(k, v)
 	}
 	for _, c := range resp.cookies {
 		w.Header().Add("Set-Cookie", c)
+	}
+
+	if resp.file_path != "" {
+		if resp.delete_after {
+			defer os.Remove(resp.file_path)
+		}
+		file, err := os.Open(resp.file_path)
+		if err != nil {
+			http.Error(w, "file response unavailable", http.StatusInternalServerError)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || info.IsDir() {
+			http.Error(w, "file response unavailable", http.StatusInternalServerError)
+			return
+		}
+		if resp.status != 0 && resp.status != http.StatusOK {
+			w.WriteHeader(resp.status)
+			io.Copy(w, file)
+			return
+		}
+		http.ServeContent(w, r, filepath.Base(resp.file_path), info.ModTime(), file)
+		return
 	}
 
 	status := resp.status
@@ -407,6 +431,27 @@ func webReplyFromMap(body string, options map[string]any) (web_response, error) 
 		}
 	}
 
+	return resp, nil
+}
+
+func webReplyFileFromMap(path string, options map[string]any) (web_response, error) {
+	resp, err := webReplyFromMap("", options)
+	if err != nil {
+		return resp, err
+	}
+	resp.file_path = path
+	if v, ok := options["delete_after"]; ok && v != nil {
+		switch b := v.(type) {
+		case bool:
+			resp.delete_after = b
+		case string:
+			resp.delete_after = b == "true" || b == "1"
+		case int:
+			resp.delete_after = b != 0
+		case int64:
+			resp.delete_after = b != 0
+		}
+	}
 	return resp, nil
 }
 
@@ -637,10 +682,12 @@ type webstruct struct {
 }
 
 type web_response struct {
-	body    string
-	status  int
-	headers map[string]string
-	cookies []string
+	body         string
+	status       int
+	headers      map[string]string
+	cookies      []string
+	file_path    string
+	delete_after bool
 }
 
 /// webRouter()
@@ -1061,7 +1108,7 @@ func webRouter(origW http.ResponseWriter, r *http.Request) {
 					http.NotFound(w, r)
 				default:
 					if resp, ok := first.(web_response); ok {
-						writeWebResponse(w, resp, use_gzip)
+						writeWebResponse(w, r, resp, use_gzip)
 					} else {
 						writeResponse(w, []byte(sf("%v", first)), use_gzip)
 					}
@@ -1205,7 +1252,7 @@ func buildWebLib() {
 	web_client = &http.Client{Transport: web_tr}
 
 	features["web"] = Feature{version: 1, category: "web"}
-	categories["web"] = []string{"web_download", "web_head", "web_get", "web_custom", "web_post", "web_raw_send", "web_serve_start", "web_serve_start_tls", "web_serve_stop", "web_serve_up", "web_serve_path", "web_serve_log_throttle", "web_display", "web_serve_decode", "web_reply", "web_serve_log", "web_max_clients", "net_interfaces", "html_escape", "html_unescape", "download", "web_cache_enable", "web_cache_max_size", "web_cache_max_age", "web_cache_cleanup_interval", "web_cache_max_memory", "web_cache_purge", "web_cache_stats", "web_gzip_enable"}
+	categories["web"] = []string{"web_download", "web_head", "web_get", "web_custom", "web_post", "web_raw_send", "web_serve_start", "web_serve_start_tls", "web_serve_stop", "web_serve_up", "web_serve_path", "web_serve_log_throttle", "web_display", "web_serve_decode", "web_reply", "web_reply_file", "web_serve_log", "web_max_clients", "net_interfaces", "html_escape", "html_unescape", "download", "web_cache_enable", "web_cache_max_size", "web_cache_max_age", "web_cache_cleanup_interval", "web_cache_max_memory", "web_cache_purge", "web_cache_stats", "web_gzip_enable"}
 
 	// listenandserve always fires off a server we don't fully control. The Serve() part returns a non-nil
 	// error under all circumstances. We'll have track handles against ip/port here.
@@ -1301,6 +1348,38 @@ func buildWebLib() {
 			return webReplyFromMap(body, converted)
 		default:
 			return nil, fmt.Errorf("web_reply: options must be a map")
+		}
+	}
+
+	slhelp["web_reply_file"] = LibHelp{in: "path[,options]", out: "web_response",
+		action: "Returns a structured web response that streams a file. Options match web_reply(), plus delete_after: true to remove the file after serving. File responses skip automatic gzip and support Range/HEAD through ServeContent.",
+	}
+	stdlib["web_reply_file"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("web_reply_file", args, 2,
+			"2", "string", "map",
+			"1", "string"); !ok {
+			return nil, err
+		}
+
+		path := str.TrimSpace(args[0].(string))
+		if path == "" {
+			return nil, fmt.Errorf("web_reply_file: path must not be empty")
+		}
+		if len(args) == 1 {
+			return web_response{file_path: path}, nil
+		}
+
+		switch opts := args[1].(type) {
+		case map[string]any:
+			return webReplyFileFromMap(path, opts)
+		case map[string]string:
+			converted := make(map[string]any, len(opts))
+			for k, v := range opts {
+				converted[k] = v
+			}
+			return webReplyFileFromMap(path, converted)
+		default:
+			return nil, fmt.Errorf("web_reply_file: options must be a map")
 		}
 	}
 

@@ -2,6 +2,14 @@
 
 println "=== Testing Web Server Features ==="
 
+def file_test_path()
+    return "/tmp/za-web-reply-file-" + as_string(pid()) + ".csv"
+end
+
+def serve_file(call)
+    return web_reply_file(file_test_path(), map(.headers map(.Content_Type "text/csv; charset=utf-8", .Content_Disposition "attachment; filename=\"test.csv\""), .delete_after true))
+end
+
 #logging on
 #logging web on
 #logging json on
@@ -23,7 +31,8 @@ println "✓ Caching and gzip enabled"
 # Test 3: Set up static serving rule
 println "\nTest 3: Setting up static serving rule"
 web_serve_path(handle, "s", "/static/(.*)", "/static/$1")
-println "✓ Static serving rule set"
+web_serve_path(handle, "f", "/file-test", "serve_file")
+println "✓ Static serving and file reply rules set"
 
 # Test 4: Set up proxy rule with rewrite
 println "\nTest 4: Setting up proxy rule with rewrite"
@@ -49,6 +58,28 @@ on response[2] != 200 do exit 1, "Request failed with status:", response[2]
 on response[0] ~ "httpbin" do exit 1, "Rewrite failed, got:", response[0]
 on response[1]["Content-Encoding"] != "gzip" do exit 1, "Gzip compression not applied"
 println "✓ Proxy, rewrite, and gzip working, response:", response[0]
+
+# Test 6b: File response streaming semantics
+println "\nTest 6b: Testing web_reply_file"
+write_file(file_test_path(), "a,b\n1,2\n")
+file_reply = web_custom("GET", "http://127.0.0.1:8080/file-test", map())
+on file_reply[2] != 200 do exit 1, "File reply failed:", file_reply[2]
+on file_reply[0] != "a,b\n1,2\n" do exit 1, "File reply body mismatch:", file_reply[0]
+on file_reply[1]["Content-Type"] != "text/csv; charset=utf-8" do exit 1, "File reply content type mismatch:", file_reply[1]
+on file_reply[1]["Content-Disposition"] != "attachment; filename=\"test.csv\"" do exit 1, "File reply disposition mismatch:", file_reply[1]
+on is_file(file_test_path()) do exit 1, "File reply did not delete after serving"
+write_file(file_test_path(), "a,b\n1,2\n")
+head_reply = web_custom("HEAD", "http://127.0.0.1:8080/file-test", map())
+on head_reply[2] != 200 do exit 1, "HEAD file reply failed:", head_reply[2]
+on is_file(file_test_path()) do exit 1, "HEAD file reply did not delete after serving"
+write_file(file_test_path(), "a,b\n1,2\n")
+range_reply = web_custom("GET", "http://127.0.0.1:8080/file-test", map(.Range "bytes=0-2"))
+on range_reply[2] != 206 do exit 1, "Range file reply failed:", range_reply[2]
+on range_reply[0] != "a,b" do exit 1, "Range file reply body mismatch:", range_reply[0]
+on is_file(file_test_path()) do exit 1, "Range file reply did not delete after serving"
+missing_reply = web_custom("GET", "http://127.0.0.1:8080/file-test", map())
+on missing_reply[2] != 500 do exit 1, "Missing file reply should return 500:", missing_reply[2]
+println "✓ File reply GET, HEAD, Range, cleanup and missing-file behavior working"
 
 # Test 7: Check cache stats
 println "\nTest 7: Checking cache stats"

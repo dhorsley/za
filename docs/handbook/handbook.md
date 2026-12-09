@@ -5091,10 +5091,10 @@ uuid_generate, uuid_parse, uuid_validate
 
 ## web
 
-**Functions (27):**
+**Functions (28):**
 
 
-download, html_escape, html_unescape, net_interfaces, web_cache_cleanup_interval, web_cache_enable, web_cache_max_age, web_cache_max_memory, web_cache_max_size, web_cache_purge, web_cache_stats, web_custom, web_display, web_download, web_get, web_gzip_enable, web_head, web_max_clients, web_post, web_raw_send, web_serve_decode, web_serve_log, web_serve_log_throttle, web_serve_path, web_serve_start, web_serve_stop, web_serve_up
+download, html_escape, html_unescape, net_interfaces, web_cache_cleanup_interval, web_cache_enable, web_cache_max_age, web_cache_max_memory, web_cache_max_size, web_cache_purge, web_cache_stats, web_custom, web_display, web_download, web_get, web_gzip_enable, web_head, web_max_clients, web_post, web_raw_send, web_reply, web_reply_file, web_serve_decode, web_serve_log, web_serve_log_throttle, web_serve_path, web_serve_start, web_serve_stop, web_serve_up
 
 
 **Commonly used (from examples/tests):**
@@ -5110,6 +5110,7 @@ download, html_escape, html_unescape, net_interfaces, web_cache_cleanup_interval
 - web_gzip_enable
 - web_display
 - web_custom
+- web_reply_file
 - web_cache_stats
 - web_cache_max_size
 
