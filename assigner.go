@@ -412,7 +412,7 @@ func handleFieldAssignment(lfs, rfs uint32, lident *[]Variable, varToken Token, 
     val := reflect.ValueOf(ts)
 
     if val.Kind() == reflect.Map {
-        vsetElement(nil, lfs, lident, varToken.tokText, fieldName, value)
+		vsetElement(getTok, lfs, lident, varToken.tokText, fieldName, value)
         // pf("setting map element %s\n",fieldName)
         return nil
     }
@@ -576,6 +576,20 @@ func (p *leparser) doAssign(lfs uint32, lident *[]Variable, rfs uint32, rident *
 		switch value.(type) {
 		case string:
 			value = interpolate(p.namespace, rfs, rident, value.(string))
+		}
+
+		// Qualified simple assignment: mod::name = value
+		if len(assignee) == 3 && assignee[1].tokType == SYM_DoubleColon && assignee[2].tokType == Identifier {
+			if sc := scopeForAlias(assignee[0].tokText); sc != nil && sc.has(assignee[2].tokText) {
+				if err := sc.set(assignee[2].tokText, value, p.staticState); err != nil {
+					panic(err)
+				}
+				return
+			}
+		}
+
+		if lfs != p.mident {
+			assignee, lident, _ = p.prepareStaticAssignee(assignee, lident)
 		}
 
 		la := len(assignee)
@@ -822,6 +836,17 @@ func (p *leparser) doAssign(lfs uint32, lident *[]Variable, rfs uint32, rident *
             }
         }
         assignee := tokens
+		if len(assignee) == 3 && assignee[1].tokType == SYM_DoubleColon && assignee[2].tokType == Identifier {
+			if sc := scopeForAlias(assignee[0].tokText); sc != nil && sc.has(assignee[2].tokText) {
+				if err := sc.set(assignee[2].tokText, valueToSet, p.staticState); err != nil {
+					panic(err)
+				}
+				continue
+			}
+		}
+		if lfs != p.mident {
+			assignee, lident, _ = p.prepareStaticAssignee(assignee, lident)
+		}
         la := len(assignee)
 
         if la == 1 { // a = val

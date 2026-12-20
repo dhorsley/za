@@ -79,6 +79,8 @@ const (
 	START_STATEMENTS
 	C_Var
 	C_Global
+	C_Const
+	C_Static
 	C_SetGlob
 	C_Init
 	C_In

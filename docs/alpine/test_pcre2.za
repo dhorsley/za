@@ -218,4 +218,19 @@ assert rx::reg_cache_size() > 0
 assert rx::reg_cache_size() <= 128
 
 println "  cache size, clear and limit ok"
+
+# ---------------------------------------------------------------------------
+# Alpine all-features smoke test: sqlite3 (go-sqlite3 via cgo)
+# ---------------------------------------------------------------------------
+set_env("ZA_DB_ENGINE", "sqlite3")
+dbh = db_init(":memory:")
+dbh.db_query("create table items (id integer, name text)")
+dbh.db_query("insert into items values (1, 'alpha'), (2, 'beta')")
+rows = dbh.db_query("select id, name from items order by id", map(.format "map"))
+assert len(rows) == 2
+assert rows[0]["id"] == 1 and rows[0]["name"] == "alpha"
+assert rows[1]["id"] == 2 and rows[1]["name"] == "beta"
+dbh.db_close()
+
+println "  features: sqlite3 ok"
 println "ALL PCRE2 FFI TESTS PASSED"

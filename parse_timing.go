@@ -196,7 +196,7 @@ var varTypeKeywords = map[int64]bool{
 func lhsBoundaryKeyword(tokType int64) bool {
 	switch tokType {
 	case C_On, C_If, C_While, C_For, C_Foreach, C_Return, C_Break, C_Continue,
-		C_Do, C_Then, C_To, C_In, C_Global, C_Var, C_With, C_Async:
+		C_Do, C_Then, C_To, C_In, C_Global, C_Var, C_Const, C_Static, C_With, C_Async:
 		return true
 	}
 	return false
@@ -309,8 +309,23 @@ func validateStatementShapes(phrases []Phrase) []string {
 
 		// var/global declarations: name slots must be real identifiers; a
 		// comma must be followed by another name, not a type.
-		if (first == C_Var || first == C_Global) && len(tks) > 1 {
-			decl := tks[1:]
+		if (first == C_Var || first == C_Global || first == C_Const || first == C_Static) && len(tks) > 1 {
+			declStart := 1
+			if first == C_Static {
+				if len(tks) < 2 {
+					errs = append(errs, fmt.Sprintf("STATIC requires a variable name or CONST at line %d", line))
+					continue
+				}
+				if tks[1].tokType == C_Const {
+					declStart = 2
+				} else if tks[1].tokType != Identifier {
+					errs = append(errs, fmt.Sprintf("STATIC declarations use `static name` or `static const name` at line %d", line))
+					continue
+				}
+			} else if first == C_Global && len(tks) > 1 && tks[1].tokType == C_Const {
+				declStart = 2
+			}
+			decl := tks[declStart:]
 			if _, msg := declNameSlotError(decl, tks[0].tokText, line); msg != "" {
 				errs = append(errs, msg)
 				continue
@@ -583,7 +598,7 @@ func validateStatementShapes(phrases []Phrase) []string {
 		// declared type (e.g. `var x int = 5`) legitimately sits before '='.
 		depth := 0
 		for i := 0; i < len(tks); i++ {
-			if first == C_Var || first == C_Global {
+			if first == C_Var || first == C_Global || first == C_Const || first == C_Static {
 				break
 			}
 			switch tks[i].tokType {

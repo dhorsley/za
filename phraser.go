@@ -755,8 +755,16 @@ func extractTypeHints(phrase Phrase, fs uint32) {
         return
     }
     switch phrase.Tokens[0].tokType {
-    case C_Var, C_Global:
-        extractVarTypeHints(phrase, fs)
+	case C_Var, C_Global, C_Const:
+		extractVarTypeHints(phrase, fs, 1)
+	case C_Static:
+		if len(phrase.Tokens) > 1 {
+			start := 1
+			if phrase.Tokens[1].tokType == C_Const {
+				start = 2
+			}
+			extractVarTypeHints(phrase, fs, start)
+		}
     case C_For:
         extractForTypeHints(phrase, fs)
     case Identifier:
@@ -770,14 +778,14 @@ func extractTypeHints(phrase Phrase, fs uint32) {
 // extractVarTypeHints parses  var a [, b, ...] [ [] ] type  declarations.
 // It mirrors the C_Var parser in actor.go: identifiers are names until we
 // expect a comma and see something else, then the remaining tokens are the type.
-func extractVarTypeHints(phrase Phrase, fs uint32) {
-    if len(phrase.Tokens) < 3 {
+func extractVarTypeHints(phrase Phrase, fs uint32, start int) {
+	if len(phrase.Tokens) < start+2 {
         return
     }
 
     names := []string{}
     expectingComma := false
-    c := 1
+	c := start
 
     for ; c < len(phrase.Tokens); c++ {
         tok := phrase.Tokens[c]

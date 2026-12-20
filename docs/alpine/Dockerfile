@@ -16,11 +16,11 @@ FROM alpine:3.20
 # pcre2 provides libpcre2-8.so.0, loaded by pcre2.mod.
 RUN apk add --no-cache libffi pcre2
 
-WORKDIR /opt/zascanner
+WORKDIR /opt/za
 
 COPY za /usr/local/bin/za
 RUN chmod 0755 /usr/local/bin/za
 
-COPY pcre2.mod test_pcre2.za /opt/zascanner/
+COPY pcre2.mod test_pcre2.za /opt/za/
 
-ENTRYPOINT ["/usr/local/bin/za", "-a", "/opt/zascanner/test_pcre2.za"]
+ENTRYPOINT ["/usr/local/bin/za", "-a", "/opt/za/test_pcre2.za"]

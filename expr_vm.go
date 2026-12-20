@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"math/big"
@@ -27,6 +28,9 @@ type ExprVM struct {
 
 	// sourceBase holds the original functionspace index where the bytecode was parsed.
 	sourceBase uint32
+	ctx         context.Context
+	staticState *staticLockState
+	scope       *moduleScope
 }
 
 // vmPool reuses VM instances to avoid allocation overhead in hot loops.
@@ -38,14 +42,24 @@ var vmPool = sync.Pool{
 	},
 }
 
-func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS uint32, withEnumName string, sourceLine int, ifDepth int32, onDoAction bool, sourceBase uint32) (result any, retErr error) {
+func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS uint32, withEnumName string, sourceLine int, ifDepth int32, onDoAction bool, sourceBase uint32, ctx context.Context, namespace string) (result any, retErr error) {
+	ctx, staticState := newStaticContext(ctx)
 	vm := vmPool.Get().(*ExprVM)
 	vm.sp = 0
 	vm.fs = fs
 	vm.ident = ident
 	vm.midentFS = midentFS
 	vm.pool = pool
-	vm.namespace = "main"
+	vm.ctx = ctx
+	vm.staticState = staticState
+	if namespace == "" {
+		namespace = basemodmap[sourceBase]
+	}
+	if namespace == "" {
+		namespace = "main"
+	}
+	vm.namespace = namespace
+	vm.scope = scopeForAlias(namespace)
 	vm.withEnumName = withEnumName
 	vm.ifDepth = ifDepth
 	vm.onDoAction = onDoAction
@@ -595,6 +609,12 @@ func (vm *ExprVM) resolveIdent(name string) (any, bool) {
 	if bin < uint64(len(*vm.ident)) && (*vm.ident)[bin].declared && (*vm.ident)[bin].IName == name {
 		return (*vm.ident)[bin].IValue, true
 	}
+	// Try module-scoped static binding (current module, then USE chain)
+	if atomic.LoadInt32(&hasAnyModuleScopes) != 0 {
+		if v, ok := lookupStaticWithScope(vm.scope, vm.namespace, name, vm.staticState); ok {
+			return v.IValue, true
+		}
+	}
 	// Try global
 	gbin := bind_int(vm.midentFS, name)
 	if gbin < uint64(len(mident)) && mident[gbin].declared && mident[gbin].IName == name {
@@ -630,7 +650,6 @@ func (vm *ExprVM) resolveIdent(name string) (any, bool) {
 	return nil, false
 }
 
-
 // storeLocal replicates the full vset() semantics inside the VM.
 func (vm *ExprVM) storeLocal(bin uint64, name string, val any) {
 	needLock := vm.fs < 3 && atomic.LoadInt32(&concurrent_funcs) > 0
@@ -650,6 +669,10 @@ func (vm *ExprVM) storeLocal(bin uint64, name string, val any) {
 	// Assignment-time type correction inside conditional blocks (loops may reassign)
 	if vm.ifDepth > 0 || vm.onDoAction {
 		val = maybeCorrectAssignmentType(name, val, vm.sourceBase)
+	}
+
+	if target.declared && target.readonly {
+		panic(fmt.Errorf("cannot assign to const binding '%s'", name))
 	}
 
 	if !target.declared {

@@ -1058,6 +1058,15 @@ func buildInternalLib() {
             return true, nil
         }
 
+		// Check module-scoped static variables/constants (qualified or current/USE chain)
+		if idx := strings.Index(constantName, "::"); idx > 0 {
+			if v, ok := lookupStaticInNamespace(constantName[:idx], constantName[idx+2:], nil); ok && v.declared {
+				return true, nil
+			}
+		} else if v, ok := lookupStaticCurrentOrUse(ns, constantName, nil); ok && v.declared {
+			return true, nil
+		}
+
         return false, nil
     }
 

@@ -583,6 +583,66 @@ end
 
 Without `@`, assignment targets local scope.
 
+### 6.4 Read-only bindings and module state (`const`, `static`)
+
+`const` declares a read-only binding. It requires an initializer and is
+shallow: reassigning the binding is an error, while mutable contents of a
+map/array/struct value can still be modified through the binding.
+
+```za
+const LIMIT = 10
+const MAX int = 100
+
+const cfg map = map(.mode "fast")
+cfg["mode"] = "safe"     # contents mutable
+# cfg = map()            # error: const binding
+```
+
+`static` declares persistent module-scoped state. It is valid at module top
+level and is shared by every function in that module for the lifetime of the
+process. `static` is mutable; `static const` is read-only. `static` is not
+allowed inside functions or in standalone scripts (use `global` for
+process-wide main state).
+
+```za
+# counter.mod
+static count int = 0
+static const STEP = 1
+static cache map
+
+def bump()
+    count = count + STEP
+    return count
+enddef
+```
+
+Other modules access static bindings through the module namespace, or bare
+after `USE +mod` for reads:
+
+```za
+MODULE "./counter.mod" AS counter
+println counter::bump()
+counter::count = 10       # external writes require the namespace (not const)
+println counter::count
+use +counter
+println count             # bare read through USE chain
+```
+
+`global const` creates a read-only process-wide binding:
+
+```za
+global const ROOT = "/opt/za"
+```
+
+Assignment to a declared module static (including `x = x + 1`, `x += 1`, and
+`x++`/`x--`) is automatically synchronized across async tasks. Reads of mutable
+statics and `static const` values are synchronized as appropriate, and
+`static const` bindings are immutable once initialized. Automatic locking is
+per assignment only: multi-statement invariants, mutating containers through
+an alias, FFI `mut` memory, and operations spanning `await` still require
+explicit named locks (`lock`/`unlock`/`trylock`). Do not pass a `const`
+binding as a `mut` FFI argument.
+
 ## 7. Typed declarations with `var`
 
 Za is dynamically typed by default. `var` is used when you want explicit intent:

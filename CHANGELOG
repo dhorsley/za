@@ -41,6 +41,33 @@ language changes
     - Syntax mirrors `var`: `global name[, name...] [size] type [= expr]`
     - test coverage: za_tests/test_global.za
 
+  * Added `const`, `global const`, and module-scoped `static` / `static const`
+    declarations.
+    - `const name [type] = expr`: read-only local binding; initializer required.
+    - `global const name [type] = expr`: process-wide read-only binding.
+    - `static name [type] [= expr]`: persistent mutable module-scoped binding.
+    - `static const name [type] = expr`: persistent read-only module-scoped binding.
+    - `static` / `static const` are only valid at module top level; `static var`
+      is rejected (syntax mirrors `global` / `global const`).
+    - `const` is shallow: reassignment and rebinding are rejected, while mutable
+      contents of a map/array/struct can still be modified through the binding.
+      Rejected operations include assignment, compound assignment, pre/post
+      inc/dec, `UNSET`, and `mut` FFI arguments.
+    - Module statics are keyed by canonical module path, persist for process
+      lifetime, and are shared by aliases/duplicate imports of the same module.
+    - In the owning module, functions access statics by bare name (local and
+      parameter bindings shadow them). Other modules access `mod::name`;
+      `USE +mod` enables bare reads, while external writes require the qualified
+      namespace form.
+    - Assignment expressions updating mutable statics/globals are automatically
+      synchronized with context-aware reentrant locking so updates such as
+      `x = x + 1`, `x += 1`, and `x++` are atomic; `static const` reads are
+      lock-free. Multi-statement invariants, aliased container mutations, FFI
+      `mut` memory, and `await` boundaries still require explicit named Za locks.
+    - `docs/alpine/pcre2.mod` migrated from namespaced `@` globals to module
+      `static` / `static const` state.
+    - test coverage: tests/static_const_test.go, tests/static_bench_test.go
+
   * `yield` / `emit` statements for async tasks (cooperative suspension + streaming).
     - `yield` parks the task until resumed; `yield v` publishes v on the task
       stream, then parks. `emit [v]` publishes without parking (nil heartbeat

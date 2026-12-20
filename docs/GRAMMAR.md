@@ -222,12 +222,31 @@ Runtime usage message: `VAR varname1 [,...varnameX] [optional_size] type [=expre
 A bare `var xyz` (no type) fails at runtime with `unknown data type requested 'main::'`
 but passes the syntax checker (`-zz`) — see tools/zzaudit/FINDINGS.md.
 
+### 3.2.1 `const`, `static`, and global const
+
+```
+const_decl       ::= "const" name_list [ type_spec ] "=" expression
+                    | "global" "const" name_list [ type_spec ] "=" expression
+static_decl      ::= "static" name_list [ type_spec ] [ "=" expression ]
+                    | "static" "const" name_list [ type_spec ] "=" expression
+```
+
+- `const` creates a read-only binding (shallow: container contents remain
+  mutable). The initializer is required.
+- `static` / `static const` are only valid at module top level and create
+  persistent module-scoped bindings shared by all functions in that module.
+- `global const` creates a process-wide read-only binding in the main scope.
+- Plain `var` and `const` at module top level remain transient locals of the
+  module-load call, not visible to module functions.
+- Static bindings are accessed as `mod::name` (writes require the qualified
+  form for external modules); `USE +mod` enables bare reads.
+
 ### 3.3 Statement keywords
 
 Keywords begin a statement when they appear at statement position:
 
 ```
-var, global, setglob, init, in, pause, help, nop, hist, debug, require, exit, version,
+var, global, const, static, setglob, init, in, pause, help, nop, hist, debug, require, exit, version,
 quiet, loud, unset, input, prompt, log, print, println, logging, cls, at, define,
 showdef, enddef, return, async, yield, emit, lib, module, namespace, use, while, endwhile,
 for, foreach, endfor, continue, break, if, else, endif, case, is, contains, has,

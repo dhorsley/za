@@ -118,6 +118,27 @@ if is_file("za")
     endif
 endif
 
+# Copy target artifacts after strip/upx so they match the processed binary.
+if is_file("za")
+    case tgt
+    is "arch"
+        { cp za za.arch }
+        on last()!=0 do "Note: Could not copy za.arch.".warning
+    is "alpine"
+        { cp za za.alpine }
+        on last()!=0 do "Note: Could not copy za.alpine.".warning
+    is "alpineffi"
+        { cp za za.alpine.ffi }
+        on last()!=0 do "Note: Could not copy za.alpine.ffi.".warning
+    is "libc"
+        { cp za za.dynamic }
+        on last()!=0 do "Note: Could not copy za.dynamic.".warning
+    is "noffi"
+        { cp za za.noffi }
+        on last()!=0 do "Note: Could not copy za.noffi.".warning
+    endcase
+endif
+
 
 # Determine if sudo is needed and available
 # Check if running as root (id -u returns 0)

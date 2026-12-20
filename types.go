@@ -173,6 +173,7 @@ type Variable struct {
     IKind         uint8
     ITyped        bool
     declared      bool
+    readonly      bool
 }
 
 // holds a Token which forms part of a Phrase.

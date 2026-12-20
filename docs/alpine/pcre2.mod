@@ -22,8 +22,10 @@
 #   reg_last_error()                       message from the last compile/match/substitute/group error
 #   reg_cache_size() / reg_cache_clear()   compiled-pattern cache inspection/clearing (capped at 128)
 #
-# The module is not internally synchronized. If calls can run concurrently
-# (async tasks), guard them with a named Za lock; see docs/alpine/README.md.
+# State uses module-scoped static variables/constants. Individual static
+# assignments are automatically locked, but multi-step cache operations and FFI
+# pointers still need an outer named Za lock for concurrent calls; see
+# docs/alpine/README.md.
 
 MODULE "libpcre2-8.so.0" AS pcre2
 
@@ -43,13 +45,13 @@ LIB pcre2::pcre2_jit_compile_8(code:pointer, options:uint) -> int
 enum pcre2_opts ( caseless=8, dotall=32, multiline=1024, ucp=131072, utf=524288 )
 
 # Private substitute option bits: PCRE2_SUBSTITUTE_GLOBAL, _OVERFLOW_LENGTH, _LITERAL
-@pcre2_f_global   = 256
-@pcre2_f_overflow = 4096
-@pcre2_f_literal  = 32768
+static const pcre2_f_global = 256
+static const pcre2_f_overflow = 4096
+static const pcre2_f_literal = 32768
 
-@pcre2_cache = map()
-@pcre2_cache_max = 128
-@pcre2_last_error = ""
+static pcre2_cache map = map()
+static const pcre2_cache_max = 128
+static pcre2_last_error string = ""
 
 def reg_last_error()
     return pcre2_last_error
@@ -64,7 +66,7 @@ def reg_cache_clear()
     foreach k in keys(pcre2_cache)
         pcre2::pcre2_code_free_8(pcre2_cache[k])
     endfor
-    @pcre2_cache = map()
+    pcre2_cache = map()
     return n
 enddef
 
@@ -110,7 +112,7 @@ def map_pcre1_flags(f)
 enddef
 
 def re_compile(pat, opts)
-    @pcre2_last_error = ""
+    pcre2_last_error = ""
     key = as_string(opts) + ":" + pat
     if pcre2_cache[key] != nil
         return pcre2_cache[key]
@@ -122,7 +124,7 @@ def re_compile(pat, opts)
     eo = c_alloc(8)
     code = pcre2::pcre2_compile_8(pat, len(pat), opts, ec, eo, c_null())
     if c_ptr_is_null(code)
-        @pcre2_last_error = "regex compile failed: " + re_error(c_get_int32(ec, 0)) + " at offset " + as_string(c_get_uint64(eo, 0))
+        pcre2_last_error = "regex compile failed: " + re_error(c_get_int32(ec, 0)) + " at offset " + as_string(c_get_uint64(eo, 0))
         c_free(ec)
         c_free(eo)
         return nil
@@ -131,12 +133,12 @@ def re_compile(pat, opts)
     c_free(eo)
     # Best-effort JIT; pcre2_match falls back to the interpreter when JIT is unavailable.
     pcre2::pcre2_jit_compile_8(code, 1)
-    @pcre2_cache[key] = code
+    pcre2_cache[key] = code
     return code
 enddef
 
 def reg_match_opt(sub, pat, opts)
-    @pcre2_last_error = ""
+    pcre2_last_error = ""
     if pat == ""
         return true
     endif
@@ -146,12 +148,12 @@ def reg_match_opt(sub, pat, opts)
     endif
     md = pcre2::pcre2_match_data_create_from_pattern_8(code, c_null())
     if c_ptr_is_null(md)
-        @pcre2_last_error = "regex match data allocation failed"
+        pcre2_last_error = "regex match data allocation failed"
         return false
     endif
     rc = pcre2::pcre2_match_8(code, sub, len(sub), 0, 0, md, c_null())
     if rc < -1
-        @pcre2_last_error = "regex match failed: " + re_error(rc)
+        pcre2_last_error = "regex match failed: " + re_error(rc)
     endif
     pcre2::pcre2_match_data_free_8(md)
     return rc >= 0
@@ -169,7 +171,7 @@ def reg_filter(sub, pat)
     endif
     md = pcre2::pcre2_match_data_create_from_pattern_8(code, c_null())
     if c_ptr_is_null(md)
-        @pcre2_last_error = "regex match data allocation failed"
+        pcre2_last_error = "regex match data allocation failed"
         return out
     endif
     pos = 0
@@ -177,7 +179,7 @@ def reg_filter(sub, pat)
         rc = pcre2::pcre2_match_8(code, sub, len(sub), pos, 0, md, c_null())
         if rc < 0
             if rc < -1
-                @pcre2_last_error = "regex match failed: " + re_error(rc)
+                pcre2_last_error = "regex match failed: " + re_error(rc)
             endif
             break
         endif
@@ -221,7 +223,7 @@ def re_replace_common(sub, pat, repl, opts, match_flags, literal_mode)
     if rc > 0
         result = c_ptr_to_string(out)
     else if rc < 0
-        @pcre2_last_error = "regex substitute failed: " + re_error(rc)
+        pcre2_last_error = "regex substitute failed: " + re_error(rc)
     endif
     c_free(out)
     c_free(outlen)
@@ -243,12 +245,12 @@ def reg_group(sub, pat, idx, opts=0)
     endif
     md = pcre2::pcre2_match_data_create_from_pattern_8(code, c_null())
     if c_ptr_is_null(md)
-        @pcre2_last_error = "regex match data allocation failed"
+        pcre2_last_error = "regex match data allocation failed"
         return ""
     endif
     rc = pcre2::pcre2_match_8(code, sub, len(sub), 0, 0, md, c_null())
     if rc < -1
-        @pcre2_last_error = "regex match failed: " + re_error(rc)
+        pcre2_last_error = "regex match failed: " + re_error(rc)
     endif
     result = ""
     if rc > idx and idx >= 0
@@ -270,7 +272,7 @@ def reg_group_named(sub, pat, name, opts=0)
     endif
     idx = pcre2::pcre2_substring_number_from_name_8(code, name)
     if idx < 0
-        @pcre2_last_error = "regex unknown group name: " + name
+        pcre2_last_error = "regex unknown group name: " + name
         return ""
     endif
     return reg_group(sub, pat, idx, opts)

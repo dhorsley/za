@@ -1221,13 +1221,27 @@ func (s *LSPServer) extractSymbols(uri string, content string) {
 						}
 					}
 				}
-			case lexer.C_Var, lexer.C_Global, lexer.C_SetGlob, lexer.C_Init:
+			case lexer.C_Var, lexer.C_Global, lexer.C_Const, lexer.C_SetGlob, lexer.C_Init:
 				if t+1 < len(toks) && toks[t+1].Kind == TokIdentifier {
 					name := toks[t+1].Text
 					doc.Symbols[name] = &Symbol{
 						Name:     name,
 						Kind:     "variable",
 						Location: SourceLocation{Line: line + 1, Column: toks[t+1].Start},
+						Type:     "variable",
+					}
+				}
+			case lexer.C_Static:
+				nameIdx := t + 1
+				if nameIdx < len(toks) && strings.EqualFold(toks[nameIdx].Text, "const") {
+					nameIdx++
+				}
+				if nameIdx < len(toks) && toks[nameIdx].Kind == TokIdentifier {
+					name := toks[nameIdx].Text
+					doc.Symbols[name] = &Symbol{
+						Name:     name,
+						Kind:     "variable",
+						Location: SourceLocation{Line: line + 1, Column: toks[nameIdx].Start},
 						Type:     "variable",
 					}
 				}
@@ -1347,7 +1361,7 @@ func (s *LSPServer) handleCompletion(msg *JSONRPCMessage) *JSONRPCMessage {
 	// Add keywords (filtered)
 	keywords := []string{"if", "else", "endif", "for", "foreach", "endfor", "while", "endwhile",
 		"def", "end", "struct", "endstruct", "enum", "case", "is", "contains", "try", "catch", "endtry",
-		"local", "global", "const", "return", "break", "continue", "then", "throws", "throw",
+		"local", "global", "const", "static", "return", "break", "continue", "then", "throws", "throw",
 		"yield", "emit"}
 	for _, kw := range keywords {
 		if prefix == "" || strings.HasPrefix(kw, prefixLower) {

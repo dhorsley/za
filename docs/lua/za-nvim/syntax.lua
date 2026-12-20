@@ -4,6 +4,9 @@ local M = {}
 local za_keywords = {
     -- Core statements
     "var",
+    "global",
+    "const",
+    "static",
     "setglob",
     "input",
     "define",

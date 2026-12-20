@@ -49,7 +49,7 @@ func showIdent(ident *[]Variable) {
 // Returns (result, error). Used for IF conditions.
 func evalExprOrVM(bc *phraseBytecode, tokens []Token, parser *leparser, ifs uint32, ident *[]Variable, sourceLine int16, label string) (any, error) {
 	if bc != nil && bc.compiled && !bc.isAssign {
-		result, err := runExprVM(bc.code, bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase)
+		result, err := runExprVM(bc.code, bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d %s error: %v\n", ifs, sourceLine, label, err)
@@ -66,7 +66,7 @@ func evalExprOrVM(bc *phraseBytecode, tokens []Token, parser *leparser, ifs uint
 // Returns (result bool, ok bool, condBC *phraseBytecode).
 func evalWhileCond(inbound *Phrase, etoks []Token, parser *leparser, ifs uint32, ident *[]Variable) (bool, bool, *phraseBytecode) {
 	if inbound.bc != nil && inbound.bc.compiled && !inbound.bc.isAssign {
-		result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase)
+		result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d while-condition error: %v\n", ifs, inbound.SourceLine, err)
@@ -96,7 +96,7 @@ func evalWhileCond(inbound *Phrase, etoks []Token, parser *leparser, ifs uint32,
 // Returns (result bool, ok bool).
 func evalEndwhileCond(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, sourceLine int16) (bool, bool) {
 	if cond.repeatCondBC != nil && cond.repeatCondBC.compiled && !cond.repeatCondBC.isAssign {
-		result, err := runExprVM(cond.repeatCondBC.code, cond.repeatCondBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase)
+		result, err := runExprVM(cond.repeatCondBC.code, cond.repeatCondBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d endwhile-condition error: %v\n", ifs, sourceLine, err)
@@ -126,7 +126,7 @@ func evalEndwhileCond(cond s_loop, parser *leparser, ifs uint32, ident *[]Variab
 // Returns true on success, false on error.
 func evalForAmend(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, sourceLine int16) bool {
 	if cond.repeatAmendmentBC != nil && cond.repeatAmendmentBC.compiled && !cond.repeatAmendmentBC.isAssign {
-		_, err := runExprVM(cond.repeatAmendmentBC.code, cond.repeatAmendmentBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase)
+		_, err := runExprVM(cond.repeatAmendmentBC.code, cond.repeatAmendmentBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d for-amendment error: %v\n", ifs, sourceLine, err)
@@ -144,7 +144,7 @@ func evalForAmend(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, 
 // Returns (result bool, ok bool).
 func evalForCond(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, sourceLine int16) (bool, bool) {
 	if cond.repeatCondBC != nil && cond.repeatCondBC.compiled && !cond.repeatCondBC.isAssign {
-		result, err := runExprVM(cond.repeatCondBC.code, cond.repeatCondBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase)
+		result, err := runExprVM(cond.repeatCondBC.code, cond.repeatCondBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d for-condition error: %v\n", ifs, sourceLine, err)
@@ -174,7 +174,7 @@ func evalForCond(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, s
 func evalDefaultCase(inbound *Phrase, parser *leparser, ifs uint32, ident *[]Variable) ExpressionCarton {
 	if inbound.bc != nil && inbound.bc.compiled {
 		if inbound.bc.vmAssigned {
-			_, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase)
+			_, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 			we := ExpressionCarton{}
 			if err != nil {
 				we.evalError = true
@@ -193,7 +193,7 @@ func evalDefaultCase(inbound *Phrase, parser *leparser, ifs uint32, ident *[]Var
 			return we
 		}
 		if inbound.bc.isAssign {
-			result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase)
+			result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 			we := ExpressionCarton{}
 			if err != nil {
 				we.evalError = true
@@ -216,7 +216,7 @@ func evalDefaultCase(inbound *Phrase, parser *leparser, ifs uint32, ident *[]Var
 			}
 			return we
 		}
-		result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase)
+		result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		we := ExpressionCarton{}
 		if err != nil {
 			we.evalError = true
@@ -1421,7 +1421,6 @@ func handleUnhandledException(excInfo *exceptionInfo, ifs uint32) {
 				}
 			}
 
-
 			// Show stack trace if available
 			if len(excInfo.stackTrace) > 0 {
 				pf("[#fred]  Stack trace:[#-]\n")
@@ -1452,7 +1451,6 @@ func handleUnhandledException(excInfo *exceptionInfo, ifs uint32) {
 					}
 				}
 			}
-
 
 			// Show stack trace if available
 			if len(excInfo.stackTrace) > 0 {
@@ -1491,7 +1489,6 @@ func handleUnhandledException(excInfo *exceptionInfo, ifs uint32) {
 					}
 				}
 			}
-
 
 			// Show stack trace if available
 			if len(excInfo.stackTrace) > 0 {
@@ -1570,6 +1567,8 @@ func rebindPhraseToFS(phrase *Phrase, fs uint32) {
 // defined function entry point
 // everything about what is to be executed is contained in calltable[csloc]
 func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, registrant uint8, method bool, method_value any, kind_override string, arg_names []string, captured_vars []any, va ...any) (retval_count uint8, endFunc bool, method_result any, captured_result []any, callErr error) {
+
+	ctx, staticState := newStaticContext(ctx)
 
 	/*
 	   dispifs,_:=fnlookup.lmget(calltable[csloc].fs)
@@ -1654,6 +1653,7 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 	parser.ident = ident
 	parser.kind_override = kind_override
 	parser.ctx = ctx
+	parser.staticState = staticState
 
 	// Read isTryBlock flag while we already have the lock to avoid extra locking
 	isTryBlock := calltable[csloc].isTryBlock
@@ -1907,9 +1907,11 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 	source_base = calltable[csloc].base
 
 	parser.sourceBase = source_base
+	parser.atModuleTop = isModuleRootFS(source_base)
 
 	currentModule = basemodmap[source_base]
 	parser.namespace = currentModule
+	parser.moduleScope = scopeForAlias(currentModule)
 	interparse.namespace = currentModule
 	// pf("in call to %s currentModule set to : %s\n",fs,currentModule)
 
@@ -2344,7 +2346,7 @@ tco_reentry:
 
 		switch statement {
 
-		case C_Var, C_Global: // permit declaration with a default value
+		case C_Var, C_Global, C_Const, C_Static: // permit declaration with a default value
 
 			//   'VAR' name [ ',' ... nameX ] [ '[' [size] ']' ] type [ '=' expr ]
 			// | 'VAR' name struct_name
@@ -2354,12 +2356,52 @@ tco_reentry:
 			// (mident) function space instead of the current one, so modules can
 			// declare globals that survive module loading.
 
-			isGlobal := inbound.Tokens[0].tokType == C_Global
+			stmtTok := inbound.Tokens[0].tokType
+			isGlobal := stmtTok == C_Global
+			isStatic := stmtTok == C_Static
+			isConst := stmtTok == C_Const
+			declStart := int16(1)
+			if isStatic {
+				if inbound.TokenCount < 2 {
+					parser.report(inbound.SourceLine, "STATIC requires a variable name or CONST")
+					finish(false, ERR_SYNTAX)
+					break
+				}
+				if inbound.Tokens[1].tokType == C_Const {
+					isConst = true
+					declStart = 2
+				} else if inbound.Tokens[1].tokType != Identifier {
+					parser.report(inbound.SourceLine, "STATIC declarations use `static name` or `static const name`")
+					finish(false, ERR_SYNTAX)
+					break
+				}
+			} else if isGlobal && inbound.TokenCount > 1 && inbound.Tokens[1].tokType == C_Const {
+				isConst = true
+				declStart = 2
+			}
+			if isStatic && !parser.atModuleTop {
+				parser.report(inbound.SourceLine, "STATIC declarations are only allowed at module top level")
+				finish(false, ERR_SYNTAX)
+				break
+			}
+			var staticScope *moduleScope
+			if isStatic {
+				staticScope = scopeForAlias(parser.namespace)
+				if staticScope == nil {
+					parser.report(inbound.SourceLine, "STATIC declaration outside a module")
+					finish(false, ERR_SYNTAX)
+					break
+				}
+			}
 			targetFS := ifs
 			targetIdent := ident
 			if isGlobal {
 				targetFS = parser.mident
 				targetIdent = &mident
+			}
+			if isStatic {
+				targetFS = 4
+				targetIdent = &staticScope.ident
 			}
 
 			var name_list []string
@@ -2369,7 +2411,7 @@ tco_reentry:
 			var c int16
 
 		var_comma_loop:
-			for c = int16(1); c < inbound.TokenCount; c += 1 {
+			for c = declStart; c < inbound.TokenCount; c += 1 {
 				switch inbound.Tokens[c].tokType {
 				case Identifier:
 					if expectingComma { // syntax error
@@ -2523,10 +2565,15 @@ tco_reentry:
 				hasValue = true
 				we = parser.wrappedEval(ifs, ident, ifs, ident, inbound.Tokens[eqPos+1:])
 				if we.evalError {
-					parser.report(inbound.SourceLine, "could not evaluate VAR assignment expression")
+					parser.report(inbound.SourceLine, "could not evaluate declaration assignment expression")
 					finish(false, ERR_EVAL)
 					break
 				}
+			}
+			if isConst && !hasValue {
+				parser.report(inbound.SourceLine, "const declaration requires an initializer")
+				finish(false, ERR_SYNTAX)
+				break
 			}
 
 			// name iterations
@@ -2534,7 +2581,9 @@ tco_reentry:
 			for nlp, vname := range name_list {
 
 				var sid uint64
-				if isGlobal {
+				if isStatic {
+					sid = staticScope.bindName(vname)
+				} else if isGlobal {
 					sid = bind_int(targetFS, vname)
 				} else if strcmp(vname, inbound.Tokens[name_pos[nlp]].tokText) { // no interpol done:
 					sid = inbound.Tokens[name_pos[nlp]].bindpos
@@ -2636,6 +2685,18 @@ tco_reentry:
 				} else {
 					// For arrays/slices, brackets go before the type
 					new_type_token_string = bracketSuffix + baseType
+				}
+
+				// Untyped const: infer the binding type from its initializer value.
+				if isConst && new_type_token_string == "" {
+					t := Variable{IName: vname, IValue: we.result, declared: true, readonly: true}
+					if we.result != nil && reflect.TypeOf(we.result).Kind() == reflect.Struct {
+						if structName, count := struct_match(we.result); count == 1 {
+							t.Kind_override = structName
+						}
+					}
+					(*targetIdent)[sid] = t
+					continue
 				}
 
 				// declaration and initialisation
@@ -2783,6 +2844,16 @@ tco_reentry:
 
 					// if we had a default value, stuff it in here...
 
+					if hasValue && new_type_token_string == "map" {
+						if mp, ok := we.result.(map[string]any); ok {
+							t.IValue = mp
+						} else {
+							parser.report(inbound.SourceLine, sf("type mismatch in declaration assignment (need map, got %T)", we.result))
+							finish(false, ERR_EVAL)
+							break
+						}
+					}
+
 					if hasValue && new_type_token_string != "map" {
 
 						// deal with bigs first:
@@ -2921,6 +2992,10 @@ tco_reentry:
 					}
 
 				} // end-type-or-struct
+
+				if isConst && sid < uint64(len(*targetIdent)) {
+					(*targetIdent)[sid].readonly = true
+				}
 
 			} // end-of-name-list
 
@@ -6243,6 +6318,8 @@ case []uint:
 		case C_Module:
 
 			// MODULE str_name_or_path [ AS alias_name ]
+			cModuleSavedCurrent := currentModule
+			cModuleSavedNamespace := parser.namespace
 
 			asAt := findDelim(inbound.Tokens, C_As, 2)
 			modGivenAlias := ""
@@ -6528,6 +6605,8 @@ case []uint:
 				}
 
 				modlist[currentModule] = true
+				currentModule = cModuleSavedCurrent
+				parser.namespace = cModuleSavedNamespace
 
 				// pf("C library '%s' loaded with %d symbols", currentModule, len(symbols))
 			} else {
@@ -6615,9 +6694,9 @@ case []uint:
 						finish(false, ERR_SYNTAX)
 						break
 					} else {
-						// pf("DEBUG: -- inside permit\n")
-						// just continue, module already exists
-						// pf("DEBUG: duplicate module import for %s\n",moduleloc)
+						// duplicate import permitted: keep same canonical module scope
+						bindModuleAlias(modRealAlias, moduleloc)
+						modlist[currentModule] = true
 					}
 				}
 
@@ -6649,6 +6728,8 @@ case []uint:
 					//.. parse and execute
 					basemodmap[loc] = modRealAlias
 					fileMap.Store(loc, moduleloc)
+					modScope := registerModuleScope(moduleloc, modRealAlias)
+					registerModuleRootFS(loc, modScope)
 
 					if debugMode {
 						start := time.Now()
@@ -6657,6 +6738,33 @@ case []uint:
 						pf("(timings-module) elapsed in mod translation for '%s' : %v\n", modRealAlias, elapsed)
 					} else {
 						phraseParse(parser.ctx, modRealAlias, string(mod), 0, 0)
+					}
+					if err := discoverModuleStatics(modScope, functionspaces[loc]); err != nil {
+						calllock.Unlock()
+						parser.report(inbound.SourceLine, err.Error())
+						finish(false, ERR_MODULE)
+						break
+					}
+					// Top-level init phrases were compiled before static declarations
+					// were discovered; use the interpreter for those. Function bodies
+					// will be rebound/recompiled when defined.
+					inDef := 0
+					for pi := range functionspaces[loc] {
+						ptoks := functionspaces[loc][pi].Tokens
+						if len(ptoks) == 0 {
+							continue
+						}
+						switch ptoks[0].tokType {
+						case C_Define:
+							inDef++
+						case C_Enddef:
+							if inDef > 0 {
+								inDef--
+							}
+						}
+						if inDef == 0 {
+							functionspaces[loc][pi].bc = nil
+						}
 					}
 					modcs := call_s{}
 					modcs.base = loc

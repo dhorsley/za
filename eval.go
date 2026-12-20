@@ -90,6 +90,11 @@ type leparser struct {
     // sourceBase holds the original functionspace index where the bytecode was parsed.
     sourceBase uint32
 
+	// staticState tracks reentrant static-variable assignment locking for this call context.
+	staticState *staticLockState
+	moduleScope *moduleScope
+	atModuleTop bool // true only while executing top-level module initialization code
+
     // ifMatchedStack tracks, per IF nesting depth, whether that IF block has already
     // had a true condition. Index 0 = depth 1, etc. Used to prevent ELSE IF from executing
     // after a preceding IF or ELSE IF was true, while correctly handling nested IF blocks.
@@ -395,6 +400,11 @@ binloop1:
                 p.namespacing = false
                 left = p.prev2.tokText + "::" + token.tokText
                 // pf("  (eval) completed namespace -> %#v at pos %d\n",left,p.pos)
+
+				if v, ok := lookupStaticInNamespace(p.prev2.tokText, token.tokText, p.staticState); ok {
+					left = v.IValue
+					continue
+				}
 
                 // Check if this is a module constant
                 moduleConstantsLock.RLock()
@@ -1607,6 +1617,9 @@ func (p *leparser) reference(mut bool) any {
     if mut {
         // First check if variable exists in local scope
         if bin < uint64(len(*p.ident)) && (*p.ident)[bin].declared {
+			if (*p.ident)[bin].readonly {
+				panic(fmt.Errorf("cannot pass const binding '%s' as mut", fullName))
+			}
             // Get variable value and wrap it
             varValue := (*p.ident)[bin].IValue
 
@@ -1619,9 +1632,29 @@ func (p *leparser) reference(mut bool) any {
             }
         }
 
+		// Module-scoped static binding (if not locally shadowed).
+		if !str.Contains(fullName, "::") {
+			if sc, v, ok := p.lookupStaticScopeAndVar(fullName); ok {
+				if v.readonly {
+					panic(fmt.Errorf("cannot pass const binding '%s' as mut", fullName))
+				}
+				if sbin, ok := sc.slot(fullName); ok {
+					return &MutableArg{
+						Value:    v.IValue,
+						Binding:  sbin,
+						IdentPtr: &sc.ident,
+						IsGlobal: false,
+					}
+				}
+			}
+		}
+
         // Check mident (main function ident) for top-level var-declared and @-global user variables
         mbin := bind_int(p.mident, fullName)
         if mbin < uint64(len(mident)) && mident[mbin].declared {
+			if mident[mbin].readonly {
+				panic(fmt.Errorf("cannot pass const binding '%s' as mut", fullName))
+			}
             varValue, ok := vget(nil, p.mident, &mident, fullName)
             if ok {
                 return &MutableArg{
@@ -2031,11 +2064,25 @@ func (p *leparser) preIncDec(token *Token) any {
 
     // exists?
     var val any
+	var staticSc *moduleScope
 
     bin := vartok.bindpos
 
+	localDeclared := bin < uint64(len(*p.ident)) && (*p.ident)[bin].declared
     activeFS := p.fs
-    if !(*p.ident)[bin].declared {
+	if !localDeclared {
+		if sc, v, ok := p.lookupStaticScopeAndVar(vartok.tokText); ok {
+			if v.readonly {
+				panic(fmt.Errorf("cannot assign to const binding '%s'", vartok.tokText))
+			}
+			release := staticAcquireWrite(p.staticState)
+			defer release.release()
+			if v2, ok2 := sc.get(vartok.tokText, p.staticState); ok2 {
+				v = v2
+			}
+			staticSc = sc
+			val = v.IValue
+		} else {
         gbin := bind_int(p.mident, vartok.tokText)
         if mident[gbin].declared {
             val, _ = vget(nil, p.mident, &mident, vartok.tokText)
@@ -2043,6 +2090,7 @@ func (p *leparser) preIncDec(token *Token) any {
         } else {
             panic(fmt.Errorf("invalid variable name in pre-inc/dec '%s'", vartok.tokText))
         }
+		}
     } else {
         val, _ = vget(&vartok, p.fs, p.ident, vartok.tokText)
     }
@@ -2065,7 +2113,11 @@ func (p *leparser) preIncDec(token *Token) any {
         finish(false, ERR_EVAL)
         return nil
     }
-    if activeFS == p.mident {
+	if staticSc != nil {
+		if err := staticSc.set(vartok.tokText, n, p.staticState); err != nil {
+			panic(err)
+		}
+	} else if activeFS == p.mident {
         vset(&vartok, p.mident, &mident, vartok.tokText, n)
     } else {
         vset(&vartok, p.fs, p.ident, vartok.tokText, n)
@@ -2086,55 +2138,62 @@ func (p *leparser) postIncDec(token Token) any {
     // get var from parser context
     vartok := p.prev
 
-    // exists?
     var val any
+	var staticSc *moduleScope
 
     bin := vartok.bindpos
     activeFS := p.fs
+	activePtr := p.ident
+	localDeclared := bin < uint64(len(*p.ident)) && (*p.ident)[bin].declared && (*p.ident)[bin].IName == vartok.tokText
 
-    var mloc uint32
-    if interactive {
-        mloc = 1
+	if localDeclared {
+		val, _ = vget(&vartok, p.fs, p.ident, vartok.tokText)
     } else {
-        mloc = 2
+		if sc, v, ok := p.lookupStaticScopeAndVar(vartok.tokText); ok {
+			if v.readonly {
+				panic(fmt.Errorf("cannot assign to const binding '%s'", vartok.tokText))
     }
-
-    activePtr := p.ident
-
-    if strcmp((*p.ident)[bin].IName, vartok.tokText) {
-        if !(*p.ident)[bin].declared {
-            gbin := bind_int(mloc, vartok.tokText)
-            if mident[gbin].declared {
-                val, _ = vget(&token, mloc, &mident, vartok.tokText)
-                activeFS = mloc
+			release := staticAcquireWrite(p.staticState)
+			defer release.release()
+			if v2, ok2 := sc.get(vartok.tokText, p.staticState); ok2 {
+				v = v2
+			}
+			staticSc = sc
+			val = v.IValue
+		} else {
+			gbin := bind_int(p.mident, vartok.tokText)
+			if gbin < uint64(len(mident)) && mident[gbin].declared {
+				val, _ = vget(&token, p.mident, &mident, vartok.tokText)
+				activeFS = p.mident
                 activePtr = &mident
             } else {
                 panic(fmt.Errorf("invalid variable name in post-inc/dec '%s'", vartok.tokText))
             }
-        } else {
-            val, _ = vget(&vartok, p.fs, p.ident, vartok.tokText)
         }
-    } else {
-        panic(fmt.Errorf("'%s' not a local variable.", vartok.tokText))
     }
 
-    // act according to var type
+	var newVal any
     switch v := val.(type) {
     case int:
-        vset(&vartok, activeFS, activePtr, vartok.tokText, v+ampl)
+		newVal = v + ampl
     case uint:
-        vset(&vartok, activeFS, activePtr, vartok.tokText, v+uint(ampl))
+		newVal = v + uint(ampl)
     case float64:
-        vset(&vartok, activeFS, activePtr, vartok.tokText, v+float64(ampl))
+		newVal = v + float64(ampl)
     case *big.Int:
-        n := v.Add(v, GetAsBigInt(ampl))
-        vset(&vartok, activeFS, activePtr, vartok.tokText, n)
+		newVal = v.Add(v, GetAsBigInt(ampl))
     case *big.Float:
-        n := v.Add(v, GetAsBigFloat(ampl))
-        vset(&vartok, activeFS, activePtr, vartok.tokText, n)
+		newVal = v.Add(v, GetAsBigFloat(ampl))
     default:
         panic(fmt.Errorf("post-inc/dec not supported on type '%T' (%s)", val, val))
     }
+	if staticSc != nil {
+		if err := staticSc.set(vartok.tokText, newVal, p.staticState); err != nil {
+			panic(err)
+		}
+	} else {
+		vset(&vartok, activeFS, activePtr, vartok.tokText, newVal)
+	}
     return val
 }
 
@@ -2336,6 +2395,9 @@ func (p *leparser) identifier(token *Token) (any, error) {
         // The namespace is in p.tokens[p.pos-2].tokText
         if p.pos >= 2 {
             namespaceName := p.tokens[p.pos-2].tokText
+			if v, ok := lookupStaticInNamespace(namespaceName, token.tokText, p.staticState); ok {
+				return v.IValue, nil
+			}
             moduleConstantsLock.RLock()
             if constMap, exists := moduleConstants[namespaceName]; exists {
                 if val, found := constMap[token.tokText]; found {
@@ -2392,6 +2454,13 @@ func (p *leparser) identifier(token *Token) (any, error) {
     }
 
     // pf("(identifier) token does not represent a variable, past .declared check\n")
+
+	// module-scoped static variable lookup (current module first, then USE chain)
+	if atomic.LoadInt32(&hasAnyModuleScopes) != 0 && p.peek().tokType != SYM_DoubleColon {
+		if v, ok := lookupStaticWithScope(p.moduleScope, p.namespace, token.tokText, p.staticState); ok {
+			return v.IValue, nil
+		}
+	}
 
     // global lookup:
     if val, there := vget(nil, p.mident, &mident, token.tokText); there {
@@ -2495,7 +2564,11 @@ var autoProcessingLock sync.RWMutex
 func vunset(fs uint32, ident *[]Variable, name string) {
     bin := bind_int(fs, name)
     vlock.Lock()
-    if (*ident)[bin].declared {
+	if bin < uint64(len(*ident)) && (*ident)[bin].declared {
+		if (*ident)[bin].readonly {
+			vlock.Unlock()
+			panic(fmt.Errorf("cannot unset const binding '%s'", name))
+		}
         (*ident)[bin] = Variable{declared: false}
     }
     vlock.Unlock()
@@ -2576,6 +2649,9 @@ func vset(tok *Token, fs uint32, ident *[]Variable, name string, value any) {
             copy(newident, *ident)
             *ident = newident
         }
+		if bin < uint64(len(*ident)) && (*ident)[bin].declared && (*ident)[bin].readonly {
+			panic(fmt.Errorf("cannot assign to const binding '%s'", name))
+		}
         (*ident)[bin] = Variable{IKind: 0, ITyped: false}
     } else {
         bin = tok.bindpos
@@ -2586,6 +2662,10 @@ func vset(tok *Token, fs uint32, ident *[]Variable, name string, value any) {
         copy(newident, *ident)
         *ident = newident
     }
+
+	if (*ident)[bin].declared && (*ident)[bin].readonly {
+		panic(fmt.Errorf("cannot assign to const binding '%s'", name))
+	}
 
     (*ident)[bin].IName = name
     (*ident)[bin].declared = true
@@ -2927,7 +3007,12 @@ func vsetElement(tok *Token, fs uint32, ident *[]Variable, name string, el any, 
         vset(nil, fs, ident, name, list)
     }
 
-    bin := bind_int(fs, name)
+	var bin uint64
+	if tok != nil {
+		bin = tok.bindpos
+	} else {
+		bin = bind_int(fs, name)
+	}
 
     // pf("(vse) fs %v name %v bin %v listtype %T inbound value %+v\n",fs,name,bin,list,value)
 
@@ -3777,6 +3862,11 @@ func crushEvalTokens(intoks []Token) ExpressionCarton {
 /// this function handles boxing the ev() call
 
 func (p *leparser) wrappedEval(lfs uint32, lident *[]Variable, fs uint32, rident *[]Variable, tks []Token) (expr ExpressionCarton) {
+
+	// Hold the static write lock across the whole assignment expression so
+	// read-modify-write updates (x = x + 1, x += 1) are atomic.
+	releaseStatic := p.lockStaticForTokens(tks, lfs)
+	defer releaseStatic.release()
 
     // search for any assignment operator +=,-=,*=,/=,%=
     // compound the terms beyond the assignment symbol and eval them.

@@ -713,6 +713,10 @@ get_nt_eval_point:
             tokType = C_Var
         case "global":
             tokType = C_Global
+        case "const":
+            tokType = C_Const
+        case "static":
+            tokType = C_Static
         case "sqr":
             tokType = O_Sqr
         case "sqrt":

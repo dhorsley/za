@@ -88,6 +88,10 @@ func compileSimpleAssign(tokens []Token, fs uint32, ident *[]Variable, typeHints
 	if tokens[0].tokType != Identifier || assignPos != 1 {
 		return nil, nil, fmt.Errorf("LHS is not a simple identifier")
 	}
+	if sc := scopeForAlias(namespace); sc != nil && sc.has(tokens[0].tokText) {
+		// Static assignments need the interpreter's module scope and lock wrapping.
+		return nil, nil, fmt.Errorf("static assignment requires interpreter path")
+	}
 
 	c := &exprCompiler{
 		tokens:    tokens,
@@ -437,6 +441,19 @@ func (c *exprCompiler) compileIdentifier(tok Token) error {
 			}
 			c.emit(OpLoadLocal, uint16(bin))
 			c.pushValue(compileValue{hint: hint, constVal: nil, instrIdx: -1})
+			return nil
+		}
+
+		// A module static with the same name shadows a main global; let the
+		// runtime resolver in OpLoadIdent handle it.
+		if sc := scopeForAlias(c.namespace); sc != nil && sc.has(tok.tokText) {
+			idx := c.poolIndex(tok.tokText)
+			if tok.bindpos < 65535 {
+				c.emit(OpLoadIdent, idx, uint16(tok.bindpos+1))
+			} else {
+				c.emit(OpLoadIdent, idx)
+			}
+			c.pushValue(compileValue{hint: hintUnknown, constVal: nil, instrIdx: -1})
 			return nil
 		}
 

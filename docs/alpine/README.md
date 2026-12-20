@@ -2,7 +2,9 @@
 
 This directory documents the Alpine/musl FFI build of Za, the runtime packages
 it needs, and an example PCRE2 module that replaces the PCRE1-backed `reg_*`
-builtins using Za's FFI (`MODULE "libpcre2-8.so.0"`).
+builtins using Za's FFI (`MODULE "libpcre2-8.so.0"`). The `alpineffi` build is
+the full-feature Alpine build: it enables FFI and sqlite3 (via cgo) and uses
+the PCRE2 module for regex support.
 
 ## Why a separate Alpine FFI build?
 
@@ -79,10 +81,10 @@ docker run --rm za-alpine-ffi
 ```
 
 The image copies `za` to `/usr/local/bin/za`, copies `pcre2.mod` and
-`test_pcre2.za` to `/opt/zascanner/`, and uses:
+`test_pcre2.za` to `/opt/za/`, and uses:
 
 ```dockerfile
-ENTRYPOINT ["/usr/local/bin/za", "-a", "/opt/zascanner/test_pcre2.za"]
+ENTRYPOINT ["/usr/local/bin/za", "-a", "/opt/za/test_pcre2.za"]
 ```
 
 `-a` stops on the first failed assertion. Expected output is clean, ending
@@ -97,10 +99,48 @@ PCRE2 FFI tests
   extensions: groups and template replace ok
   graceful errors ok
   cache size, clear and limit ok
+  features: sqlite3 ok
 ALL PCRE2 FFI TESTS PASSED
 ```
 
 The graceful-error tests do not print errors; they assert `reg_last_error()`.
+The sqlite3 test checks that the cgo-enabled `alpineffi` build has working
+SQLite support as well as FFI/PCRE2.
+
+### Install without Docker
+
+For a stripped Alpine build with cgo/FFI, sqlite3 and PCRE2-via-FFI:
+
+```sh
+# Build prerequisites: Go, a musl-targeting C compiler (gcc on Alpine,
+# musl-gcc elsewhere), optional upx.
+./build alpineffi strip
+```
+
+This produces `za.alpine.ffi` (and installs the stripped binary to `/usr/bin`
+unless `-path DIR` is given). On the Alpine runtime host:
+
+```sh
+apk add --no-cache libffi pcre2
+# Copy za.alpine.ffi and docs/alpine/pcre2.mod next to your script.
+cp za.alpine.ffi /usr/local/bin/za
+cp docs/alpine/pcre2.mod /opt/za/pcre2.mod
+```
+
+The script then imports the example module from its own directory:
+
+```za
+MODULE "./pcre2.mod" AS rx
+USE +rx
+
+if rx::reg_match("abc 123-def", `(\d+)-(\w+)`)
+    println rx::reg_group("abc 123-def", `(\d+)-(\w+)`, 1)   # 123
+endif
+```
+
+sqlite3 needs no extra Alpine package because `go-sqlite3` bundles SQLite; the
+C compiler is only required at build time. `./build alpine` is the separate
+static (`CGO_ENABLED=0`) build and does not include sqlite3 or FFI.
 
 ### Build and run the test image
 
@@ -144,13 +184,14 @@ endif
 The module loads `libpcre2-8.so.0` through FFI. libpcre2-8 exports
 width-suffixed symbols (`pcre2_compile_8`, `pcre2_match_8`, ...), which the
 `LIB` declarations use explicitly. Compile/matching use explicit byte lengths
-(`len(s)`), and a module-level `@pcre2_cache` map caches compiled patterns (up
+(`len(s)`), and a module-level `pcre2_cache` map caches compiled patterns (up
 to 128 entries); `match_data` is created and freed per call. JIT is attempted
 best-effort and falls back to the interpreter when unavailable.
 
-Module state uses namespaced globals (`@pcre2_cache`, `@pcre2_cache_max`,
-`@pcre2_last_error`, `@pcre2_f_*`) so importing the module does not collide
-with other scripts' `@` variables. The module does not lock internally; see
+Module state uses persistent module `static` declarations (`static` /
+`static const`), so importing the module does not collide with other scripts'
+`@` globals. Individual static assignments are automatically synchronized by
+the runtime; multi-step cache operations still need a named lock; see
 [Caching and concurrency](#caching-and-concurrency).
 
 ### Parity with the PCRE1 `reg_*` builtins
@@ -204,14 +245,15 @@ builtin behaviour:
 
 ### Caching and concurrency
 
-`pcre2.mod` stores its state in namespaced `@` globals and has no internal
-locking. The compiled-pattern cache is capped at 128 entries: compiling a new
+`pcre2.mod` stores its state in module-scoped `static` variables/constants.
+Automatic runtime locking makes individual assignments atomic, but the cache
+check/compile/store sequence and FFI pointers still need a wider critical
+section. The compiled-pattern cache is capped at 128 entries: compiling a new
 pattern when the cache is full clears the cache (freeing the old
 `pcre2_code` pointers) before adding the new entry. Do not call
 `reg_cache_clear()` while another task is using the module.
 
-Globals shared between async tasks are racy, and `@pcre2_last_error` is shared
-too. When calls to `pcre2.mod` can run concurrently, guard every call (and any
+When calls to `pcre2.mod` can run concurrently, guard whole calls (and any
 `reg_last_error()` read) with the same named Za mutex:
 
 ```za
