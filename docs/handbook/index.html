@@ -1,16 +1,22 @@
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="" xml:lang="">
+<html xmlns="http://www.w3.org/1999/xhtml">
 <head>
   <meta charset="utf-8" />
-  <meta name="generator" content="pandoc" />
+  <meta name="generator" content="pandoc 3.11" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
   <meta name="author" content="Daniel Horsley" />
   <title>Za - The Za Programming Language Handbook</title>
   <style>
-    code{white-space: pre-wrap;}
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
     span.smallcaps{font-variant: small-caps;}
-    div.columns{display: flex; gap: min(4vw, 1.5em);}
-    div.column{flex: auto; overflow-x: auto;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
     div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
     /* The extra [class] is a hack that increases specificity enough to
        override a similar rule in reveal.js */
@@ -21,7 +27,6 @@
       margin: 0 0.8em 0.2em -1.6em;
       vertical-align: middle;
     }
-    .display.math{display: block; text-align: center; margin: 0.5rem auto;}
     /* CSS for syntax highlighting */
     html { -webkit-text-size-adjust: 100%; }
     pre > code.sourceCode { white-space: pre; position: relative; }
@@ -1621,6 +1626,57 @@ endtry</code></pre>
     println &quot;invalid:&quot;, err</code></pre>
 <p><code>then</code> is the cleanup/finally section and runs regardless
 of whether an exception occurred.</p>
+<h3 id="exception-strictness-exception_strictness">26.1 Exception
+strictness (<code>exception_strictness</code>)</h3>
+<p><code>exception_strictness(mode)</code> selects what happens to an
+exception that reaches no matching <code>catch</code>. Modes:</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>mode</th>
+<th>behaviour on an unhandled exception</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>strict</code></td>
+<td>terminate with a diagnostic and <code>ERR_EXCEPTION</code> (14) —
+<strong>the default</strong></td>
+</tr>
+<tr>
+<td><code>permissive</code></td>
+<td>convert it to a normal panic</td>
+</tr>
+<tr>
+<td><code>warn</code></td>
+<td>print a warning and <strong>continue with the next
+statement</strong></td>
+</tr>
+<tr>
+<td><code>disabled</code></td>
+<td>ignore it silently and continue</td>
+</tr>
+</tbody>
+</table>
+<pre class="za"><code>permit(&quot;exception_strictness&quot;, true)   # required, see below
+exception_strictness(&quot;warn&quot;)
+
+throw &quot;something went wrong&quot;
+println &quot;this line still runs&quot;</code></pre>
+<p><strong>The call is refused unless explicitly permitted.</strong>
+<code>permit_exception_strictness</code> defaults to <code>false</code>,
+and in that state <code>exception_strictness()</code> returns
+<code>nil</code> <em>without raising an error</em> — the mode is simply
+not applied. Enable it first:</p>
+<pre class="za"><code>permit(&quot;exception_strictness&quot;, true)</code></pre>
+<p>This gate exists so a deployment can fix the strictness policy once
+at startup rather than have individual scripts opt into lax handling.
+The same pattern applies to <code>permit("macro", ...)</code> and
+<code>permit("sanitisation", ...)</code>.</p>
 <h2 id="enhanced-error-handling-trap-error_">27. Enhanced error handling
 (<code>trap</code>, <code>error_*</code>)</h2>
 <p>Za supports registering an error trap and introspecting error context
@@ -1636,8 +1692,8 @@ troubleshooting.</p>
 <p>Debugging can be enabled in two ways:</p>
 <ul>
 <li><p><strong>Via command line</strong>:</p>
-<div class="sourceCode" id="cb81"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb81-1"><a href="#cb81-1" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-D</span> script.za</span></code></pre></div></li>
+<div class="sourceCode" id="cb83"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb83-1"><a href="#cb83-1" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-D</span> script.za</span></code></pre></div></li>
 <li><p><strong>From within a script</strong>:</p>
 <pre class="za"><code>debug on</code></pre></li>
 </ul>
@@ -1876,12 +1932,12 @@ breakdowns.</p>
 <p>Enable profiling using either:</p>
 <ul>
 <li><p><strong>Command line</strong>:</p>
-<div class="sourceCode" id="cb88"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb88-1"><a href="#cb88-1" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-P</span> script.za</span></code></pre></div></li>
+<div class="sourceCode" id="cb90"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb90-1"><a href="#cb90-1" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-P</span> script.za</span></code></pre></div></li>
 </ul>
 <p>For a machine-readable evented profile, use <code>-PP</code>:</p>
-<div class="sourceCode" id="cb89"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb89-1"><a href="#cb89-1" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-PP</span> script.za</span></code></pre></div>
+<div class="sourceCode" id="cb91"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb91-1"><a href="#cb91-1" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-PP</span> script.za</span></code></pre></div>
 <p>This writes an ANSI-free Speedscope JSON file named
 <code>za-profile.json</code> in the current directory. It does not mix
 profile JSON into the program’s standard output. Event collection is
@@ -2727,9 +2783,11 @@ decompressed = gzip_decompress_bytes(compressed)</code></pre>
 <p>Please see za_tests/test_gzip.za for a larger example set.</p>
 <h3 id="regular-expressions-pcre">38.12 Regular Expressions (PCRE)</h3>
 <p>Regular expressions provide powerful pattern matching for text
-processing. The reg_* library calls use a PCRE library implementation
-instead of the builtin regular expression engine. Due to this, these
-calls are only available on static linux builds of Za.</p>
+processing. The reg_* library calls use a PCRE1 library implementation
+instead of the builtin regular expression engine. These calls are only
+compiled into builds that link PCRE1 — they are absent from
+<code>netgo</code>/no-FFI builds, including the default static Alpine
+(<code>./build alpine</code>) build.</p>
 <p>Searching:</p>
 <pre class="za"><code># Tests if string contains regex match:
 reg_match(string, regex)</code></pre>
@@ -2737,8 +2795,17 @@ reg_match(string, regex)</code></pre>
 <pre class="za"><code># Returns array of [start_pos, end_pos] match positions:
 reg_filter(string, regex[, count])</code></pre>
 <p>Replacement:</p>
-<pre class="za"><code># Replaces regex matches with replacement string:
+<pre class="za"><code># Replaces regex matches with replacement string (literal replacement;
+# $1-style backreferences are not expanded):
 reg_replace(var, regex, replacement[, int_flags])</code></pre>
+<p>On Alpine/musl and other builds without PCRE1, the example module in
+<a href="../alpine/README.md"><code>docs/alpine</code></a> provides
+<code>reg_match</code>, <code>reg_filter</code> and
+<code>reg_replace</code> alternatives using <code>libpcre2-8</code>
+through FFI, plus extra helpers for compile options, UTF mode, named
+groups and template replacement (<code>$1</code>/<code>${name}</code>).
+It requires a cgo-enabled Za build (<code>./build alpineffi</code>) and
+runtime <code>libpcre2-8</code> (Alpine package <code>pcre2</code>).</p>
 <h3 id="checksum-operations">38.13 Checksum Operations</h3>
 <p>Checksum operations are essential for file integrity verification and
 security.</p>
@@ -3100,111 +3167,168 @@ endif</code></pre>
 <h1 id="part-xi-sysadmin-cookbook">Part XI — Sysadmin Cookbook</h1>
 <h2 id="cli-data-ingestion">39. CLI data ingestion</h2>
 <p>Use <code>table()</code> to turn columnar CLI output into structured
-data, avoiding fragile string slicing.</p>
+data, avoiding fragile string slicing. Both <code>|</code> and
+<code>=|</code> work as expressions; <code>|</code> takes a quoted
+string.</p>
 <pre class="za"><code>t = table(| &quot;df -h&quot;, map(.parse_only true))
-println t.pp</code></pre>
+println t.pp
+
+# |= returns the full result struct, so exit status is available.
+# Note the quoting rule: as an expression `|` takes a quoted string,
+# but `=|` and `=&lt;` take the command unquoted.
+r =| df -h
+on not r.okay do println &quot;df failed: &quot; , r.err
+t = table(r.out, map(.parse_only true))</code></pre>
+<p>When output is already structured, prefer the library call over the
+subprocess: <code>disk_usage()</code>, <code>mount_info()</code>,
+<code>ps_list()</code>, <code>netstat()</code>, <code>mem_info()</code>
+all return maps directly and work on any platform where Za is built.</p>
 <h2 id="disk-and-filesystem-checks">40. Disk and filesystem checks</h2>
+<p><code>disk_usage()</code> returns maps with keys <code>path</code>,
+<code>mounted_path</code>, <code>fstype</code>, <code>size</code>,
+<code>used</code>, <code>available</code>, <code>usage_percent</code>,
+<code>inodes_total</code>, <code>inodes_free</code>,
+<code>inodes_used</code>.</p>
 <pre class="za"><code>t = disk_usage()
 bad = t ?&gt; `#.usage_percent &gt; 90`
 foreach r in bad
-    println r.path, r.mounted_path, r.usage
-endfor</code></pre>
+    println r.mounted_path, &quot; &quot;, r.usage_percent, &quot;% used (&quot;, r.fstype, &quot;)&quot;
+endfor
+
+# Filter out virtual filesystems you do not care about
+real = disk_usage(map(.exclude_patterns [&quot;tmpfs&quot;, &quot;devtmpfs&quot;, &quot;proc&quot;, &quot;sysfs&quot;]))</code></pre>
 <h2 id="process-and-service-inspection">41. Process and service
 inspection</h2>
-<p>Use system/process library calls where available; otherwise, ingest
-CLI output via <code>table()</code> where possible and operate
-structurally.</p>
+<p>Use <code>ps_list()</code> / <code>ps_info()</code> rather than
+walking <code>/proc</code> by hand — they parse
+<code>/proc/&lt;pid&gt;/stat</code>, <code>statm</code> and
+<code>cmdline</code> for you and return a <code>ProcessInfo</code>
+struct. Fields include <code>PID</code>, <code>Name</code>,
+<code>State</code>, <code>PPID</code>, <code>UserTime</code>,
+<code>SystemTime</code>, <code>MemoryUsage</code>,
+<code>MemoryRSS</code>, <code>Threads</code> and
+<code>Command</code>.</p>
 <h3 id="process-monitoring">41.1 Process Monitoring</h3>
-<pre class="za"><code># Get process list from /proc filesystem
-proc_dirs = dir(&quot;/proc&quot;) ?&gt; `#.name ~ &quot;^[0-9]+$&quot;` -&gt; `#.name`
-println &quot;Found processes:&quot;, len(proc_dirs)
+<pre class="za"><code># Whole-system snapshot
+procs = ps_list()
+println &quot;processes: &quot; , procs.len
 
-# Read process information
-if len(proc_dirs) &gt; 0
-    first_pid = proc_dirs[0]
-    stat_file = &quot;/proc/&quot; + first_pid + &quot;/stat&quot;
-    if is_file(stat_file)
-        stat_content = $in stat_file
-        parts = split(stat_content, &quot; &quot;)
-        if len(parts) &gt; 1
-            println &quot;PID:&quot;, first_pid, &quot;Process:&quot;, parts[1]
-        endif
-    endif
+# Filter structurally
+big = procs ?&gt; `#.MemoryRSS &gt; 100000000`
+foreach p in big
+    println p.PID, &quot; &quot;, p.Name, &quot; rss=&quot;, p.MemoryRSS, &quot; &quot;, p.Command
+endfor
+
+# Top consumers
+println &quot;top cpu : &quot; , top_cpu(5).pp
+println &quot;top mem : &quot; , top_mem(5).pp
+
+# Find by name, then inspect one in detail
+pids = pgrep(&quot;nginx&quot;)
+on len(pids) &gt; 0 do println ps_info(pids[0]).pp
+
+# Process tree from a given pid (omit the argument for the whole tree)
+println ps_tree().pp</code></pre>
+<p><code>ps_info(pid, map(.include_environ true))</code> populates
+<code>.Environ</code> from <code>/proc/&lt;pid&gt;/environ</code>. That
+file is readable only for processes you own, so the field stays empty
+for other pids unless you are root.</p>
+<h3 id="service-status">41.2 Service Status</h3>
+<p><code>service(name, action)</code> is systemd/upstart aware where
+available and is preferable to scraping <code>systemctl</code>. It
+returns a boolean.</p>
+<pre class="za"><code>if service(&quot;nginx&quot;, &quot;status&quot;)
+    println &quot;nginx is running&quot;
+else
+    println &quot;nginx is not running&quot;
 endif
 
-# Filter processes by criteria
-test_pids = proc_dirs[0:10]  # First 10 processes
-filtered_pids = test_pids ?&gt; `int(#) &gt; 100`
-println &quot;High PIDs:&quot;, filtered_pids</code></pre>
-<h3 id="service-status-via-cli">41.2 Service Status via CLI</h3>
-<pre class="za"><code># Parse service status using table()
-service_output = ${systemctl list-units --type=service --state=running}
-services = table(service_output, map(.parse_only true))
-
-# Filter services by name
-web_services = services ?&gt; `#.0 ~ &quot;nginx|apache|httpd&quot;`
-println &quot;Web services:&quot;, web_services
-
-# Check specific service status
-nginx_status = ${systemctl is-active nginx}
-if $st nginx_status == &quot;active&quot;
-    println &quot;Nginx is running&quot;
-else
-    println &quot;Nginx is not running&quot;
+service(&quot;nginx&quot;, &quot;restart&quot;)</code></pre>
+<p>Where you need the full unit list, <code>table()</code> over
+<code>systemctl</code> output works, but mind that <code>${...}</code>
+discards the exit status — use <code>=|</code> when that matters.
+(<code>on &lt;cond&gt; do &lt;stmt&gt;</code> covers a single statement;
+there is no <code>enddo</code>.)</p>
+<pre class="za"><code>r =| systemctl list-units --type=service --state=running
+if r.okay
+    services = table(r.out, map(.parse_only true))
+    println &quot;running units: &quot; , services.len
 endif</code></pre>
 <h2 id="network-diagnostics">42. Network diagnostics</h2>
-<p>Za provides network helpers for common tasks (reachability, DNS, port
-checks). Prefer structured results over parsing external tool
-output.</p>
-<h3 id="basic-network-testing">42.1 Basic Network Testing</h3>
-<pre class="za"><code># Test connectivity using ping
-ping_result = ${ping -c 1 8.8.8.8}
-if ping_result ~ &quot;1 received&quot;
-    println &quot;Internet connectivity OK&quot;
+<p>Prefer the built-in helpers — they return structured maps and need no
+external binaries. <code>icmp_ping</code> needs raw socket privileges
+(root); <code>tcp_ping</code> does not.</p>
+<h3 id="reachability-and-dns">42.1 Reachability and DNS</h3>
+<pre class="za"><code># ICMP - requires root. Returns .success, .latency, .error
+r = icmp_ping(&quot;8.8.8.8&quot;, 2)
+if r.success
+    println &quot;reachable in &quot; , r.latency, &quot;ms&quot;
 else
-    println &quot;Internet connectivity failed&quot;
+    println &quot;unreachable: &quot; , r.error
 endif
 
-# DNS resolution test
-dns_result = ${nslookup google.com}
-if dns_result ~ &quot;Address:&quot;
-    println &quot;DNS resolution working&quot;
-else
-    println &quot;DNS resolution failed&quot;
-endif</code></pre>
+# TCP reachability - no privileges needed
+t = tcp_ping(&quot;github.com&quot;, 443, 3)
+println &quot;443 open: &quot; , t.success , &quot; (&quot; , t.latency , &quot;ms)&quot;
+
+# DNS: A, AAAA, CNAME, MX, TXT, NS, PTR, SRV, ANY
+d = dns_resolve(&quot;github.com&quot;, &quot;A&quot;)
+println d.pp</code></pre>
 <h3 id="port-checking">42.2 Port Checking</h3>
-<pre class="za"><code># Check if ports are open using netcat
+<pre class="za"><code># Check a port with tcp_ping - no netcat, no exit-status parsing
 def check_port(host, port)
-    result = ${nc -z {host} {port} 2&gt;&amp;1}
-    return result.len() == 0  # Empty output means port is open
+    return tcp_ping(host, port, 2).success
 end
 
-# Test multiple ports
-ports_to_check = [80, 443, 22, 3306]
-for port in ports_to_check
-    if check_port(&quot;localhost&quot;, port)
-        println &quot;Port&quot;, port, &quot;is open&quot;
-    else
-        println &quot;Port&quot;, port, &quot;is closed&quot;
-    endif
-endfor</code></pre>
+foreach port in [80, 443, 22, 3306]
+    println &quot;port &quot;, port, &quot; open: &quot; , check_port(&quot;localhost&quot;, port)
+endfor
+
+# Scan a range in one call
+println port_scan(&quot;localhost&quot;, [22, 80, 443, 3306], 2).pp</code></pre>
+<p>Note that a shell equivalent is easy to get backwards:
+<code>nc -z host port</code> prints
+<code>Connection to host port [tcp/*] succeeded!</code> <strong>on
+success</strong>, so testing for empty output reports the opposite of
+the truth. <code>tcp_ping</code> avoids the problem.</p>
 <h2 id="parallel-host-probing">43. Parallel host probing</h2>
-<p>Use async fan-out and deterministic collection:</p>
+<p>Use async fan-out and deterministic collection. Launch outside any
+<code>try</code> block, and collect with <code>await</code>.</p>
 <pre class="za"><code>def check(h)
-    return icmp_ping(h, 2)
+    return tcp_ping(h, 443, 2)
 end
 
 var handles map
 foreach h in hosts
     async handles check(h) h
 endfor
-res = await(ref handles, true)
-println res.pp</code></pre>
+
+res = await(ref handles, true)   # true = wait for all
+foreach h in hosts
+    r = res[h]
+    println h, &quot; -&gt; &quot;, r.success
+endfor</code></pre>
+<p><code>await(ref handles, false)</code> polls without blocking. For
+streaming results use <code>drain()</code> in a loop with
+<code>await(..., false)</code>; see section 31.</p>
 <h2 id="drift-detection-and-set-based-reasoning">44. Drift detection and
 set-based reasoning</h2>
-<p>Represent key sets as maps and use set operators/predicates:</p>
-<pre class="za"><code>changed = before ^ after
-on changed.len &gt; 0 do println changed.pp</code></pre>
+<p>Represent key sets as maps and use set operators/predicates. These
+act on keys only — values are never compared.</p>
+<pre class="za"><code>changed = before ^ after          # symmetric difference
+added   = after - before
+removed = before - after
+on changed.len &gt; 0 do println &quot;drift: &quot; , changed.pp
+
+is_subset(expected, actual)
+is_superset(expected, actual)
+is_disjoint(a, b)
+
+# drop keys by building a literal whose keys are the unwanted set
+cleaned = full - map(.weather 0, .settings 0)</code></pre>
+<p>See <code>eg/docker_exporter</code>, <code>eg/mon</code> and
+<code>eg/diskusage</code> for complete worked examples of these
+patterns.</p>
 <hr />
 <h1 id="part-xii---logging-1">Part XII - Logging</h1>
 <h2 id="logging-overview">45. Logging Overview</h2>
@@ -3253,12 +3377,12 @@ logging json fields +version &quot;1.2.1&quot;
 logging json off</code></pre>
 <p>JSON logging provides structured data that’s easier to parse and
 analyze:</p>
-<div class="sourceCode" id="cb171"><pre
-class="sourceCode json"><code class="sourceCode json"><span id="cb171-1"><a href="#cb171-1" aria-hidden="true" tabindex="-1"></a><span class="er">//</span> <span class="er">Plain</span> <span class="er">text</span> <span class="er">output</span></span>
-<span id="cb171-2"><a href="#cb171-2" aria-hidden="true" tabindex="-1"></a><span class="dv">2023-10-15</span> <span class="dv">14</span><span class="er">:</span><span class="dv">23</span><span class="er">:</span><span class="dv">11</span> <span class="ot">[</span><span class="er">WEBMON</span><span class="ot">]</span> <span class="er">Service</span> <span class="er">started</span> <span class="er">on</span> <span class="dv">15</span> <span class="er">Oct</span> <span class="dv">23</span> <span class="dv">14</span><span class="er">:</span><span class="dv">23</span><span class="er">:</span><span class="dv">11</span> <span class="er">+0000</span></span>
-<span id="cb171-3"><a href="#cb171-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb171-4"><a href="#cb171-4" aria-hidden="true" tabindex="-1"></a><span class="er">//</span> <span class="er">JSON</span> <span class="er">output</span></span>
-<span id="cb171-5"><a href="#cb171-5" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;timestamp&quot;</span><span class="fu">:</span><span class="st">&quot;2023-10-15T14:23:11Z&quot;</span><span class="fu">,</span><span class="dt">&quot;level&quot;</span><span class="fu">:</span><span class="st">&quot;INFO&quot;</span><span class="fu">,</span><span class="dt">&quot;subject&quot;</span><span class="fu">:</span><span class="st">&quot;WEBMON&quot;</span><span class="fu">,</span><span class="dt">&quot;message&quot;</span><span class="fu">:</span><span class="st">&quot;Service started on 15 Oct 23 14:23:11 +0000&quot;</span><span class="fu">,</span><span class="dt">&quot;service&quot;</span><span class="fu">:</span><span class="st">&quot;web-monitor&quot;</span><span class="fu">,</span><span class="dt">&quot;version&quot;</span><span class="fu">:</span><span class="st">&quot;1.2.1&quot;</span><span class="fu">}</span></span></code></pre></div>
+<div class="sourceCode" id="cb174"><pre
+class="sourceCode json"><code class="sourceCode json"><span id="cb174-1"><a href="#cb174-1" aria-hidden="true" tabindex="-1"></a><span class="er">//</span> <span class="er">Plain</span> <span class="er">text</span> <span class="er">output</span></span>
+<span id="cb174-2"><a href="#cb174-2" aria-hidden="true" tabindex="-1"></a><span class="dv">2023-10-15</span> <span class="dv">14</span><span class="er">:</span><span class="dv">23</span><span class="er">:</span><span class="dv">11</span> <span class="ot">[</span><span class="er">WEBMON</span><span class="ot">]</span> <span class="er">Service</span> <span class="er">started</span> <span class="er">on</span> <span class="dv">15</span> <span class="er">Oct</span> <span class="dv">23</span> <span class="dv">14</span><span class="er">:</span><span class="dv">23</span><span class="er">:</span><span class="dv">11</span> <span class="er">+0000</span></span>
+<span id="cb174-3"><a href="#cb174-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb174-4"><a href="#cb174-4" aria-hidden="true" tabindex="-1"></a><span class="er">//</span> <span class="er">JSON</span> <span class="er">output</span></span>
+<span id="cb174-5"><a href="#cb174-5" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;timestamp&quot;</span><span class="fu">:</span><span class="st">&quot;2023-10-15T14:23:11Z&quot;</span><span class="fu">,</span><span class="dt">&quot;level&quot;</span><span class="fu">:</span><span class="st">&quot;INFO&quot;</span><span class="fu">,</span><span class="dt">&quot;subject&quot;</span><span class="fu">:</span><span class="st">&quot;WEBMON&quot;</span><span class="fu">,</span><span class="dt">&quot;message&quot;</span><span class="fu">:</span><span class="st">&quot;Service started on 15 Oct 23 14:23:11 +0000&quot;</span><span class="fu">,</span><span class="dt">&quot;service&quot;</span><span class="fu">:</span><span class="st">&quot;web-monitor&quot;</span><span class="fu">,</span><span class="dt">&quot;version&quot;</span><span class="fu">:</span><span class="st">&quot;1.2.1&quot;</span><span class="fu">}</span></span></code></pre></div>
 <h3 id="web-access-logging">46.2 Web Access Logging</h3>
 <p>For scripts that use Za’s built-in web server, you can enable
 separate access logging:</p>
@@ -3299,8 +3423,9 @@ logging status
 
 # View detailed statistics
 stats = logging_stats()
-println &quot;Queue usage: &quot;, stats.queue_usage, &quot;%&quot;
-println &quot;Processed: &quot;, stats.total_processed, &quot; entries&quot;</code></pre>
+println &quot;Queue in use : &quot;, stats.queue_used, &quot; of &quot;, stats.queue_total
+println &quot;Worker active: &quot;, stats.queue_running
+println &quot;Processed    : &quot;, stats.main_processed, &quot; main, &quot;, stats.web_processed, &quot; web&quot;</code></pre>
 <p>The background queue system provides:</p>
 <ul>
 <li><strong>Configurable queue size</strong>: Default 60 entries,
@@ -3418,22 +3543,22 @@ selective execution and reporting</li>
 normal script execution</li>
 </ul>
 <h3 id="test-execution-modes">48.2 Test Execution Modes</h3>
-<div class="sourceCode" id="cb181"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb181-1"><a href="#cb181-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Run all tests</span></span>
-<span id="cb181-2"><a href="#cb181-2" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> script</span>
-<span id="cb181-3"><a href="#cb181-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb181-4"><a href="#cb181-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Run specific test groups</span></span>
-<span id="cb181-5"><a href="#cb181-5" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">-G</span> <span class="st">&quot;database&quot;</span> script</span>
-<span id="cb181-6"><a href="#cb181-6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb181-7"><a href="#cb181-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Run with custom output file</span></span>
-<span id="cb181-8"><a href="#cb181-8" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">-o</span> <span class="st">&quot;test_results.txt&quot;</span> script</span>
-<span id="cb181-9"><a href="#cb181-9" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb181-10"><a href="#cb181-10" aria-hidden="true" tabindex="-1"></a><span class="co"># Override group assertion failure action]</span></span>
-<span id="cb181-11"><a href="#cb181-11" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">-O</span> <span class="st">&quot;fail|continue&quot;</span> script</span>
-<span id="cb181-12"><a href="#cb181-12" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb181-13"><a href="#cb181-13" aria-hidden="true" tabindex="-1"></a><span class="co"># Emit TAP 13 format (to stderr, or to file with -o)</span></span>
-<span id="cb181-14"><a href="#cb181-14" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">--tap</span> script</span>
-<span id="cb181-15"><a href="#cb181-15" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">--tap</span> <span class="at">-o</span> <span class="st">&quot;results.tap&quot;</span> script</span></code></pre></div>
+<div class="sourceCode" id="cb184"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb184-1"><a href="#cb184-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Run all tests</span></span>
+<span id="cb184-2"><a href="#cb184-2" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> script</span>
+<span id="cb184-3"><a href="#cb184-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb184-4"><a href="#cb184-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Run specific test groups</span></span>
+<span id="cb184-5"><a href="#cb184-5" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">-G</span> <span class="st">&quot;database&quot;</span> script</span>
+<span id="cb184-6"><a href="#cb184-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb184-7"><a href="#cb184-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Run with custom output file</span></span>
+<span id="cb184-8"><a href="#cb184-8" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">-o</span> <span class="st">&quot;test_results.txt&quot;</span> script</span>
+<span id="cb184-9"><a href="#cb184-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb184-10"><a href="#cb184-10" aria-hidden="true" tabindex="-1"></a><span class="co"># Override group assertion failure action]</span></span>
+<span id="cb184-11"><a href="#cb184-11" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">-O</span> <span class="st">&quot;fail|continue&quot;</span> script</span>
+<span id="cb184-12"><a href="#cb184-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb184-13"><a href="#cb184-13" aria-hidden="true" tabindex="-1"></a><span class="co"># Emit TAP 13 format (to stderr, or to file with -o)</span></span>
+<span id="cb184-14"><a href="#cb184-14" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">--tap</span> script</span>
+<span id="cb184-15"><a href="#cb184-15" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-t</span> <span class="at">--tap</span> <span class="at">-o</span> <span class="st">&quot;results.tap&quot;</span> script</span></code></pre></div>
 <p>TAP 13 output format (example):</p>
 <pre class="tap"><code>TAP version 13
 # Test Section: math/basic
@@ -3649,14 +3774,14 @@ Prometheus or Grafana tooling.</p>
 <h3 id="enabling-the-metrics-server">Enabling the Metrics Server</h3>
 <p>Use the <code>-M</code> flag with a port number, or set the
 <code>ZA_PROMETHEUS</code> environment variable:</p>
-<div class="sourceCode" id="cb197"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb197-1"><a href="#cb197-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Command-line flag</span></span>
-<span id="cb197-2"><a href="#cb197-2" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
-<span id="cb197-3"><a href="#cb197-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb197-4"><a href="#cb197-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Environment variable</span></span>
-<span id="cb197-5"><a href="#cb197-5" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span>
-<span id="cb197-6"><a href="#cb197-6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb197-7"><a href="#cb197-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Both forms are equivalent</span></span></code></pre></div>
+<div class="sourceCode" id="cb200"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb200-1"><a href="#cb200-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Command-line flag</span></span>
+<span id="cb200-2"><a href="#cb200-2" aria-hidden="true" tabindex="-1"></a><span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
+<span id="cb200-3"><a href="#cb200-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb200-4"><a href="#cb200-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Environment variable</span></span>
+<span id="cb200-5"><a href="#cb200-5" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span>
+<span id="cb200-6"><a href="#cb200-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb200-7"><a href="#cb200-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Both forms are equivalent</span></span></code></pre></div>
 <p>Once enabled, the metrics endpoint is available at
 <code>http://localhost:9091/metrics</code> (assuming port 9091). You can
 then configure Prometheus or any Prometheus-compatible scraper to poll
@@ -3666,24 +3791,24 @@ Allowlist</h3>
 <p>By default, <strong>no incoming requests are allowed</strong>. Access
 is restricted using the <code>ZA_PROMETHEUS_CIDR</code> environment
 variable. Specify one or more CIDR blocks as a comma-separated list:</p>
-<div class="sourceCode" id="cb198"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb198-1"><a href="#cb198-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Allow localhost only (IPv4 loopback; IPv6 auto-expanded to ::1/128)</span></span>
-<span id="cb198-2"><a href="#cb198-2" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_CIDR</span><span class="op">=</span><span class="st">&quot;127.0.0.1/32&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
-<span id="cb198-3"><a href="#cb198-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb198-4"><a href="#cb198-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Allow all addresses (both IPv4 and IPv6)</span></span>
-<span id="cb198-5"><a href="#cb198-5" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_CIDR</span><span class="op">=</span><span class="st">&quot;0.0.0.0/0&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
-<span id="cb198-6"><a href="#cb198-6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb198-7"><a href="#cb198-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Allow multiple subnets</span></span>
-<span id="cb198-8"><a href="#cb198-8" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_CIDR</span><span class="op">=</span><span class="st">&quot;127.0.0.1/32,192.168.1.0/24,10.0.0.0/8&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span></code></pre></div>
+<div class="sourceCode" id="cb201"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb201-1"><a href="#cb201-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Allow localhost only (IPv4 loopback; IPv6 auto-expanded to ::1/128)</span></span>
+<span id="cb201-2"><a href="#cb201-2" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_CIDR</span><span class="op">=</span><span class="st">&quot;127.0.0.1/32&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
+<span id="cb201-3"><a href="#cb201-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb201-4"><a href="#cb201-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Allow all addresses (both IPv4 and IPv6)</span></span>
+<span id="cb201-5"><a href="#cb201-5" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_CIDR</span><span class="op">=</span><span class="st">&quot;0.0.0.0/0&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
+<span id="cb201-6"><a href="#cb201-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb201-7"><a href="#cb201-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Allow multiple subnets</span></span>
+<span id="cb201-8"><a href="#cb201-8" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_CIDR</span><span class="op">=</span><span class="st">&quot;127.0.0.1/32,192.168.1.0/24,10.0.0.0/8&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span></code></pre></div>
 <p><strong>Dual-stack behaviour:</strong> IPv4 localhost
 (<code>127.0.0.1/32</code>) and all-routes (<code>0.0.0.0/0</code>) are
 automatically expanded to their IPv6 equivalents (<code>::1/128</code>
 and <code>::/0</code> respectively). Other IPv4 CIDR blocks are not
 auto-expanded; if you need to allow IPv6 clients on arbitrary subnets,
 specify those explicitly:</p>
-<div class="sourceCode" id="cb199"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb199-1"><a href="#cb199-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Allow 192.168.x.x IPv4 + fe80::/10 IPv6 link-local</span></span>
-<span id="cb199-2"><a href="#cb199-2" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_CIDR</span><span class="op">=</span><span class="st">&quot;192.168.0.0/16,fe80::/10&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span></code></pre></div>
+<div class="sourceCode" id="cb202"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb202-1"><a href="#cb202-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Allow 192.168.x.x IPv4 + fe80::/10 IPv6 link-local</span></span>
+<span id="cb202-2"><a href="#cb202-2" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_CIDR</span><span class="op">=</span><span class="st">&quot;192.168.0.0/16,fe80::/10&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span></code></pre></div>
 <p>Invalid CIDR entries are logged as warnings and skipped; valid
 entries still apply.</p>
 <h3 id="metrics-filtering-excluding-virtualpseudo-devices">Metrics
@@ -3719,15 +3844,15 @@ via Include Filters</h4>
 <p>If you need to monitor a normally-excluded device, use the additive
 include environment variables. These override the default exclusions for
 matching patterns:</p>
-<div class="sourceCode" id="cb200"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb200-1"><a href="#cb200-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Monitor veth interfaces (normally excluded)</span></span>
-<span id="cb200-2"><a href="#cb200-2" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_NET_INCLUDE</span><span class="op">=</span><span class="st">&quot;veth,docker&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
-<span id="cb200-3"><a href="#cb200-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb200-4"><a href="#cb200-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Monitor loop devices (normally excluded)</span></span>
-<span id="cb200-5"><a href="#cb200-5" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_DISK_INCLUDE</span><span class="op">=</span><span class="st">&quot;loop,sda&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
-<span id="cb200-6"><a href="#cb200-6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb200-7"><a href="#cb200-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Monitor tmpfs and overlay filesystems (normally excluded)</span></span>
-<span id="cb200-8"><a href="#cb200-8" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_FS_INCLUDE</span><span class="op">=</span><span class="st">&quot;tmpfs,overlay,ext4&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span></code></pre></div>
+<div class="sourceCode" id="cb203"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb203-1"><a href="#cb203-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Monitor veth interfaces (normally excluded)</span></span>
+<span id="cb203-2"><a href="#cb203-2" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_NET_INCLUDE</span><span class="op">=</span><span class="st">&quot;veth,docker&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
+<span id="cb203-3"><a href="#cb203-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb203-4"><a href="#cb203-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Monitor loop devices (normally excluded)</span></span>
+<span id="cb203-5"><a href="#cb203-5" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_DISK_INCLUDE</span><span class="op">=</span><span class="st">&quot;loop,sda&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span>
+<span id="cb203-6"><a href="#cb203-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb203-7"><a href="#cb203-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Monitor tmpfs and overlay filesystems (normally excluded)</span></span>
+<span id="cb203-8"><a href="#cb203-8" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_FS_INCLUDE</span><span class="op">=</span><span class="st">&quot;tmpfs,overlay,ext4&quot;</span> <span class="ex">za</span> <span class="at">-M</span> 9091 script.za</span></code></pre></div>
 <p>Patterns use prefix matching (e.g., <code>veth</code> matches
 <code>veth0</code>, <code>veth1</code>, etc.) or exact match. Multiple
 patterns are comma-separated. When you set an include filter, all
@@ -3737,18 +3862,18 @@ are re-enabled.</p>
 <p>By default, the metrics server binds to <code>0.0.0.0</code> (all
 IPv4 interfaces). You can customize this via the
 <code>ZA_PROMETHEUS_BIND</code> environment variable:</p>
-<div class="sourceCode" id="cb201"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb201-1"><a href="#cb201-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Default: bind to all interfaces</span></span>
-<span id="cb201-2"><a href="#cb201-2" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span>
-<span id="cb201-3"><a href="#cb201-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb201-4"><a href="#cb201-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Bind to localhost only</span></span>
-<span id="cb201-5"><a href="#cb201-5" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_BIND</span><span class="op">=</span><span class="st">&quot;127.0.0.1&quot;</span> <span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span>
-<span id="cb201-6"><a href="#cb201-6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb201-7"><a href="#cb201-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Bind to default gateway interface (auto-detected)</span></span>
-<span id="cb201-8"><a href="#cb201-8" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_BIND</span><span class="op">=</span><span class="st">&quot;auto&quot;</span> <span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span>
-<span id="cb201-9"><a href="#cb201-9" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb201-10"><a href="#cb201-10" aria-hidden="true" tabindex="-1"></a><span class="co"># Bind to specific IPv6 address</span></span>
-<span id="cb201-11"><a href="#cb201-11" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_BIND</span><span class="op">=</span><span class="st">&quot;::1&quot;</span> <span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span></code></pre></div>
+<div class="sourceCode" id="cb204"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb204-1"><a href="#cb204-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Default: bind to all interfaces</span></span>
+<span id="cb204-2"><a href="#cb204-2" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span>
+<span id="cb204-3"><a href="#cb204-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb204-4"><a href="#cb204-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Bind to localhost only</span></span>
+<span id="cb204-5"><a href="#cb204-5" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_BIND</span><span class="op">=</span><span class="st">&quot;127.0.0.1&quot;</span> <span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span>
+<span id="cb204-6"><a href="#cb204-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb204-7"><a href="#cb204-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Bind to default gateway interface (auto-detected)</span></span>
+<span id="cb204-8"><a href="#cb204-8" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_BIND</span><span class="op">=</span><span class="st">&quot;auto&quot;</span> <span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span>
+<span id="cb204-9"><a href="#cb204-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb204-10"><a href="#cb204-10" aria-hidden="true" tabindex="-1"></a><span class="co"># Bind to specific IPv6 address</span></span>
+<span id="cb204-11"><a href="#cb204-11" aria-hidden="true" tabindex="-1"></a><span class="va">ZA_PROMETHEUS_BIND</span><span class="op">=</span><span class="st">&quot;::1&quot;</span> <span class="va">ZA_PROMETHEUS</span><span class="op">=</span>9091 <span class="ex">za</span> script.za</span></code></pre></div>
 <p>When using <code>ZA_PROMETHEUS_BIND="auto"</code>, Za detects the IP
 address of the interface used for outbound traffic (e.g., the default
 gateway). This is useful for multi-homed systems where you want metrics
@@ -3802,23 +3927,40 @@ start</li>
 descriptors</li>
 <li><code>za_process_max_fds</code> — maximum allowed file descriptors
 (ulimit)</li>
+<li><code>za_process_cpu_seconds_total{mode="user"}</code> — user CPU
+seconds consumed</li>
+<li><code>za_process_cpu_seconds_total{mode="system"}</code> — system
+CPU seconds consumed</li>
+<li><code>za_process_memory_bytes{type="rss"}</code> — resident set
+size</li>
+<li><code>za_process_memory_bytes{type="peak"}</code> — peak resident
+memory</li>
+<li><code>za_process_threads</code> — OS threads in use</li>
 <li><code>za_process_io_bytes_total{direction="read"}</code> — total
 bytes read from disk</li>
 <li><code>za_process_io_bytes_total{direction="write"}</code> — total
 bytes written to disk</li>
+<li><code>za_concurrent_funcs</code> — functions currently executing
+concurrently</li>
 </ul>
 <h4 id="system-metrics-za_system_">System Metrics
 (<code>za_system_*</code>)</h4>
 <p>Host-level system state and activity:</p>
 <ul>
-<li><code>za_system_load_average{period="1m"}</code>,
-<code>{period="5m"}</code>, <code>{period="15m"}</code> — load
+<li><code>za_system_load_average{interval="1m"}</code>,
+<code>{interval="5m"}</code>, <code>{interval="15m"}</code> — load
 average</li>
-<li><code>za_system_memory_total_bytes</code> — total RAM</li>
-<li><code>za_system_memory_used_bytes</code> — RAM in use</li>
-<li><code>za_system_memory_available_bytes</code> — available RAM</li>
-<li><code>za_system_swap_total_bytes</code> — total swap space</li>
-<li><code>za_system_swap_used_bytes</code> — swap in use</li>
+<li><code>za_system_memory_bytes{type="total"}</code> — total RAM</li>
+<li><code>za_system_memory_bytes{type="used"}</code> — RAM in use</li>
+<li><code>za_system_memory_bytes{type="free"}</code> — free RAM</li>
+<li><code>za_system_memory_bytes{type="cached"}</code> — RAM in page
+cache</li>
+<li><code>za_system_memory_bytes{type="buffers"}</code> — RAM in buffer
+cache</li>
+<li><code>za_system_swap_bytes{type="total"}</code> — total swap
+space</li>
+<li><code>za_system_swap_bytes{type="used"}</code> — swap in use</li>
+<li><code>za_system_swap_bytes{type="free"}</code> — free swap</li>
 <li><code>za_system_cpu_count</code> — number of CPU cores</li>
 <li><code>za_system_boot_time_seconds</code> — Unix timestamp of last
 boot</li>
@@ -3830,13 +3972,13 @@ interrupts</li>
 descriptors</li>
 <li><code>za_system_filefd_maximum</code> — max file descriptors
 allowed</li>
-<li><code>za_system_network_bytes_total{device, direction}</code> —
+<li><code>za_system_network_bytes_total{interface, direction}</code> —
 bytes sent/received per interface</li>
-<li><code>za_system_network_packets_total{device, direction}</code> —
+<li><code>za_system_network_packets_total{interface, direction}</code> —
 packets sent/received per interface</li>
-<li><code>za_system_network_errors_total{device, direction}</code> —
+<li><code>za_system_network_errors_total{interface, direction}</code> —
 network errors per interface</li>
-<li><code>za_system_network_dropped_total{device, direction}</code> —
+<li><code>za_system_network_dropped_total{interface, direction}</code> —
 dropped packets per interface</li>
 <li><code>za_system_disk_bytes_total{device, direction}</code> — bytes
 read/written per disk</li>
@@ -3844,8 +3986,9 @@ read/written per disk</li>
 operations per disk</li>
 <li><code>za_system_disk_time_ms{device, direction}</code> — time spent
 in I/O per disk</li>
-<li><code>za_system_disk_usage_bytes{mount_point}</code> — used bytes
-per mount point</li>
+<li><code>za_system_disk_usage_bytes{mount_point, type}</code> — bytes
+per mount point, <code>type</code> is <code>total</code>,
+<code>used</code> or <code>available</code></li>
 <li><code>za_system_disk_usage_percent{mount_point}</code> — usage
 percentage per mount point</li>
 </ul>
@@ -3869,44 +4012,69 @@ histogram of request body size</li>
 <h4 id="build-info-za_build_">Build Info (<code>za_build_*</code>)</h4>
 <p>Static metadata about the Za interpreter:</p>
 <ul>
-<li><code>za_build_info{version, commit, timestamp, arch, os, branch}</code>
-— version and build details (label-based)</li>
+<li><code>za_build_info{version, build_date, comment}</code> — version
+and build details (label-based)</li>
 </ul>
-<h4 id="application-metrics-za_app_">Application Metrics
-(<code>za_app_*</code>)</h4>
-<p>Internal interpreter activity:</p>
+<h4 id="interpreter-activity-metrics">Interpreter Activity Metrics</h4>
+<p>Internal interpreter counters. Most are registered on first use, so
+they only appear in the scrape output once the relevant feature has been
+exercised. The per-mount-point disk usage series are registered from
+inside an aggregate gauge’s callback, so
+<code>za_system_disk_usage_bytes{mount_point=...}</code> and
+<code>za_system_disk_usage_percent{mount_point=...}</code> only appear
+from the <em>second</em> scrape onwards.</p>
 <ul>
-<li><code>za_app_ffi_libs_loaded</code> — C libraries loaded via
+<li><code>za_ffi_loaded_libraries</code> — C libraries loaded via
 FFI</li>
-<li><code>za_app_ffi_functions_loaded</code> — C functions loaded via
-FFI</li>
-<li><code>za_app_eval_calls_total</code> — total <code>eval()</code>
-calls</li>
-<li><code>za_app_exec_calls_total</code> — total <code>exec()</code>
-calls</li>
-<li><code>za_app_shell_commands_total</code> — total shell command
-executions</li>
-<li><code>za_app_exceptions_total</code> — total exceptions thrown</li>
-<li><code>za_app_log_entries_total{level}</code> — log entries by
+<li><code>za_ffi_declared_functions{library}</code> — C functions
+declared via FFI</li>
+<li><code>za_ffi_active_callbacks</code> — registered Za callbacks
+currently alive</li>
+<li><code>za_eval_calls_total</code> / <code>za_eval_errors_total</code>
+— <code>eval()</code> activity</li>
+<li><code>za_exec_calls_total</code> / <code>za_exec_errors_total</code>
+— <code>exec()</code> activity</li>
+<li><code>za_shell_calls_total</code> /
+<code>za_shell_success_total</code> / <code>za_shell_errors_total</code>
+— shell command executions</li>
+<li><code>za_shell_duration_ms</code> — shell command duration
+(summary)</li>
+<li><code>za_exceptions_thrown_total</code> — exceptions raised</li>
+<li><code>za_exceptions_caught_total</code> — exceptions caught by a
+<code>catch</code> clause</li>
+<li><code>za_exceptions_unhandled_total</code> — exceptions that reached
+no matching <code>catch</code></li>
+<li><code>za_log_messages_by_level_total{level}</code> — log entries by
 severity</li>
+<li><code>za_log_messages_total{dest}</code> — log entries by
+destination, <code>dest</code> is <code>main</code> or
+<code>web</code></li>
+<li><code>za_lock_acquire_total</code> /
+<code>za_lock_timeout_total</code> / <code>za_lock_errors_total</code> —
+named lock activity</li>
+<li><code>za_task_yield_total</code> / <code>za_task_emit_total</code> /
+<code>za_task_resume_total</code> / <code>za_task_drain_total</code> —
+async task activity</li>
 </ul>
 <h3 id="scraping-with-prometheus">Scraping with Prometheus</h3>
 <p>Once the metrics server is running, configure Prometheus (or Grafana)
 to scrape the endpoint:</p>
-<div class="sourceCode" id="cb203"><pre
-class="sourceCode yaml"><code class="sourceCode yaml"><span id="cb203-1"><a href="#cb203-1" aria-hidden="true" tabindex="-1"></a><span class="co"># prometheus.yml</span></span>
-<span id="cb203-2"><a href="#cb203-2" aria-hidden="true" tabindex="-1"></a><span class="fu">scrape_configs</span><span class="kw">:</span></span>
-<span id="cb203-3"><a href="#cb203-3" aria-hidden="true" tabindex="-1"></a><span class="at">  </span><span class="kw">-</span><span class="at"> </span><span class="fu">job_name</span><span class="kw">:</span><span class="at"> </span><span class="st">&#39;za&#39;</span></span>
-<span id="cb203-4"><a href="#cb203-4" aria-hidden="true" tabindex="-1"></a><span class="at">    </span><span class="fu">metrics_path</span><span class="kw">:</span><span class="at"> </span><span class="st">&#39;/metrics&#39;</span></span>
-<span id="cb203-5"><a href="#cb203-5" aria-hidden="true" tabindex="-1"></a><span class="at">    </span><span class="fu">static_configs</span><span class="kw">:</span></span>
-<span id="cb203-6"><a href="#cb203-6" aria-hidden="true" tabindex="-1"></a><span class="at">      </span><span class="kw">-</span><span class="at"> </span><span class="fu">targets</span><span class="kw">:</span><span class="at"> </span><span class="kw">[</span><span class="st">&#39;localhost:9091&#39;</span><span class="kw">]</span></span></code></pre></div>
+<div class="sourceCode" id="cb206"><pre
+class="sourceCode yaml"><code class="sourceCode yaml"><span id="cb206-1"><a href="#cb206-1" aria-hidden="true" tabindex="-1"></a><span class="co"># prometheus.yml</span></span>
+<span id="cb206-2"><a href="#cb206-2" aria-hidden="true" tabindex="-1"></a><span class="fu">scrape_configs</span><span class="kw">:</span></span>
+<span id="cb206-3"><a href="#cb206-3" aria-hidden="true" tabindex="-1"></a><span class="at">  </span><span class="kw">-</span><span class="at"> </span><span class="fu">job_name</span><span class="kw">:</span><span class="at"> </span><span class="st">&#39;za&#39;</span></span>
+<span id="cb206-4"><a href="#cb206-4" aria-hidden="true" tabindex="-1"></a><span class="at">    </span><span class="fu">metrics_path</span><span class="kw">:</span><span class="at"> </span><span class="st">&#39;/metrics&#39;</span></span>
+<span id="cb206-5"><a href="#cb206-5" aria-hidden="true" tabindex="-1"></a><span class="at">    </span><span class="fu">static_configs</span><span class="kw">:</span></span>
+<span id="cb206-6"><a href="#cb206-6" aria-hidden="true" tabindex="-1"></a><span class="at">      </span><span class="kw">-</span><span class="at"> </span><span class="fu">targets</span><span class="kw">:</span><span class="at"> </span><span class="kw">[</span><span class="st">&#39;localhost:9091&#39;</span><span class="kw">]</span></span></code></pre></div>
 <p>Reload Prometheus to begin collecting metrics. Use PromQL to query,
 alert, and visualize:</p>
 <pre><code># Example queries
 rate(za_web_requests_total[1m])                    # Request rate
 za_process_uptime_seconds                          # Za process uptime
-sum(za_system_memory_used_bytes) / 1e9             # Memory in GB
-histogram_quantile(0.95, za_web_request_duration_ms)  # 95th percentile latency</code></pre>
+za_system_memory_bytes{type=&quot;used&quot;} / 1e9          # Memory in GB
+za_web_request_duration_ms{quantile=&quot;0.99&quot;}        # p99 latency (summary; quantiles are 0.5/0.9/0.97/0.99/1)
+rate(za_web_request_duration_ms_sum[5m]) / rate(za_web_request_duration_ms_count[5m])   # rolling p95
+za_system_disk_usage_percent{mount_point=&quot;/&quot;}      # root filesystem usage %</code></pre>
 <hr />
 <h2 id="custom-script-metrics">52. Custom Script Metrics</h2>
 <p>When the metrics server is enabled (via <code>-M</code> or
@@ -4443,6 +4611,10 @@ username</p>
 <h2 id="pcre">pcre</h2>
 <p><strong>Functions (3):</strong></p>
 <p>reg_filter, reg_match, reg_replace</p>
+<p>On Alpine/musl or other builds without PCRE1, see <a
+href="../alpine/README.md"><code>docs/alpine</code></a> for a
+<code>libpcre2-8</code> FFI module providing these alternatives (plus
+UTF, named-group and template-replacement helpers).</p>
 <p><strong>Commonly used (from examples/tests):</strong></p>
 <ul>
 <li>reg_replace</li>
@@ -4556,14 +4728,15 @@ tui_text</p>
 <li>uuid_parse</li>
 </ul>
 <h2 id="web">web</h2>
-<p><strong>Functions (27):</strong></p>
+<p><strong>Functions (28):</strong></p>
 <p>download, html_escape, html_unescape, net_interfaces,
 web_cache_cleanup_interval, web_cache_enable, web_cache_max_age,
 web_cache_max_memory, web_cache_max_size, web_cache_purge,
 web_cache_stats, web_custom, web_display, web_download, web_get,
 web_gzip_enable, web_head, web_max_clients, web_post, web_raw_send,
-web_serve_decode, web_serve_log, web_serve_log_throttle, web_serve_path,
-web_serve_start, web_serve_stop, web_serve_up</p>
+web_reply, web_reply_file, web_serve_decode, web_serve_log,
+web_serve_log_throttle, web_serve_path, web_serve_start, web_serve_stop,
+web_serve_up</p>
 <p><strong>Commonly used (from examples/tests):</strong></p>
 <ul>
 <li>web_serve_path</li>
@@ -4576,6 +4749,7 @@ web_serve_start, web_serve_stop, web_serve_up</p>
 <li>web_gzip_enable</li>
 <li>web_display</li>
 <li>web_custom</li>
+<li>web_reply_file</li>
 <li>web_cache_stats</li>
 <li>web_cache_max_size</li>
 </ul>
@@ -4960,20 +5134,20 @@ use +gl</code></pre>
 signedness of wide char)</li>
 </ul></li>
 <li><p><strong>Enum definitions</strong> (single-line or multiline):</p>
-<div class="sourceCode" id="cb221"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb221-1"><a href="#cb221-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> Status <span class="op">{</span></span>
-<span id="cb221-2"><a href="#cb221-2" aria-hidden="true" tabindex="-1"></a>    OK <span class="op">=</span> <span class="dv">0</span><span class="op">,</span></span>
-<span id="cb221-3"><a href="#cb221-3" aria-hidden="true" tabindex="-1"></a>    ERROR <span class="op">=</span> <span class="op">-</span><span class="dv">1</span><span class="op">,</span></span>
-<span id="cb221-4"><a href="#cb221-4" aria-hidden="true" tabindex="-1"></a>    PENDING <span class="op">=</span> <span class="dv">100</span></span>
-<span id="cb221-5"><a href="#cb221-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div></li>
+<div class="sourceCode" id="cb224"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb224-1"><a href="#cb224-1" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> Status <span class="op">{</span></span>
+<span id="cb224-2"><a href="#cb224-2" aria-hidden="true" tabindex="-1"></a>    OK <span class="op">=</span> <span class="dv">0</span><span class="op">,</span></span>
+<span id="cb224-3"><a href="#cb224-3" aria-hidden="true" tabindex="-1"></a>    ERROR <span class="op">=</span> <span class="op">-</span><span class="dv">1</span><span class="op">,</span></span>
+<span id="cb224-4"><a href="#cb224-4" aria-hidden="true" tabindex="-1"></a>    PENDING <span class="op">=</span> <span class="dv">100</span></span>
+<span id="cb224-5"><a href="#cb224-5" aria-hidden="true" tabindex="-1"></a><span class="op">};</span></span></code></pre></div></li>
 <li><p><strong>Function signatures</strong> (auto-generates LIB
 declarations):</p>
-<div class="sourceCode" id="cb222"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb222-1"><a href="#cb222-1" aria-hidden="true" tabindex="-1"></a><span class="dt">size_t</span> strlen<span class="op">(</span><span class="dt">const</span> <span class="dt">char</span> <span class="op">*</span>s<span class="op">);</span></span>
-<span id="cb222-2"><a href="#cb222-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> <span class="op">*</span>malloc<span class="op">(</span><span class="dt">size_t</span> size<span class="op">);</span></span>
-<span id="cb222-3"><a href="#cb222-3" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> printf<span class="op">(</span><span class="dt">const</span> <span class="dt">char</span> <span class="op">*</span>format<span class="op">,</span> <span class="op">...);</span></span>
-<span id="cb222-4"><a href="#cb222-4" aria-hidden="true" tabindex="-1"></a>BGD_DECLARE<span class="op">(</span>gdImagePtr<span class="op">)</span> gdImageCreateTrueColor<span class="op">(</span><span class="dt">int</span> sx<span class="op">,</span> <span class="dt">int</span> sy<span class="op">);</span></span>
-<span id="cb222-5"><a href="#cb222-5" aria-hidden="true" tabindex="-1"></a>__declspec<span class="op">(</span>dllexport<span class="op">)</span> <span class="dt">void</span> exported_function<span class="op">(</span><span class="dt">void</span><span class="op">);</span></span></code></pre></div>
+<div class="sourceCode" id="cb225"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb225-1"><a href="#cb225-1" aria-hidden="true" tabindex="-1"></a><span class="dt">size_t</span> strlen<span class="op">(</span><span class="dt">const</span> <span class="dt">char</span> <span class="op">*</span>s<span class="op">);</span></span>
+<span id="cb225-2"><a href="#cb225-2" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> <span class="op">*</span>malloc<span class="op">(</span><span class="dt">size_t</span> size<span class="op">);</span></span>
+<span id="cb225-3"><a href="#cb225-3" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> printf<span class="op">(</span><span class="dt">const</span> <span class="dt">char</span> <span class="op">*</span>format<span class="op">,</span> <span class="op">...);</span></span>
+<span id="cb225-4"><a href="#cb225-4" aria-hidden="true" tabindex="-1"></a>BGD_DECLARE<span class="op">(</span>gdImagePtr<span class="op">)</span> gdImageCreateTrueColor<span class="op">(</span><span class="dt">int</span> sx<span class="op">,</span> <span class="dt">int</span> sy<span class="op">);</span></span>
+<span id="cb225-5"><a href="#cb225-5" aria-hidden="true" tabindex="-1"></a>__declspec<span class="op">(</span>dllexport<span class="op">)</span> <span class="dt">void</span> exported_function<span class="op">(</span><span class="dt">void</span><span class="op">);</span></span></code></pre></div>
 <ul>
 <li>Supports simple and pointer return types</li>
 <li>Supports multiline declarations</li>
@@ -4984,10 +5158,10 @@ conventions)</li>
 <li>Skips static inline, typedef, and private functions (_prefix)</li>
 </ul></li>
 <li><p><strong>Constants referencing earlier constants</strong>:</p>
-<div class="sourceCode" id="cb223"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb223-1"><a href="#cb223-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define BASE_SIZE </span><span class="dv">1024</span></span>
-<span id="cb223-2"><a href="#cb223-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define BUFFER_SIZE </span><span class="op">(</span><span class="pp">BASE_SIZE </span><span class="op">*</span><span class="pp"> </span><span class="dv">2</span><span class="op">)</span><span class="pp">      </span><span class="co">// Works! = 2048</span></span>
-<span id="cb223-3"><a href="#cb223-3" aria-hidden="true" tabindex="-1"></a><span class="pp">#define LARGE_BUFFER </span><span class="op">(</span><span class="pp">BUFFER_SIZE </span><span class="op">*</span><span class="pp"> </span><span class="dv">4</span><span class="op">)</span><span class="pp">   </span><span class="co">// Works! = 8192</span></span></code></pre></div>
+<div class="sourceCode" id="cb226"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb226-1"><a href="#cb226-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#define BASE_SIZE </span><span class="dv">1024</span></span>
+<span id="cb226-2"><a href="#cb226-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define BUFFER_SIZE </span><span class="op">(</span><span class="pp">BASE_SIZE </span><span class="op">*</span><span class="pp"> </span><span class="dv">2</span><span class="op">)</span><span class="pp">      </span><span class="co">// Works! = 2048</span></span>
+<span id="cb226-3"><a href="#cb226-3" aria-hidden="true" tabindex="-1"></a><span class="pp">#define LARGE_BUFFER </span><span class="op">(</span><span class="pp">BUFFER_SIZE </span><span class="op">*</span><span class="pp"> </span><span class="dv">4</span><span class="op">)</span><span class="pp">   </span><span class="co">// Works! = 8192</span></span></code></pre></div>
 <ul>
 <li>Supports chained references (A → B → C)</li>
 <li>Limitation: Forward references not supported (constants must be
@@ -4996,10 +5170,10 @@ defined in order)</li>
 skipped)</li>
 </ul></li>
 <li><p><strong>Typedef declarations</strong>:</p>
-<div class="sourceCode" id="cb224"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb224-1"><a href="#cb224-1" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">unsigned</span> <span class="dt">int</span> <span class="dt">uint32_t</span><span class="op">;</span></span>
-<span id="cb224-2"><a href="#cb224-2" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="kw">struct</span> Point <span class="op">{</span> <span class="dt">int</span> x<span class="op">,</span> y<span class="op">;</span> <span class="op">}</span> Point<span class="op">;</span></span>
-<span id="cb224-3"><a href="#cb224-3" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> Point<span class="op">*</span> PointPtr<span class="op">;</span></span></code></pre></div>
+<div class="sourceCode" id="cb227"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb227-1"><a href="#cb227-1" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">unsigned</span> <span class="dt">int</span> <span class="dt">uint32_t</span><span class="op">;</span></span>
+<span id="cb227-2"><a href="#cb227-2" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="kw">struct</span> Point <span class="op">{</span> <span class="dt">int</span> x<span class="op">,</span> y<span class="op">;</span> <span class="op">}</span> Point<span class="op">;</span></span>
+<span id="cb227-3"><a href="#cb227-3" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> Point<span class="op">*</span> PointPtr<span class="op">;</span></span></code></pre></div>
 <ul>
 <li>Simple type aliases</li>
 <li>Typedef chains (multi-level resolution)</li>
@@ -5013,23 +5187,23 @@ enhancement)</li>
 </ul></li>
 <li><p><strong>Preprocessor conditionals</strong> (platform-aware
 parsing):</p>
-<div class="sourceCode" id="cb225"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb225-1"><a href="#cb225-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#ifdef __linux__</span></span>
-<span id="cb225-2"><a href="#cb225-2" aria-hidden="true" tabindex="-1"></a>  <span class="pp">#define BUFFER_SIZE </span><span class="dv">2048</span></span>
-<span id="cb225-3"><a href="#cb225-3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">int</span> linux_only_func<span class="op">(</span><span class="dt">void</span><span class="op">);</span></span>
-<span id="cb225-4"><a href="#cb225-4" aria-hidden="true" tabindex="-1"></a><span class="pp">#endif</span></span>
-<span id="cb225-5"><a href="#cb225-5" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb225-6"><a href="#cb225-6" aria-hidden="true" tabindex="-1"></a><span class="pp">#ifndef __WINDOWS__</span></span>
-<span id="cb225-7"><a href="#cb225-7" aria-hidden="true" tabindex="-1"></a>  <span class="pp">#define UNIX_FLAG </span><span class="dv">1</span></span>
-<span id="cb225-8"><a href="#cb225-8" aria-hidden="true" tabindex="-1"></a><span class="pp">#endif</span></span>
-<span id="cb225-9"><a href="#cb225-9" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb225-10"><a href="#cb225-10" aria-hidden="true" tabindex="-1"></a><span class="pp">#if defined(__LP64__) &amp;&amp; VERSION &gt; 1</span></span>
-<span id="cb225-11"><a href="#cb225-11" aria-hidden="true" tabindex="-1"></a>  <span class="kw">typedef</span> <span class="dt">unsigned</span> <span class="dt">long</span> <span class="dt">size_t</span><span class="op">;</span>  <span class="co">// 64-bit</span></span>
-<span id="cb225-12"><a href="#cb225-12" aria-hidden="true" tabindex="-1"></a><span class="pp">#elif VERSION == 1</span></span>
-<span id="cb225-13"><a href="#cb225-13" aria-hidden="true" tabindex="-1"></a>  <span class="kw">typedef</span> <span class="dt">unsigned</span> <span class="dt">int</span> <span class="dt">size_t</span><span class="op">;</span>   <span class="co">// 32-bit legacy</span></span>
-<span id="cb225-14"><a href="#cb225-14" aria-hidden="true" tabindex="-1"></a><span class="pp">#else</span></span>
-<span id="cb225-15"><a href="#cb225-15" aria-hidden="true" tabindex="-1"></a>  <span class="kw">typedef</span> <span class="dt">unsigned</span> <span class="dt">short</span> <span class="dt">size_t</span><span class="op">;</span>  <span class="co">// 16-bit</span></span>
-<span id="cb225-16"><a href="#cb225-16" aria-hidden="true" tabindex="-1"></a><span class="pp">#endif</span></span></code></pre></div>
+<div class="sourceCode" id="cb228"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb228-1"><a href="#cb228-1" aria-hidden="true" tabindex="-1"></a><span class="pp">#ifdef __linux__</span></span>
+<span id="cb228-2"><a href="#cb228-2" aria-hidden="true" tabindex="-1"></a>  <span class="pp">#define BUFFER_SIZE </span><span class="dv">2048</span></span>
+<span id="cb228-3"><a href="#cb228-3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">int</span> linux_only_func<span class="op">(</span><span class="dt">void</span><span class="op">);</span></span>
+<span id="cb228-4"><a href="#cb228-4" aria-hidden="true" tabindex="-1"></a><span class="pp">#endif</span></span>
+<span id="cb228-5"><a href="#cb228-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb228-6"><a href="#cb228-6" aria-hidden="true" tabindex="-1"></a><span class="pp">#ifndef __WINDOWS__</span></span>
+<span id="cb228-7"><a href="#cb228-7" aria-hidden="true" tabindex="-1"></a>  <span class="pp">#define UNIX_FLAG </span><span class="dv">1</span></span>
+<span id="cb228-8"><a href="#cb228-8" aria-hidden="true" tabindex="-1"></a><span class="pp">#endif</span></span>
+<span id="cb228-9"><a href="#cb228-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb228-10"><a href="#cb228-10" aria-hidden="true" tabindex="-1"></a><span class="pp">#if defined(__LP64__) &amp;&amp; VERSION &gt; 1</span></span>
+<span id="cb228-11"><a href="#cb228-11" aria-hidden="true" tabindex="-1"></a>  <span class="kw">typedef</span> <span class="dt">unsigned</span> <span class="dt">long</span> <span class="dt">size_t</span><span class="op">;</span>  <span class="co">// 64-bit</span></span>
+<span id="cb228-12"><a href="#cb228-12" aria-hidden="true" tabindex="-1"></a><span class="pp">#elif VERSION == 1</span></span>
+<span id="cb228-13"><a href="#cb228-13" aria-hidden="true" tabindex="-1"></a>  <span class="kw">typedef</span> <span class="dt">unsigned</span> <span class="dt">int</span> <span class="dt">size_t</span><span class="op">;</span>   <span class="co">// 32-bit legacy</span></span>
+<span id="cb228-14"><a href="#cb228-14" aria-hidden="true" tabindex="-1"></a><span class="pp">#else</span></span>
+<span id="cb228-15"><a href="#cb228-15" aria-hidden="true" tabindex="-1"></a>  <span class="kw">typedef</span> <span class="dt">unsigned</span> <span class="dt">short</span> <span class="dt">size_t</span><span class="op">;</span>  <span class="co">// 16-bit</span></span>
+<span id="cb228-16"><a href="#cb228-16" aria-hidden="true" tabindex="-1"></a><span class="pp">#endif</span></span></code></pre></div>
 <ul>
 <li>Supported directives: <code>#ifdef</code>, <code>#ifndef</code>,
 <code>#if</code>, <code>#elif</code>, <code>#else</code>,
@@ -5076,16 +5250,16 @@ evaluation (<code>L'x'</code>, <code>u'x'</code>, <code>U'x'</code>,
 <li><p><strong>Struct definitions</strong> (automatically registered as
 Za types):</p></li>
 </ol>
-<div class="sourceCode" id="cb226"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb226-1"><a href="#cb226-1" aria-hidden="true" tabindex="-1"></a>   <span class="kw">typedef</span> <span class="kw">struct</span> <span class="op">{</span></span>
-<span id="cb226-2"><a href="#cb226-2" aria-hidden="true" tabindex="-1"></a>       <span class="dt">int</span> x<span class="op">;</span></span>
-<span id="cb226-3"><a href="#cb226-3" aria-hidden="true" tabindex="-1"></a>       <span class="dt">int</span> y<span class="op">;</span></span>
-<span id="cb226-4"><a href="#cb226-4" aria-hidden="true" tabindex="-1"></a>   <span class="op">}</span> Point<span class="op">;</span></span>
-<span id="cb226-5"><a href="#cb226-5" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb226-6"><a href="#cb226-6" aria-hidden="true" tabindex="-1"></a>   <span class="kw">typedef</span> <span class="kw">struct</span> <span class="op">{</span></span>
-<span id="cb226-7"><a href="#cb226-7" aria-hidden="true" tabindex="-1"></a>       <span class="dt">uint8_t</span> rgb<span class="op">[</span><span class="dv">3</span><span class="op">];</span></span>
-<span id="cb226-8"><a href="#cb226-8" aria-hidden="true" tabindex="-1"></a>       <span class="dt">char</span> name<span class="op">[</span><span class="dv">32</span><span class="op">];</span></span>
-<span id="cb226-9"><a href="#cb226-9" aria-hidden="true" tabindex="-1"></a>   <span class="op">}</span> Color<span class="op">;</span></span></code></pre></div>
+<div class="sourceCode" id="cb229"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb229-1"><a href="#cb229-1" aria-hidden="true" tabindex="-1"></a>   <span class="kw">typedef</span> <span class="kw">struct</span> <span class="op">{</span></span>
+<span id="cb229-2"><a href="#cb229-2" aria-hidden="true" tabindex="-1"></a>       <span class="dt">int</span> x<span class="op">;</span></span>
+<span id="cb229-3"><a href="#cb229-3" aria-hidden="true" tabindex="-1"></a>       <span class="dt">int</span> y<span class="op">;</span></span>
+<span id="cb229-4"><a href="#cb229-4" aria-hidden="true" tabindex="-1"></a>   <span class="op">}</span> Point<span class="op">;</span></span>
+<span id="cb229-5"><a href="#cb229-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb229-6"><a href="#cb229-6" aria-hidden="true" tabindex="-1"></a>   <span class="kw">typedef</span> <span class="kw">struct</span> <span class="op">{</span></span>
+<span id="cb229-7"><a href="#cb229-7" aria-hidden="true" tabindex="-1"></a>       <span class="dt">uint8_t</span> rgb<span class="op">[</span><span class="dv">3</span><span class="op">];</span></span>
+<span id="cb229-8"><a href="#cb229-8" aria-hidden="true" tabindex="-1"></a>       <span class="dt">char</span> name<span class="op">[</span><span class="dv">32</span><span class="op">];</span></span>
+<span id="cb229-9"><a href="#cb229-9" aria-hidden="true" tabindex="-1"></a>   <span class="op">}</span> Color<span class="op">;</span></span></code></pre></div>
 <ul>
 <li>C structs automatically registered in Za’s
 <code>structmaps</code></li>
@@ -5119,11 +5293,11 @@ int literal)</li>
 </ul></li>
 <li><p><strong>wchar_t support</strong> (platform-aware implicit type
 alias):</p>
-<div class="sourceCode" id="cb227"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb227-1"><a href="#cb227-1" aria-hidden="true" tabindex="-1"></a><span class="co">// C header</span></span>
-<span id="cb227-2"><a href="#cb227-2" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> get_wchar_size<span class="op">(</span><span class="dt">void</span><span class="op">);</span></span>
-<span id="cb227-3"><a href="#cb227-3" aria-hidden="true" tabindex="-1"></a><span class="dt">wchar_t</span> wchar_echo<span class="op">(</span><span class="dt">wchar_t</span> c<span class="op">);</span></span>
-<span id="cb227-4"><a href="#cb227-4" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> wchar_fill_array<span class="op">(</span><span class="dt">wchar_t</span> <span class="op">*</span>arr<span class="op">,</span> <span class="dt">int</span> len<span class="op">);</span></span></code></pre></div>
+<div class="sourceCode" id="cb230"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb230-1"><a href="#cb230-1" aria-hidden="true" tabindex="-1"></a><span class="co">// C header</span></span>
+<span id="cb230-2"><a href="#cb230-2" aria-hidden="true" tabindex="-1"></a><span class="dt">int</span> get_wchar_size<span class="op">(</span><span class="dt">void</span><span class="op">);</span></span>
+<span id="cb230-3"><a href="#cb230-3" aria-hidden="true" tabindex="-1"></a><span class="dt">wchar_t</span> wchar_echo<span class="op">(</span><span class="dt">wchar_t</span> c<span class="op">);</span></span>
+<span id="cb230-4"><a href="#cb230-4" aria-hidden="true" tabindex="-1"></a><span class="dt">void</span> wchar_fill_array<span class="op">(</span><span class="dt">wchar_t</span> <span class="op">*</span>arr<span class="op">,</span> <span class="dt">int</span> len<span class="op">);</span></span></code></pre></div>
 <pre class="za"><code># Za code - wchar_t automatically mapped
 module &quot;./libtest.so&quot; as tw auto &quot;./test.h&quot;
 use +tw
@@ -5148,9 +5322,9 @@ type</li>
 <li>Transparent to Za code - just pass/receive as integers</li>
 </ul>
 <p><strong>Compatible with typedefs:</strong></p>
-<div class="sourceCode" id="cb229"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb229-1"><a href="#cb229-1" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">wchar_t</span> WCHAR<span class="op">;</span></span>
-<span id="cb229-2"><a href="#cb229-2" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> WCHAR<span class="op">*</span> LPWSTR<span class="op">;</span></span></code></pre></div>
+<div class="sourceCode" id="cb232"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb232-1"><a href="#cb232-1" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">wchar_t</span> WCHAR<span class="op">;</span></span>
+<span id="cb232-2"><a href="#cb232-2" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> WCHAR<span class="op">*</span> LPWSTR<span class="op">;</span></span></code></pre></div>
 <p>Already handled by existing typedef resolution (item 8 above).</p>
 <p><strong>Use cases:</strong></p>
 <ul>
@@ -5163,10 +5337,10 @@ detected at runtime)</li>
 </ul></li>
 <li><p><strong>Function pointer typedefs</strong> (v1.2.2+):</p></li>
 </ol>
-<div class="sourceCode" id="cb230"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb230-1"><a href="#cb230-1" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">int</span> <span class="op">(*</span>compare_t<span class="op">)(</span><span class="dt">const</span> <span class="dt">void</span><span class="op">*,</span> <span class="dt">const</span> <span class="dt">void</span><span class="op">*);</span></span>
-<span id="cb230-2"><a href="#cb230-2" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">void</span> <span class="op">(*</span>callback_t<span class="op">)(</span><span class="dt">int</span> signal<span class="op">);</span></span>
-<span id="cb230-3"><a href="#cb230-3" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">double</span> <span class="op">(*</span>math_func_t<span class="op">)(</span><span class="dt">double</span><span class="op">);</span></span></code></pre></div>
+<div class="sourceCode" id="cb233"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb233-1"><a href="#cb233-1" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">int</span> <span class="op">(*</span>compare_t<span class="op">)(</span><span class="dt">const</span> <span class="dt">void</span><span class="op">*,</span> <span class="dt">const</span> <span class="dt">void</span><span class="op">*);</span></span>
+<span id="cb233-2"><a href="#cb233-2" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">void</span> <span class="op">(*</span>callback_t<span class="op">)(</span><span class="dt">int</span> signal<span class="op">);</span></span>
+<span id="cb233-3"><a href="#cb233-3" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="dt">double</span> <span class="op">(*</span>math_func_t<span class="op">)(</span><span class="dt">double</span><span class="op">);</span></span></code></pre></div>
 <ul>
 <li>Parses function pointer signatures from typedef declarations</li>
 <li>Stores signature metadata (parameter types, return type)</li>
@@ -5182,16 +5356,16 @@ parameters</li>
 <li><strong>Function pointer fields in structs and unions</strong>
 (v1.2.2+):</li>
 </ol>
-<div class="sourceCode" id="cb231"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb231-1"><a href="#cb231-1" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="kw">struct</span> <span class="op">{</span></span>
-<span id="cb231-2"><a href="#cb231-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> <span class="op">(*</span>callback<span class="op">)(</span><span class="dt">void</span><span class="op">*);</span></span>
-<span id="cb231-3"><a href="#cb231-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> <span class="op">(*</span>cleanup<span class="op">)(</span><span class="dt">void</span><span class="op">);</span></span>
-<span id="cb231-4"><a href="#cb231-4" aria-hidden="true" tabindex="-1"></a><span class="op">}</span> Handler<span class="op">;</span></span>
-<span id="cb231-5"><a href="#cb231-5" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb231-6"><a href="#cb231-6" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="kw">union</span> <span class="op">{</span></span>
-<span id="cb231-7"><a href="#cb231-7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> <span class="op">(*</span>compare<span class="op">)(</span><span class="dt">int</span><span class="op">,</span> <span class="dt">int</span><span class="op">);</span></span>
-<span id="cb231-8"><a href="#cb231-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> <span class="op">(*</span>action<span class="op">)(</span><span class="dt">void</span><span class="op">);</span></span>
-<span id="cb231-9"><a href="#cb231-9" aria-hidden="true" tabindex="-1"></a><span class="op">}</span> FuncUnion<span class="op">;</span></span></code></pre></div>
+<div class="sourceCode" id="cb234"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb234-1"><a href="#cb234-1" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="kw">struct</span> <span class="op">{</span></span>
+<span id="cb234-2"><a href="#cb234-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> <span class="op">(*</span>callback<span class="op">)(</span><span class="dt">void</span><span class="op">*);</span></span>
+<span id="cb234-3"><a href="#cb234-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> <span class="op">(*</span>cleanup<span class="op">)(</span><span class="dt">void</span><span class="op">);</span></span>
+<span id="cb234-4"><a href="#cb234-4" aria-hidden="true" tabindex="-1"></a><span class="op">}</span> Handler<span class="op">;</span></span>
+<span id="cb234-5"><a href="#cb234-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb234-6"><a href="#cb234-6" aria-hidden="true" tabindex="-1"></a><span class="kw">typedef</span> <span class="kw">union</span> <span class="op">{</span></span>
+<span id="cb234-7"><a href="#cb234-7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">int</span> <span class="op">(*</span>compare<span class="op">)(</span><span class="dt">int</span><span class="op">,</span> <span class="dt">int</span><span class="op">);</span></span>
+<span id="cb234-8"><a href="#cb234-8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">void</span> <span class="op">(*</span>action<span class="op">)(</span><span class="dt">void</span><span class="op">);</span></span>
+<span id="cb234-9"><a href="#cb234-9" aria-hidden="true" tabindex="-1"></a><span class="op">}</span> FuncUnion<span class="op">;</span></span></code></pre></div>
 <ul>
 <li>Parses function pointer field declarations like
 <code>int (*callback)(void*)</code></li>
@@ -5371,10 +5545,10 @@ macros to correctly identify the actual return types.</p>
 </tbody>
 </table>
 <p><strong>Problem without macro expansion:</strong></p>
-<div class="sourceCode" id="cb237"><pre
-class="sourceCode c"><code class="sourceCode c"><span id="cb237-1"><a href="#cb237-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Header file (libgd.h)</span></span>
-<span id="cb237-2"><a href="#cb237-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define BGD_DECLARE</span><span class="op">(</span><span class="pp">type</span><span class="op">)</span><span class="pp"> BGD_EXPORT_DATA_PROT type BGD_STDCALL</span></span>
-<span id="cb237-3"><a href="#cb237-3" aria-hidden="true" tabindex="-1"></a>BGD_DECLARE<span class="op">(</span>gdImagePtr<span class="op">)</span> gdImageCreateTrueColor<span class="op">(</span><span class="dt">int</span> sx<span class="op">,</span> <span class="dt">int</span> sy<span class="op">);</span></span></code></pre></div>
+<div class="sourceCode" id="cb240"><pre
+class="sourceCode c"><code class="sourceCode c"><span id="cb240-1"><a href="#cb240-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Header file (libgd.h)</span></span>
+<span id="cb240-2"><a href="#cb240-2" aria-hidden="true" tabindex="-1"></a><span class="pp">#define BGD_DECLARE</span><span class="op">(</span><span class="pp">type</span><span class="op">)</span><span class="pp"> BGD_EXPORT_DATA_PROT type BGD_STDCALL</span></span>
+<span id="cb240-3"><a href="#cb240-3" aria-hidden="true" tabindex="-1"></a>BGD_DECLARE<span class="op">(</span>gdImagePtr<span class="op">)</span> gdImageCreateTrueColor<span class="op">(</span><span class="dt">int</span> sx<span class="op">,</span> <span class="dt">int</span> sy<span class="op">);</span></span></code></pre></div>
 <p>Without expansion, Za would see this as:</p>
 <pre><code>gdImageCreateTrueColor(...) -&gt; void    # WRONG: No visible return type!</code></pre>
 <p><strong>Solution with AUTO (macro expansion enabled):</strong></p>
@@ -8638,6 +8812,17 @@ Support and Build Requirements</h2>
 <li>Full FFI support via <code>dlopen()</code> and libffi</li>
 <li>Supports GNU IFUNC and symbol versioning (@<span class="citation"
 data-cites="GLIBC">@GLIBC</span>)</li>
+<li>Alpine/musl: the default <code>./build alpine</code> artifact is
+static pure-Go with FFI disabled (<code>CGO_ENABLED=0</code>,
+<code>noffi</code>). A cgo-enabled musl build is available as
+<code>./build alpineffi</code> (musl C compiler auto-detected:
+<code>gcc</code> on Alpine, otherwise
+<code>musl-gcc</code>/<code>x86_64-linux-musl-gcc</code>; override with
+<code>CC=...</code>) and needs <code>libffi</code>
+(<code>apk add libffi</code>) at runtime. See <a
+href="../alpine/README.md"><code>docs/alpine</code></a> for the build,
+runtime Dockerfile, and a PCRE2-via-FFI module replacing the PCRE1
+<code>reg_*</code> builtins.</li>
 </ul>
 <p><strong>Windows:</strong></p>
 <ul>
@@ -8665,10 +8850,14 @@ signal-handler callbacks are Unix-only</li>
 <li><code>lib-c_noffi.go</code> provides graceful error messages</li>
 <li>FFI functions return errors explaining the feature is disabled</li>
 <li>Useful for minimal builds or restricted environments</li>
+<li>Both the <code>alpine</code> (<code>za.alpine</code>) and
+<code>noffi</code> (<code>za.noffi</code>) targets are no-FFI; use
+<code>alpineffi</code> for the Alpine cgo/libffi build. See <a
+href="../alpine/README.md"><code>docs/alpine</code></a>.</li>
 </ul>
 <p><strong>Build flags:</strong></p>
-<div class="sourceCode" id="cb374"><pre
-class="sourceCode go"><code class="sourceCode go"><span id="cb374-1"><a href="#cb374-1" aria-hidden="true" tabindex="-1"></a><span class="co">//go:build !noffi &amp;&amp; cgo</span></span></code></pre></div>
+<div class="sourceCode" id="cb377"><pre
+class="sourceCode go"><code class="sourceCode go"><span id="cb377-1"><a href="#cb377-1" aria-hidden="true" tabindex="-1"></a><span class="co">//go:build !noffi &amp;&amp; cgo</span></span></code></pre></div>
 <p>FFI requires:</p>
 <ul>
 <li>CGO enabled (<code>CGO_ENABLED=1</code>)</li>

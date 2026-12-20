@@ -30,10 +30,15 @@ PREREQUISITES
 
 - Go compiler - v1.21+
 - if building for Alpine: upx compression tool
+- for the Alpine cgo/libffi build (`./build alpineffi`): a musl-targeting C
+  compiler (auto-detected: `gcc` on Alpine, otherwise `musl-gcc`,
+  `x86_64-linux-musl-gcc` or `x86_64-alpine-linux-musl-gcc` on PATH; override
+  with `CC=...`) and `libffi` at runtime. See docs/alpine/README.md.
 - lib-pcre3: if building for Arch/Alpine, then this is not required.
   - lib-pcre3 is required for the reg*() Za library functions.
     - these are not installed by default in Arch/Alpine so are
-      not present in those build versions.
+      not present in those build versions. A PCRE2-via-FFI alternative
+      for Alpine is documented in docs/alpine/README.md.
   - sqlite3 dev/header files
     - this db engine is not currently supported in Arch as
        you need to use the alpine build which disables CGO.
@@ -87,12 +92,24 @@ If the rebuild fails, then run go build za for better output.
 the language version number will not appear at run-time unless compiled using the "build" script
 
 
-To cross-compile for Alpine (default):
---------------------------------------
+To cross-compile for Alpine (default, static pure-Go, no FFI):
+--------------------------------------------------------------
 
   ./build alpine [upx] [strip]
 
 If you have UPX installed then the upx option above can be used to compress the binary for docker builds.
+
+To build the Alpine cgo/musl FFI build (musl C compiler auto-detected):
+----------------------------------------------------------------------
+
+  ./build alpineffi [strip] [upx]
+
+On an Alpine host gcc is used; otherwise the build looks for `musl-gcc`,
+`x86_64-linux-musl-gcc` or `x86_64-alpine-linux-musl-gcc` on PATH. Set
+`CC=...` to override that choice. The result is `za.alpine.ffi`. This build
+enables FFI (cgo) and omits the PCRE1 reg_* builtins; it requires `libffi`
+(and `libpcre2-8` when using the example PCRE2 module) at runtime. See
+docs/alpine/README.md for details.
 
 
 To compile for Arch:

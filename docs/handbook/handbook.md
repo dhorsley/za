@@ -2907,7 +2907,7 @@ Please see za_tests/test_gzip.za for a larger example set.
 
 ### 38.12 Regular Expressions (PCRE)
 
-Regular expressions provide powerful pattern matching for text processing. The reg_* library calls use a PCRE library implementation instead of the builtin regular expression engine. Due to this, these calls are only available on static linux builds of Za.
+Regular expressions provide powerful pattern matching for text processing. The reg_* library calls use a PCRE1 library implementation instead of the builtin regular expression engine. These calls are only compiled into builds that link PCRE1 — they are absent from `netgo`/no-FFI builds, including the default static Alpine (`./build alpine`) build.
 
 Searching:
 
@@ -2926,9 +2926,12 @@ reg_filter(string, regex[, count])
 Replacement:
 
 ```za
-# Replaces regex matches with replacement string:
+# Replaces regex matches with replacement string (literal replacement;
+# $1-style backreferences are not expanded):
 reg_replace(var, regex, replacement[, int_flags])
 ```
+
+On Alpine/musl and other builds without PCRE1, the example module in [`docs/alpine`](../alpine/README.md) provides `reg_match`, `reg_filter` and `reg_replace` alternatives using `libpcre2-8` through FFI, plus extra helpers for compile options, UTF mode, named groups and template replacement (`$1`/`${name}`). It requires a cgo-enabled Za build (`./build alpineffi`) and runtime `libpcre2-8` (Alpine package `pcre2`).
 
 
 ### 38.13 Checksum Operations
@@ -4953,6 +4956,8 @@ install, is_installed, service, uninstall, vcmp
 
 
 reg_filter, reg_match, reg_replace
+
+On Alpine/musl or other builds without PCRE1, see [`docs/alpine`](../alpine/README.md) for a `libpcre2-8` FFI module providing these alternatives (plus UTF, named-group and template-replacement helpers).
 
 
 **Commonly used (from examples/tests):**
@@ -8726,6 +8731,7 @@ See section 24 ("Modules and namespaces") for namespace resolution rules.
 
 - Full FFI support via `dlopen()` and libffi
 - Supports GNU IFUNC and symbol versioning (@@GLIBC)
+- Alpine/musl: the default `./build alpine` artifact is static pure-Go with FFI disabled (`CGO_ENABLED=0`, `noffi`). A cgo-enabled musl build is available as `./build alpineffi` (musl C compiler auto-detected: `gcc` on Alpine, otherwise `musl-gcc`/`x86_64-linux-musl-gcc`; override with `CC=...`) and needs `libffi` (`apk add libffi`) at runtime. See [`docs/alpine`](../alpine/README.md) for the build, runtime Dockerfile, and a PCRE2-via-FFI module replacing the PCRE1 `reg_*` builtins.
 
 **Windows:**
 
@@ -8748,6 +8754,7 @@ See section 24 ("Modules and namespaces") for namespace resolution rules.
 - `lib-c_noffi.go` provides graceful error messages
 - FFI functions return errors explaining the feature is disabled
 - Useful for minimal builds or restricted environments
+- Both the `alpine` (`za.alpine`) and `noffi` (`za.noffi`) targets are no-FFI; use `alpineffi` for the Alpine cgo/libffi build. See [`docs/alpine`](../alpine/README.md).
 
 **Build flags:**
 ```go

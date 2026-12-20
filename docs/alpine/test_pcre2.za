@@ -1,0 +1,221 @@
+# PCRE2 FFI parity and usage example for Alpine/libffi Za builds.
+# Run: za -a test_pcre2.za   (requires libffi and libpcre2-8 at runtime)
+# The parity section mirrors expected results of Za's PCRE1 reg_* builtins.
+
+MODULE "./pcre2.mod" AS rx
+USE +rx
+
+println "PCRE2 FFI tests"
+
+# ---------------------------------------------------------------------------
+# Parity: reg_match
+# ---------------------------------------------------------------------------
+assert rx::reg_match("hello world", `world`) == true
+assert rx::reg_match("hello world", `^world`) == false
+assert rx::reg_match("abc 123-def ghi", `(\d+)-(\w+)`) == true
+assert rx::reg_match("anything", "") == true
+assert rx::reg_match("", `.*`) == true
+
+# Inline modifiers (available to old builtins through the pattern)
+assert rx::reg_match("Hello", `(?i)hello`) == true
+assert rx::reg_match("Hello", `hello`) == false
+assert rx::reg_match("a\nb", `(?m)^b`) == true
+assert rx::reg_match("a\nb", `^b`) == false
+assert rx::reg_match("a\nb", `(?s)a.b`) == true
+assert rx::reg_match("a\nb", `a.b`) == false
+
+# Common pattern constructs
+assert rx::reg_match("abc", `a(?=b)`) == true
+assert rx::reg_match("foo bar", `foo(?!baz)`) == true
+assert rx::reg_match("foobar", `(?<=foo)bar`) == true
+assert rx::reg_match("foobar", `(?<!baz)bar`) == true
+assert rx::reg_match("a.b", `a\.b`) == true
+assert rx::reg_match("axb", `a\.b`) == false
+assert rx::reg_match("a cat sat", `\bcat\b`) == true
+assert rx::reg_match("concatenate", `\bcat\b`) == false
+assert rx::reg_match("dog", `(cat|dog)`) == true
+assert rx::reg_match("<a><b>", `<.*?>`) == true
+assert rx::reg_match("ab", `(?x) a  b`) == true
+assert rx::reg_match("5", `[0-9]`) == true
+assert rx::reg_match("z", `[^0-9]`) == true
+
+# Default byte semantics match the old PCRE1 builtins (no UTF unless opted in)
+assert rx::reg_match("é", `^.$`) == false
+
+println "  parity: reg_match ok"
+
+# ---------------------------------------------------------------------------
+# Parity: reg_filter
+# ---------------------------------------------------------------------------
+offs = rx::reg_filter("one two three", `\w+`)
+assert len(offs) == 3
+assert offs[0][0] == 0 and offs[0][1] == 3
+assert offs[1][0] == 4 and offs[1][1] == 7
+assert offs[2][0] == 8 and offs[2][1] == 13
+
+# Empty-match progression matches go-pcre FindAllIndex
+empty = rx::reg_filter("aaa", `a*`)
+assert len(empty) == 2
+assert empty[0][0] == 0 and empty[0][1] == 3
+assert empty[1][0] == 3 and empty[1][1] == 3
+
+xstar = rx::reg_filter("xff", `x*`)
+assert len(xstar) == 4
+assert xstar[0][0] == 0 and xstar[0][1] == 1
+assert xstar[1][0] == 1 and xstar[1][1] == 1
+assert xstar[2][0] == 2 and xstar[2][1] == 2
+assert xstar[3][0] == 3 and xstar[3][1] == 3
+
+emptypat = rx::reg_filter("ab", "")
+assert len(emptypat) == 3
+assert emptypat[0][0] == 0 and emptypat[0][1] == 0
+assert emptypat[2][0] == 2 and emptypat[2][1] == 2
+
+ml = rx::reg_filter("a\nb\nc", `(?m)^\w`)
+assert len(ml) == 3
+assert ml[0][0] == 0 and ml[0][1] == 1
+assert ml[1][0] == 2 and ml[1][1] == 3
+assert ml[2][0] == 4 and ml[2][1] == 5
+
+# Non-greedy matching yields each short match rather than one long match
+ng = rx::reg_filter("<a><b>", `<.*?>`)
+assert len(ng) == 2
+assert ng[0][0] == 0 and ng[0][1] == 3
+assert ng[1][0] == 3 and ng[1][1] == 6
+
+assert len(rx::reg_filter("abc", `xyz`)) == 0
+
+println "  parity: reg_filter ok"
+
+# ---------------------------------------------------------------------------
+# Parity: reg_replace (global, literal replacement, match-time flags)
+# ---------------------------------------------------------------------------
+# Old reg_replace does NOT expand $1/$2 in the replacement string
+r1 = rx::reg_replace("abc 123-def and 456-xyz", `(\d+)-(\w+)`, "[$2:$1]")
+assert r1 == "abc [$2:$1] and [$2:$1]"
+
+r2 = rx::reg_replace("a1b2c3", `\d`, "#")
+assert r2 == "a#b#c#"
+
+r3 = rx::reg_replace("foo bar", `xyz`, "Q")
+assert r3 == "foo bar"
+
+r4 = rx::reg_replace("a1b2", `\d`, "")
+assert r4 == "ab"
+
+r5 = rx::reg_replace("Hello Hello", `(?i)hello`, "Hi")
+assert r5 == "Hi Hi"
+
+r5b = rx::reg_replace("a\nb\nc", `(?m)^\w`, "X")
+assert r5b == "X\nX\nX"
+
+# Match-time flags: old PCRE1 PCRE_NOTBOL = 0x80
+r6 = rx::reg_replace("a\nb", `^a`, "X", 0)
+assert r6 == "X\nb"
+r7 = rx::reg_replace("a\nb", `^a`, "X", 128)
+assert r7 == "a\nb"
+
+println "  parity: reg_replace ok"
+
+# ---------------------------------------------------------------------------
+# Extensions: compile options, UTF, groups, template replacement
+# ---------------------------------------------------------------------------
+assert rx::reg_match_opt("Hello", `hello`, pcre2_opts.caseless) == true
+assert rx::reg_match_opt("a\nb", `^b`, pcre2_opts.multiline) == true
+assert rx::reg_match_opt("a\nb", `a.b`, pcre2_opts.dotall) == true
+
+assert rx::reg_match_opt("é", `^.$`, pcre2_opts.utf) == true
+assert rx::reg_match_opt("é", `^.$`, 0) == false
+assert rx::reg_match_opt("éx", `^\p{L}+$`, pcre2_opts.utf + pcre2_opts.ucp) == true
+
+println "  extensions: options and UTF ok"
+
+# Captured groups
+gpat = `(\d+)-(\w+)`
+assert rx::reg_group("abc 123-def ghi", gpat, 0) == "123-def"
+assert rx::reg_group("abc 123-def ghi", gpat, 1) == "123"
+assert rx::reg_group("abc 123-def ghi", gpat, 2) == "def"
+assert rx::reg_group("abc 123-def ghi", gpat, 9) == ""
+
+# Named groups
+npat = `(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})`
+assert rx::reg_group_named("2026-12-19", npat, "year") == "2026"
+assert rx::reg_group_named("2026-12-19", npat, "month") == "12"
+assert rx::reg_group_named("2026-12-19", npat, "day") == "19"
+
+# Template replacement with numbered and named backreferences
+assert rx::reg_replace_tpl("2026-12-19", `(\d{4})-(\d{2})-(\d{2})`, "$3/$2/$1") == "19/12/2026"
+assert rx::reg_replace_tpl("2026-12-19", npat, "${day}/${month}/${year}") == "19/12/2026"
+assert rx::reg_replace_tpl("a1 b2", `(\w)(\d)`, "$2$1") == "1a 2b"
+
+# Long input/replacement exercises the two-pass overflow path (PCRE2_ERROR_NOMEMORY)
+long_sub = "a"
+long_rep = ""
+for i = 0 to 99
+    long_sub = long_sub + "a"
+endfor
+for i = 0 to 9
+    long_rep = long_rep + "0123456789"
+endfor
+long_out = rx::reg_replace(long_sub, `a`, long_rep)
+assert len(long_out) == 101 * 100
+
+println "  extensions: groups and template replace ok"
+
+# ---------------------------------------------------------------------------
+# Graceful errors: no noisy output, errors reported via reg_last_error()
+# ---------------------------------------------------------------------------
+assert rx::reg_match("x", `(unclosed`) == false
+assert rx::reg_last_error() ~ "regex compile failed"
+assert rx::reg_last_error() ~ "missing closing parenthesis"
+
+assert len(rx::reg_filter("x", `(unclosed`)) == 0
+assert rx::reg_last_error() ~ "regex compile failed"
+
+assert rx::reg_replace("x", `(unclosed`, "y") == "x"
+assert rx::reg_last_error() ~ "regex compile failed"
+
+assert rx::reg_group_named("2026-12-19", npat, "missing") == ""
+assert rx::reg_last_error() ~ "regex unknown group name"
+
+# A successful compile clears the previous error
+assert rx::reg_match("ok", `ok`) == true
+assert rx::reg_last_error() == ""
+
+# Empty pattern is true and also clears a previous error
+assert rx::reg_match("x", `(unclosed`) == false
+assert rx::reg_last_error() != ""
+assert rx::reg_match("any", "") == true
+assert rx::reg_last_error() == ""
+
+# Runtime match errors (invalid UTF-8 subject with pcre2_opts.utf) set reg_last_error()
+p = c_alloc(2)
+c_set_byte(p, 0, 255)
+c_set_byte(p, 1, 0)
+bad_utf = c_ptr_to_string(p)
+c_free(p)
+assert rx::reg_match_opt(bad_utf, `^.$`, pcre2_opts.utf) == false
+assert rx::reg_last_error() ~ "UTF-8 error"
+
+println "  graceful errors ok"
+
+# ---------------------------------------------------------------------------
+# Compiled-pattern cache: explicit clear and bounded growth (max 128)
+# ---------------------------------------------------------------------------
+assert rx::reg_cache_size() > 0
+before = rx::reg_cache_size()
+assert rx::reg_cache_clear() == before
+assert rx::reg_cache_size() == 0
+
+assert rx::reg_match("abc", `abc`) == true
+assert rx::reg_cache_size() == 1
+
+for i = 0 to 199
+    pat = "x" + as_string(i)
+    assert rx::reg_match(pat, pat) == true
+endfor
+assert rx::reg_cache_size() > 0
+assert rx::reg_cache_size() <= 128
+
+println "  cache size, clear and limit ok"
+println "ALL PCRE2 FFI TESTS PASSED"

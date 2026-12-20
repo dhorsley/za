@@ -36,6 +36,36 @@ define buildMusl(build_version,build_date)
     return r
 end
 
+define buildMuslFFI(build_version,build_date)
+    cc = get_env("CC")
+    if cc == ""
+        if is_file("/etc/alpine-release")
+            cc = "gcc"
+        else
+            foreach cand in ["musl-gcc", "x86_64-linux-musl-gcc", "x86_64-alpine-linux-musl-gcc"]
+                p =< command -v {cand} 2>/dev/null
+                if trim(p, 0) != ""
+                    cc = cand
+                    break
+                endif
+            endfor
+        endif
+    endif
+    if cc == ""
+        println "[#6]No musl-targeting C compiler found. Provide musl-gcc/x86_64-linux-musl-gcc on PATH or set CC explicitly:[#-]"
+        println "    CC=/path/to/musl-gcc ./build alpineffi ..."
+        println "    musl-gcc is the compiler executable; the package name varies by distro:"
+        println "      Debian/Ubuntu: musl-tools    Arch: musl    Alpine: build-base (gcc auto-detected)"
+        return 1
+    endif
+    print "[#4]musl FFI build (alpine with cgo/libffi, CC={cc})[#-]\n"
+    | CGO_ENABLED=1 CC="{=cc}" GOOS=linux GOARCH=amd64 {=GCLIMIT} {=gobin} build {=GCFLAGS} -ldflags '{=stripFlags} -X "main.BuildDate={build_date}" -extldflags "-O2" -X "main.BuildVersion={build_version}" -X "main.BuildComment=alpine-ffi{=strStrip}"' -tags 'osusergo netgo' za
+    r=last()
+    on r>0 do print last_err()
+    on r==0 do { cp za za.alpine.ffi }
+    return r
+end
+
 define buildLibc(build_version,build_date)
     print "[#4]Libc build (glibc with dynamic libffi)[#-]\n"
     | {=GCLIMIT} {=gobin} build {=GCCGOFLAGS} {=GCFLAGS} -ldflags '{=stripFlags} -extldflags "-Wl,-Bstatic -lpcre -Wl,-Bdynamic -lffi -O2" -X "main.BuildDate={build_date}" -X "main.BuildVersion={build_version}" -X "main.BuildComment=glibc{=strStrip}"' za

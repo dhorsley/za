@@ -16,11 +16,12 @@ for a = 1 to argc()
     input do_what optarg a
     case $lc do_what
         is "help"
-            exit 0,`\n./build [libc|win|arch|alpine|noffi] [upx] [strip] [-path "install_path"]\n`
+            exit 0,`\n./build [libc|win|arch|alpine|alpineffi|noffi] [upx] [strip] [-path "install_path"]\n`
         is "upx"    ; upx_enable=true
         is "strip"  ; strip_enable=true
         is "arch"   ; tgt="arch"
         is "alpine" ; tgt="alpine"
+        is "alpineffi" ; tgt="alpineffi"
         is "bsd"    ; tgt="bsd"
         is "libc"   ; tgt="libc"
         is "win"    ; tgt="win"
@@ -66,7 +67,7 @@ println "Version: {bvers}"
 println "Build Date: {bdate}"
 println "Strip: {strip_enable}"
 println "UPX Compress: {upx_enable}"
-println "Linking Strategy: Selective static (PCRE static, libffi dynamic for portability)"
+println "Linking Strategy: target-specific (default: static PCRE, dynamic libffi; alpine/noffi: no C linkage)"
 println "[#3]"+"═"*tw+"[#-]\n"
 
 if ! os() ~ "^freebsd"
@@ -77,6 +78,8 @@ if ! os() ~ "^freebsd"
         on buildArch(bvers,bdate)!=0 do exit e.build,"Failed to build arch version."
     has tgt ~i "^(alpine)$"
         on buildMusl(bvers,bdate)!=0 do exit e.build,"Failed to build musl version."
+    is "alpineffi"
+        on buildMuslFFI(bvers,bdate)!=0 do exit e.build,"Failed to build musl FFI version."
     is "libc"
         on buildLibc(bvers,bdate)!=0 do exit e.build,"Failed to build libc version."
     is "bsd"
@@ -132,7 +135,7 @@ use_sudo = (not is_root) and sudo_found
 sudo_prefix = use_sudo ? "sudo " : ""
 
 case tgt
-contains "^(default|alpine|arch|libc|noffi)$"
+contains "^(default|alpine|alpineffi|arch|libc|noffi)$"
     "Installing {tgt} build to {ipath}".progress
     | {=sudo_prefix}cp -f za {ipath}
     on last()!=0 do "copy failed (check permissions).".warning
