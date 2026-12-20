@@ -717,12 +717,18 @@ const MAX int = 100
 const cfg map = map(.mode &quot;fast&quot;)
 cfg[&quot;mode&quot;] = &quot;safe&quot;     # contents mutable
 # cfg = map()            # error: const binding</code></pre>
-<p><code>static</code> declares persistent module-scoped state. It is
-valid at module top level and is shared by every function in that module
-for the lifetime of the process. <code>static</code> is mutable;
-<code>static const</code> is read-only. <code>static</code> is not
-allowed inside functions or in standalone scripts (use
-<code>global</code> for process-wide main state).</p>
+<p><code>static</code> declares persistent namespace-scoped state. It is
+valid at module top level and is shared by every function in that
+namespace for the lifetime of the process. <code>static</code> is
+mutable; <code>static const</code> is read-only. <code>static</code> is
+not allowed inside functions or in standalone scripts (use
+<code>global</code> for process-wide main state). A module’s active
+namespace starts as its import alias and can be changed with
+<code>NAMESPACE</code>; multiple module files using the same
+<code>NAMESPACE</code> share that namespace’s static state. Redeclaring
+an existing static in the same namespace is an error (as with
+<code>var</code>/<code>global</code>); mutable statics can be cleared
+with <code>UNSET</code>, while <code>static const</code> cannot.</p>
 <pre class="za"><code># counter.mod
 static count int = 0
 static const STEP = 1
@@ -732,8 +738,8 @@ def bump()
     count = count + STEP
     return count
 enddef</code></pre>
-<p>Other modules access static bindings through the module namespace, or
-bare after <code>USE +mod</code> for reads:</p>
+<p>Other modules access static bindings through the namespace, or bare
+after <code>USE +namespace</code> for reads:</p>
 <pre class="za"><code>MODULE &quot;./counter.mod&quot; AS counter
 println counter::bump()
 counter::count = 10       # external writes require the namespace (not const)
@@ -743,15 +749,14 @@ println count             # bare read through USE chain</code></pre>
 <p><code>global const</code> creates a read-only process-wide
 binding:</p>
 <pre class="za"><code>global const ROOT = &quot;/opt/za&quot;</code></pre>
-<p>Assignment to a declared module static (including
-<code>x = x + 1</code>, <code>x += 1</code>, and
-<code>x++</code>/<code>x--</code>) is automatically synchronized across
-async tasks. Reads of mutable statics and <code>static const</code>
-values are synchronized as appropriate, and <code>static const</code>
-bindings are immutable once initialized. Automatic locking is per
-assignment only: multi-statement invariants, mutating containers through
-an alias, FFI <code>mut</code> memory, and operations spanning
-<code>await</code> still require explicit named locks
+<p>Assignment to a declared static (including <code>x = x + 1</code>,
+<code>x += 1</code>, and <code>x++</code>/<code>x--</code>) is
+automatically synchronized across async tasks. Reads of statics are
+synchronized and <code>static const</code> bindings are immutable once
+initialized. Automatic locking is per assignment only: multi-statement
+invariants, mutating containers through an alias, FFI <code>mut</code>
+memory, and operations spanning <code>await</code> still require
+explicit named locks
 (<code>lock</code>/<code>unlock</code>/<code>trylock</code>). Do not
 pass a <code>const</code> binding as a <code>mut</code> FFI
 argument.</p>
@@ -806,6 +811,16 @@ scripting:</p>
 <li><code>string</code>, <code>bool</code></li>
 <li><code>any</code></li>
 </ul>
+<p>Narrow integer widths <code>int8</code>, <code>int16</code>,
+<code>int32</code>, <code>uint8</code>, <code>uint16</code>, and
+<code>uint32</code> are also available for typed variables, slices, and
+function parameters. Numeric operators and math functions accept all of
+the primitive numeric widths; <code>float32</code> values stay
+<code>float32</code> for arithmetic and trig functions when mixed only
+with integers (mixing with <code>float64</code> promotes to
+<code>float64</code>). Narrow integer arithmetic promotes operands to
+<code>int</code>; assignment to a typed narrow variable converts the
+result back to the declared width.</p>
 <h2 id="arrays-and-multi-dimensional-data">9. Arrays and
 multi-dimensional data</h2>
 <p>Arrays may be dynamic or fixed-size. Nested arrays represent

@@ -54,22 +54,32 @@ func expect_args(name string, args []any, variants int, types ...string) (bool, 
                 }
                 return false, errors.New(sf("nil evaluation in stdlib arg #%d parsing", n))
             case float64:
-                if types[p] == "float" || types[p] == "number" {
+                if types[p] == "float" || types[p] == "number" || types[p] == "numeric" {
                     n += 1
                     continue
                 }
             case float32:
-                if types[p] == "float32" || types[p] == "number" {
+                if types[p] == "float32" || types[p] == "number" || types[p] == "numeric" {
                     n += 1
                     continue
                 }
             case uint, uint64, uint8:
-                if types[p] == "uint" || types[p] == "number" {
+                if types[p] == "uint" || types[p] == "number" || types[p] == "numeric" {
+                    n += 1
+                    continue
+                }
+            case uint16, uint32:
+                if types[p] == "number" || types[p] == "numeric" {
                     n += 1
                     continue
                 }
             case int, int64:
-                if types[p] == "int" || types[p] == "number" {
+                if types[p] == "int" || types[p] == "number" || types[p] == "numeric" {
+                    n += 1
+                    continue
+                }
+            case int8, int16, int32:
+                if types[p] == "number" || types[p] == "numeric" {
                     n += 1
                     continue
                 }
@@ -94,7 +104,7 @@ func expect_args(name string, args []any, variants int, types ...string) (bool, 
                     continue
                 }
             case *big.Int, *big.Float:
-                if types[p] == "bignumber" {
+                if types[p] == "bignumber" || types[p] == "numeric" {
                     n += 1
                     continue
                 }

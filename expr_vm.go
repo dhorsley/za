@@ -59,7 +59,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 		namespace = "main"
 	}
 	vm.namespace = namespace
-	vm.scope = scopeForAlias(namespace)
+	vm.scope = scopeForNamespace(namespace)
 	vm.withEnumName = withEnumName
 	vm.ifDepth = ifDepth
 	vm.onDoAction = onDoAction
@@ -383,15 +383,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 			vm.push(-a)
 		case OpNegGeneric:
 			a := vm.pop()
-			switch v := a.(type) {
-			case int:
-				vm.push(-v)
-			case float64:
-				vm.push(-v)
-			default:
-				vmPool.Put(vm)
-				return nil, fmt.Errorf("cannot negate type %T", a)
-			}
+			vm.push(unaryMinus(a))
 		case OpPowInt:
 			b := vm.pop().(int)
 			a := vm.pop().(int)
@@ -428,7 +420,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 			if isMap(a) && isMap(b) {
 				vm.push(intersectMaps(a.(map[string]any), b.(map[string]any)))
 			} else {
-				vm.push(as_integer(a) & as_integer(b))
+				vm.push(ev_bitop('&', a, b))
 			}
 		case OpBitOr:
 			b := vm.pop()
@@ -436,7 +428,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 			if isMap(a) && isMap(b) {
 				vm.push(deepMergeMaps(a.(map[string]any), b.(map[string]any)))
 			} else {
-				vm.push(as_integer(a) | as_integer(b))
+				vm.push(ev_bitop('|', a, b))
 			}
 		case OpBitXor:
 			b := vm.pop()
@@ -444,16 +436,16 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 			if isMap(a) && isMap(b) {
 				vm.push(symmetricDifferenceMaps(a.(map[string]any), b.(map[string]any)))
 			} else {
-				vm.push(as_integer(a) ^ as_integer(b))
+				vm.push(ev_bitop('^', a, b))
 			}
 		case OpLShift:
-			b := vm.vmPopInt()
-			a := vm.vmPopInt()
-			vm.push(a << b)
+			b := vm.pop()
+			a := vm.pop()
+			vm.push(ev_shift('l', a, b))
 		case OpRShift:
-			b := vm.vmPopInt()
-			a := vm.vmPopInt()
-			vm.push(a >> b)
+			b := vm.pop()
+			a := vm.pop()
+			vm.push(ev_shift('r', a, b))
 		case OpStrLower:
 			a := vm.pop().(string)
 			vm.push(strings.ToLower(a))
@@ -683,6 +675,9 @@ func (vm *ExprVM) storeLocal(bin uint64, name string, val any) {
 	}
 
 	if target.ITyped {
+		if converted, convertOK := coerceTypedNumeric(val, target.IKind); convertOK {
+			val = converted
+		}
 		var ok bool
 		switch target.IKind {
 		case kint:
@@ -697,6 +692,8 @@ func (vm *ExprVM) storeLocal(bin uint64, name string, val any) {
 			_, ok = val.(int64)
 		case kfloat:
 			_, ok = val.(float64)
+		case kfloat32:
+			_, ok = val.(float32)
 		case kbool:
 			_, ok = val.(bool)
 		case kuint:
@@ -713,13 +710,13 @@ func (vm *ExprVM) storeLocal(bin uint64, name string, val any) {
 			_, ok = val.(string)
         case kbigi:
             switch val.(type) {
-            case uint, uint32, int, int64, uint64, float64, float32, *big.Int, *big.Float, string, uint8:
+            case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:
                 GetAsBigIntInto(target.IValue.(*big.Int), val)
                 ok = true
             }
         case kbigf:
             switch val.(type) {
-            case uint, uint32, int, int64, uint64, float64, float32, *big.Int, *big.Float, string, uint8:
+            case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:
                 GetAsBigFloatInto(target.IValue.(*big.Float), val)
                 ok = true
             }

@@ -88,7 +88,7 @@ func compileSimpleAssign(tokens []Token, fs uint32, ident *[]Variable, typeHints
 	if tokens[0].tokType != Identifier || assignPos != 1 {
 		return nil, nil, fmt.Errorf("LHS is not a simple identifier")
 	}
-	if sc := scopeForAlias(namespace); sc != nil && sc.has(tokens[0].tokText) {
+	if sc := scopeForNamespace(namespace); sc != nil && sc.has(tokens[0].tokText) {
 		// Static assignments need the interpreter's module scope and lock wrapping.
 		return nil, nil, fmt.Errorf("static assignment requires interpreter path")
 	}
@@ -446,7 +446,7 @@ func (c *exprCompiler) compileIdentifier(tok Token) error {
 
 		// A module static with the same name shadows a main global; let the
 		// runtime resolver in OpLoadIdent handle it.
-		if sc := scopeForAlias(c.namespace); sc != nil && sc.has(tok.tokText) {
+		if sc := scopeForNamespace(c.namespace); sc != nil && sc.has(tok.tokText) {
 			idx := c.poolIndex(tok.tokText)
 			if tok.bindpos < 65535 {
 				c.emit(OpLoadIdent, idx, uint16(tok.bindpos+1))
@@ -1392,6 +1392,16 @@ func foldNeg(v any) (any, bool) {
 		return -val, true
 	case float64:
 		return -val, true
+	case float32:
+		return -val, true
+	case int8:
+		return -val, true
+	case int16:
+		return -val, true
+	case int32:
+		return -val, true
+	case int64:
+		return -val, true
 	case *big.Int:
 		return new(big.Int).Neg(val), true
 	case *big.Float:
@@ -1412,6 +1422,18 @@ func foldNot(v any) (any, bool) {
 		return val == 0, true
 	case float64:
 		return val == 0.0, true
+	case float32:
+		return val == 0, true
+	case int8:
+		return val == 0, true
+	case int16:
+		return val == 0, true
+	case int32:
+		return val == 0, true
+	case int64:
+		return val == 0, true
+	case uint, uint8, uint16, uint32, uint64:
+		return val == 0, true
 	case string:
 		return val == "", true
 	case *big.Int:

@@ -559,6 +559,14 @@ func GetAsBigInt(i any) *big.Int {
 	switch i := i.(type) {
 	case uint8:
 		ri.SetInt64(int64(i))
+	case uint16:
+		ri.SetUint64(uint64(i))
+	case int8:
+		ri.SetInt64(int64(i))
+	case int16:
+		ri.SetInt64(int64(i))
+	case int32:
+		ri.SetInt64(int64(i))
 	case int64:
 		ri.SetInt64(i)
 	case uint32:
@@ -568,6 +576,8 @@ func GetAsBigInt(i any) *big.Int {
 	case uint64:
 		ri.SetUint64(i)
 	case int:
+		ri.SetInt64(int64(i))
+	case float32:
 		ri.SetInt64(int64(i))
 	case float64:
 		ri.SetInt64(int64(i))
@@ -586,6 +596,14 @@ func GetAsBigFloat(i any) *big.Float {
 	switch i := i.(type) {
 	case uint8:
 		r.SetFloat64(float64(i))
+	case uint16:
+		r.SetFloat64(float64(i))
+	case int8:
+		r.SetFloat64(float64(i))
+	case int16:
+		r.SetFloat64(float64(i))
+	case int32:
+		r.SetFloat64(float64(i))
 	case int64:
 		r.SetFloat64(float64(i))
 	case uint32:
@@ -595,6 +613,8 @@ func GetAsBigFloat(i any) *big.Float {
 	case uint64:
 		r.SetFloat64(float64(i))
 	case int:
+		r.SetFloat64(float64(i))
+	case float32:
 		r.SetFloat64(float64(i))
 	case float64:
 		r.SetFloat64(i)
@@ -614,6 +634,14 @@ func GetAsBigFloat(i any) *big.Float {
 func GetAsBigIntInto(dst *big.Int, i any) {
 	switch v := i.(type) {
 	case uint8:
+		dst.SetInt64(int64(v))
+	case uint16:
+		dst.SetUint64(uint64(v))
+	case int8:
+		dst.SetInt64(int64(v))
+	case int16:
+		dst.SetInt64(int64(v))
+	case int32:
 		dst.SetInt64(int64(v))
 	case int64:
 		dst.SetInt64(v)
@@ -643,6 +671,14 @@ func GetAsBigIntInto(dst *big.Int, i any) {
 func GetAsBigFloatInto(dst *big.Float, i any) {
 	switch v := i.(type) {
 	case uint8:
+		dst.SetFloat64(float64(v))
+	case uint16:
+		dst.SetFloat64(float64(v))
+	case int8:
+		dst.SetFloat64(float64(v))
+	case int16:
+		dst.SetFloat64(float64(v))
+	case int32:
 		dst.SetFloat64(float64(v))
 	case int64:
 		dst.SetFloat64(float64(v))
@@ -694,6 +730,9 @@ func GetAsFloat(unk any) (float64, bool) {
 		return float64(i), false
 	case float64:
 		return i, false
+	case *big.Int:
+		f64, _ := new(big.Float).SetInt(i).Float64()
+		return f64, false
 	case *big.Float:
 		// Convert big.Float to float64 if within limits
 		f64, accuracy := i.Float64()
@@ -733,6 +772,9 @@ func GetAsFloat32(unk any) (float32, bool) {
 		return i, false
 	case float64:
 		return float32(i), false
+	case *big.Int:
+		f32, _ := new(big.Float).SetInt(i).Float32()
+		return f32, false
 	case *big.Float:
 		f32, _ := i.Float32()
 		return f32, false
@@ -747,6 +789,16 @@ func GetAsFloat32(unk any) (float32, bool) {
 // GetAsInt64 : converts a variety of types to int64
 func GetAsInt64(expr any) (int64, bool) {
 	switch i := expr.(type) {
+	case bool:
+		if !i {
+			return 0, false
+		}
+		return 1, false
+	case *big.Int:
+		if i.IsInt64() {
+			return i.Int64(), false
+		}
+		return int64(i.Uint64()), false
 	case float32:
 		return int64(i), false
 	case float64:
@@ -782,6 +834,11 @@ func GetAsInt64(expr any) (int64, bool) {
 
 func GetAsInt(expr any) (int, bool) {
 	switch i := expr.(type) {
+	case *big.Int:
+		if i.IsInt64() {
+			return int(i.Int64()), false
+		}
+		return int(i.Uint64()), false
     case float32:
 		return int(i), false
     case float64:
@@ -824,6 +881,11 @@ func GetAsInt(expr any) (int, bool) {
 
 func GetAsUint(expr any) (uint, bool) {
 	switch i := expr.(type) {
+	case *big.Int:
+		if i.IsUint64() {
+			return uint(i.Uint64()), false
+		}
+		return uint(i.Int64()), false
 	case float64:
 		return uint(i), false
 	case int:
@@ -858,6 +920,13 @@ func GetAsUint(expr any) (uint, bool) {
 
 func GetAsUint64(expr any) (uint64, bool) {
 	switch i := expr.(type) {
+	case *big.Int:
+		if i.IsUint64() {
+			return i.Uint64(), false
+		}
+		return uint64(i.Int64()), false
+	case float32:
+		return uint64(i), false
 	case float64:
 		return uint64(i), false
 	case int:
@@ -1911,7 +1980,8 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 
 	currentModule = basemodmap[source_base]
 	parser.namespace = currentModule
-	parser.moduleScope = scopeForAlias(currentModule)
+	parser.moduleScope = scopeForNamespace(currentModule)
+	interparse.moduleScope = parser.moduleScope
 	interparse.namespace = currentModule
 	// pf("in call to %s currentModule set to : %s\n",fs,currentModule)
 
@@ -2386,12 +2456,8 @@ tco_reentry:
 			}
 			var staticScope *moduleScope
 			if isStatic {
-				staticScope = scopeForAlias(parser.namespace)
-				if staticScope == nil {
-					parser.report(inbound.SourceLine, "STATIC declaration outside a module")
-					finish(false, ERR_SYNTAX)
-					break
-				}
+				staticScope = getOrCreateNamespaceScope(parser.namespace)
+				parser.moduleScope = staticScope
 			}
 			targetFS := ifs
 			targetIdent := ident
@@ -3051,6 +3117,8 @@ tco_reentry:
 				ns := inbound.Tokens[1].tokText
 				parser.namespace = ns
 				interparse.namespace = ns
+				parser.moduleScope = scopeForNamespace(ns)
+				interparse.moduleScope = parser.moduleScope
 				currentModule = ns
 			default:
 				parser.report(inbound.SourceLine, sf("NAMESPACE needs a single argument."))
@@ -4725,6 +4793,7 @@ case []uint:
 			}
 
 			resu := parser.splitCommaArray(inbound.Tokens[3 : inbound.TokenCount-1])
+			bumpSymbolGeneration()
 
 			globlock.Lock()
 			enum_name := parser.namespace + "::" + inbound.Tokens[1].tokText
@@ -4811,15 +4880,19 @@ case []uint:
 						// bounds before reading declared.
 						if bp < uint64(len(*ident)) && (*ident)[bp].declared {
 							vunset(ifs, ident, removee)
-						} else {
-							if enableMetrics {
-								metrics.GetOrCreateCounter(`za_unset_missing_total`).Inc()
+						} else if sc := scopeForNamespace(parser.namespace); sc != nil && sc.has(removee) {
+							if err := sc.unset(removee, parser.staticState); err != nil {
+								panic(err)
 							}
-							/*
-							   parser.report(inbound.SourceLine, sf("Variable %s does not exist.", removee))
-							   finish(false, ERR_EVAL)
-							   break
-							*/
+						} else if enableMetrics {
+							metrics.GetOrCreateCounter(`za_unset_missing_total`).Inc()
+						}
+					} else if len(resu[e]) == 3 && resu[e][0].tokType == Identifier &&
+						resu[e][1].tokType == SYM_DoubleColon && resu[e][2].tokType == Identifier {
+						if sc := scopeForNamespace(resu[e][0].tokText); sc != nil && sc.has(resu[e][2].tokText) {
+							if err := sc.unset(resu[e][2].tokText, parser.staticState); err != nil {
+								panic(err)
+							}
 						}
 					} else {
 						parser.report(inbound.SourceLine, sf("Invalid variable specification '%v' in UNSET.", resu[e]))
@@ -5900,6 +5973,7 @@ case []uint:
 					fs:     loc,
 					parent: parent,
 				}
+				bumpSymbolGeneration()
 
 				basemodmap[loc] = parser.namespace
 				sourceMap[loc] = source_base // relate defined base 'loc' to parent 'ifs' instance's 'base' source
@@ -6320,6 +6394,7 @@ case []uint:
 			// MODULE str_name_or_path [ AS alias_name ]
 			cModuleSavedCurrent := currentModule
 			cModuleSavedNamespace := parser.namespace
+			cModuleSavedScope := parser.moduleScope
 
 			asAt := findDelim(inbound.Tokens, C_As, 2)
 			modGivenAlias := ""
@@ -6605,8 +6680,10 @@ case []uint:
 				}
 
 				modlist[currentModule] = true
+				bumpSymbolGeneration()
 				currentModule = cModuleSavedCurrent
 				parser.namespace = cModuleSavedNamespace
+				parser.moduleScope = cModuleSavedScope
 
 				// pf("C library '%s' loaded with %d symbols", currentModule, len(symbols))
 			} else {
@@ -6694,8 +6771,7 @@ case []uint:
 						finish(false, ERR_SYNTAX)
 						break
 					} else {
-						// duplicate import permitted: keep same canonical module scope
-						bindModuleAlias(modRealAlias, moduleloc)
+						// duplicate import permitted: module already loaded/executed
 						modlist[currentModule] = true
 					}
 				}
@@ -6728,8 +6804,7 @@ case []uint:
 					//.. parse and execute
 					basemodmap[loc] = modRealAlias
 					fileMap.Store(loc, moduleloc)
-					modScope := registerModuleScope(moduleloc, modRealAlias)
-					registerModuleRootFS(loc, modScope)
+					registerModuleRootFS(loc)
 
 					if debugMode {
 						start := time.Now()
@@ -6739,7 +6814,7 @@ case []uint:
 					} else {
 						phraseParse(parser.ctx, modRealAlias, string(mod), 0, 0)
 					}
-					if err := discoverModuleStatics(modScope, functionspaces[loc]); err != nil {
+					if err := discoverModuleStatics(modRealAlias, functionspaces[loc]); err != nil {
 						calllock.Unlock()
 						parser.report(inbound.SourceLine, err.Error())
 						finish(false, ERR_MODULE)
@@ -6794,6 +6869,8 @@ case []uint:
 					calllock.Unlock()
 					currentModule = oldModule
 					parser.namespace = oldModule
+					parser.moduleScope = cModuleSavedScope
+					bumpSymbolGeneration()
 
 				}
 
@@ -7315,6 +7392,7 @@ case []uint:
 			structmapslock.Lock()
 			structmaps[structName] = structNode[:]
 			structmapslock.Unlock()
+			bumpSymbolGeneration()
 
 			structName = ""
 			structNode = []any{}

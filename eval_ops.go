@@ -92,7 +92,29 @@ func asBool(val any) (b bool) {
         b = false
     case string:
         b = v != ""
-    case int, int64, uint, uint64:
+    case int:
+        b = v != 0
+    case int8:
+        b = v != 0
+    case int16:
+        b = v != 0
+    case int32:
+        b = v != 0
+    case int64:
+        b = v != 0
+    case uint:
+        b = v != 0
+    case uint8:
+        b = v != 0
+    case uint16:
+        b = v != 0
+    case uint32:
+        b = v != 0
+    case uint64:
+        b = v != 0
+    case float32:
+        b = v != 0
+    case float64:
         b = v != 0
     case *big.Int:
         b = v.Sign() != 0
@@ -243,19 +265,19 @@ func ev_in(val1 any, val2 any) bool {
         }
     case []int:
         for _, b := range vl {
-            if b == val1 {
+            if deepEqual(val1, b) {
                 return true
             }
         }
     case []uint:
         for _, b := range vl {
-            if b == val1 {
+            if deepEqual(val1, b) {
                 return true
             }
         }
     case []float64:
         for _, b := range vl {
-            if b == val1 {
+            if deepEqual(val1, b) {
                 return true
             }
         }
@@ -275,7 +297,7 @@ func ev_in(val1 any, val2 any) bool {
         }
     case []any:
         for _, b := range vl {
-            if b == val1 {
+            if deepEqual(val1, b) {
                 return true
             }
         }
@@ -285,6 +307,15 @@ func ev_in(val1 any, val2 any) bool {
         }
         panic(fmt.Errorf("IN string operator requires a string needle, got %T", val1))
     default:
+        rv := reflect.ValueOf(val2)
+        if rv.IsValid() && rv.Kind() == reflect.Slice {
+            for i := 0; i < rv.Len(); i++ {
+                if deepEqual(val1, rv.Index(i).Interface()) {
+                    return true
+                }
+            }
+            return false
+        }
         panic(fmt.Errorf("IN operator requires a list to search"))
     }
     return false
@@ -314,6 +345,15 @@ func ev_add(val1 any, val2 any) (r any) {
         return ApplyElementwiseBinaryOp(val2, val1, func(x, y any) any {
             return ev_add(x, y)
         })
+    }
+
+    if a, ok := val1.(int); ok {
+        if b, ok := val2.(int); ok {
+            return a + b
+        }
+    }
+    if res, ok := primitiveArithmetic('+', val1, val2); ok {
+        return res
     }
 
     var intInOne, intInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
@@ -583,6 +623,15 @@ func ev_sub(val1 any, val2 any) any {
         })
     }
 
+    if a, ok := val1.(int); ok {
+        if b, ok := val2.(int); ok {
+            return a - b
+        }
+    }
+    if res, ok := primitiveArithmetic('-', val1, val2); ok {
+        return res
+    }
+
     var intInOne, intInTwo, uintInOne, uintInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
 
     switch val1.(type) {
@@ -784,6 +833,15 @@ func ev_mul(val1 any, val2 any) any {
         return ApplyElementwiseBinaryOp(val2, val1, func(x, y any) any {
             return ev_mul(x, y)
         })
+    }
+
+    if a, ok := val1.(int); ok {
+        if b, ok := val2.(int); ok {
+            return a * b
+        }
+    }
+    if res, ok := primitiveArithmetic('*', val1, val2); ok {
+        return res
     }
 
     var intInOne, intInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
@@ -996,6 +1054,18 @@ func ev_div(val1 any, val2 any) any {
         return ApplyElementwiseBinaryOp(val1, val2, func(x, y any) any {
             return ev_div(x, y)
         })
+    }
+
+    if a, ok := val1.(int); ok {
+        if b, ok := val2.(int); ok {
+            if b == 0 {
+                panic(fmt.Errorf("eval error: divide by zero"))
+            }
+            return a / b
+        }
+    }
+    if res, ok := primitiveArithmetic('/', val1, val2); ok {
+        return res
     }
 
     var intInOne, intInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
@@ -1237,6 +1307,18 @@ func ev_mod(val1 any, val2 any) any {
         })
     }
 
+    if a, ok := val1.(int); ok {
+        if b, ok := val2.(int); ok {
+            if b == 0 {
+                panic(fmt.Errorf("divide by zero"))
+            }
+            return a % b
+        }
+    }
+    if res, ok := primitiveArithmetic('%', val1, val2); ok {
+        return res
+    }
+
     var intInOne, intInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
 
     switch val1.(type) {
@@ -1279,7 +1361,7 @@ func ev_mod(val1 any, val2 any) any {
     }
 
     if bf1 || bf2 {
-        panic(fmt.Errorf("type error: cannot perform modulo on type %s and %s", typeOf(val1), typeOf(val2)))
+        return bigFloatModulo(GetAsBigFloat(val1), GetAsBigFloat(val2))
     }
 
     // float32 handling (before float64 to preserve float32 % int → float32)
@@ -1382,6 +1464,10 @@ func ev_pow(val1 any, val2 any) any {
         })
     }
 
+    if res, ok := primitiveArithmetic('p', val1, val2); ok {
+        return res
+    }
+
     var intInOne, intInTwo, bf1, bf2, bint1, bint2 bool
     var int1 int
     var int2 int
@@ -1421,6 +1507,15 @@ func ev_pow(val1 any, val2 any) any {
     }
 
     if bf1 || bf2 {
+        base := GetAsBigFloat(val1)
+        if exp, ok := bigFloatExponent(val2); ok {
+            return bigFloatPow(base, exp)
+        }
+        f1, ok1 := numericToFloat64(base)
+        f2, ok2 := numericToFloat64(val2)
+        if ok1 && ok2 {
+            return new(big.Float).SetFloat64(math.Pow(f1, f2))
+        }
         panic(fmt.Errorf("type error: cannot perform power operation on type %s and %s", typeOf(val1), typeOf(val2)))
     }
 
@@ -1443,82 +1538,11 @@ func ev_pow(val1 any, val2 any) any {
 }
 
 func ev_shift_left(left, right any) any {
-    left = normalizeNarrowInt(left)
-    right = normalizeNarrowInt(right)
-    // both must be integers
-    intInOne := true
-    uintInTwo := true
-    uintInOne := false
-    var uint1 uint
-    var int1 int64
-    var uint2 uint
-
-    switch i := left.(type) {
-    case int, int64:
-        int1, _ = GetAsInt64(i)
-    case uint, uint8, uint64:
-        uint1, _ = GetAsUint(i)
-        uintInOne = true
-    default:
-        uintInOne = false
-        intInOne = false
-    }
-    switch i := right.(type) {
-    case uint, uint8, uint64, int, int64:
-        uint2, _ = GetAsUint(i)
-    default:
-        uintInTwo = false
-    }
-
-    if uintInOne && uintInTwo {
-        return uint1 << uint2
-    }
-
-    if intInOne && uintInTwo {
-        return int1 << uint2
-    }
-
-    panic(fmt.Errorf("shift operations only work with integers"))
-
+    return ev_shift('l', left, right)
 }
 
 func ev_shift_right(left, right any) any {
-    left = normalizeNarrowInt(left)
-    right = normalizeNarrowInt(right)
-    // both must be integers
-    intInOne := true
-    uintInTwo := true
-    uintInOne := false
-    var uint1 uint
-    var int1 int64
-    var uint2 uint
-
-    switch i := left.(type) {
-    case int, int64:
-        int1, _ = GetAsInt64(i)
-    case uint, uint8, uint64:
-        uint1, _ = GetAsUint(i)
-        uintInOne = true
-    default:
-        uintInOne = false
-        intInOne = false
-    }
-    switch i := right.(type) {
-    case uint, uint8, uint64, int, int64:
-        uint2, _ = GetAsUint(i)
-    default:
-        uintInTwo = false
-    }
-
-    if uintInOne && uintInTwo {
-        return uint1 >> uint2
-    }
-
-    if intInOne && uintInTwo {
-        return int1 >> uint2
-    }
-
-    panic(fmt.Errorf("shift operations only work with integers"))
+    return ev_shift('r', left, right)
 }
 
 func unaryNegate(val any) any {
@@ -1526,46 +1550,64 @@ func unaryNegate(val any) any {
 }
 
 func unaryPlus(val any) any {
-
-    var intVal int
-    intInOne := true
-
     switch i := val.(type) {
     case int:
-        intVal = int(i)
-    case int64:
-        intVal = int(i)
-    case *big.Int, *big.Float:
         return i
-    default:
-        intInOne = false
+    case int8:
+        return i
+    case int16:
+        return i
+    case int32:
+        return i
+    case int64:
+        return i
+    case uint:
+        return i
+    case uint8:
+        return i
+    case uint16:
+        return i
+    case uint32:
+        return i
+    case uint64:
+        return i
+    case float32:
+        return i
+    case float64:
+        return i
+    case *big.Int:
+        return new(big.Int).Set(i)
+    case *big.Float:
+        return new(big.Float).Copy(i)
     }
-
-    if intInOne {
-        return intVal
-    }
-
-    floatVal, ok := val.(float64)
-    if ok {
-        return floatVal
-    }
-
-    float32Val, ok := val.(float32)
-    if ok {
-        return float32Val
-    }
-
     panic(fmt.Errorf("type error: unary positive requires number, but was %s", typeOf(val)))
 }
 
 func unaryMinus(val any) any {
-    // @note: may add support for negating an array of numbers in here
     switch i := val.(type) {
     case int:
-        return -int(i)
+        return -i
+    case int8:
+        return -i
+    case int16:
+        return -i
+    case int32:
+        return -i
     case int64:
-        return -int(i)
+        return -i
+    case uint:
+        return -i
+    case uint8:
+        return -i
+    case uint16:
+        return -i
+    case uint32:
+        return -i
+    case uint64:
+        return -i
     case float32:
+        return -i
+    case float64:
         return -i
     case *big.Int:
         var r big.Int
@@ -1576,12 +1618,6 @@ func unaryMinus(val any) any {
         r.Neg(GetAsBigFloat(i))
         return &r
     }
-
-    floatVal, ok := val.(float64)
-    if ok {
-        return -floatVal
-    }
-
     panic(fmt.Errorf("type error: unary minus requires number, but was %s", typeOf(val)))
 }
 
@@ -1656,7 +1692,7 @@ func deepEqual(val1 any, val2 any) bool {
     // big num equality check
     // float comparisons are most likely limited in precision
     // because of this autocasting below.
-    if bf1 || bf2 {
+    if bf1 || bf2 || ((bi1 || bi2) && (isFloatOperand(val1) || isFloatOperand(val2))) {
         v1 := GetAsBigFloat(val1)
         v2 := GetAsBigFloat(val2)
         return v1.Cmp(v2) == 0
@@ -1665,6 +1701,25 @@ func deepEqual(val1 any, val2 any) bool {
         v1 := GetAsBigInt(val1)
         v2 := GetAsBigInt(val2)
         return v1.Cmp(v2) == 0
+    }
+    if isPrimitiveNumber(val1) && isPrimitiveNumber(val2) {
+        return primitiveNumericEqual(val1, val2)
+    }
+
+    rv1 := reflect.ValueOf(val1)
+    rv2 := reflect.ValueOf(val2)
+    if rv1.IsValid() && rv2.IsValid() &&
+        (rv1.Kind() == reflect.Slice || rv1.Kind() == reflect.Array) &&
+        (rv2.Kind() == reflect.Slice || rv2.Kind() == reflect.Array) {
+        if rv1.Len() != rv2.Len() {
+            return false
+        }
+        for i := 0; i < rv1.Len(); i++ {
+            if !deepEqual(rv1.Index(i).Interface(), rv2.Index(i).Interface()) {
+                return false
+            }
+        }
+        return true
     }
 
     switch typ1 := val1.(type) {
@@ -2083,6 +2138,27 @@ func compare(val1 any, val2 any, operation int64) any {
     val1 = normalizeNarrowInt(val1)
     val2 = normalizeNarrowInt(val2)
 
+    if res, ok := primitiveNumericCompare(val1, val2, operation); ok {
+        return res
+    }
+
+    _, bi1Check := val1.(*big.Int)
+    _, bi2Check := val2.(*big.Int)
+    _, bf1Check := val1.(*big.Float)
+    _, bf2Check := val2.(*big.Float)
+    if (bi1Check || bi2Check || bf1Check || bf2Check) &&
+        (isPrimitiveNumber(val1) || bi1Check || bf1Check) &&
+        (isPrimitiveNumber(val2) || bi2Check || bf2Check) {
+        if bf1Check || bf2Check || (val1 != nil && isFloatOperand(val1)) || (val2 != nil && isFloatOperand(val2)) {
+            v1 := GetAsBigFloat(val1)
+            v2 := GetAsBigFloat(val2)
+            return compareBigFloat(v1, v2, operation)
+        }
+        v1 := GetAsBigInt(val1)
+        v2 := GetAsBigInt(val2)
+        return compareBigInt(v1, v2, operation)
+    }
+
     int1, int1OK := val1.(int)
     int2, int2OK := val2.(int)
 
@@ -2338,6 +2414,10 @@ func compareBigFloat(val1 *big.Float, val2 *big.Float, operation int64) bool {
         return val1.Cmp(val2) == 1
     case SYM_GE:
         return val1.Cmp(val2) > -1
+    case SYM_EQ:
+        return val1.Cmp(val2) == 0
+    case SYM_NE:
+        return val1.Cmp(val2) != 0
     }
     panic(fmt.Errorf("syntax error: unsupported operation %d", operation))
 }
@@ -2352,6 +2432,10 @@ func compareBigInt(val1 *big.Int, val2 *big.Int, operation int64) bool {
         return val1.Cmp(val2) == 1
     case SYM_GE:
         return val1.Cmp(val2) > -1
+    case SYM_EQ:
+        return val1.Cmp(val2) == 0
+    case SYM_NE:
+        return val1.Cmp(val2) != 0
     }
     panic(fmt.Errorf("syntax error: unsupported operation %d", operation))
 }

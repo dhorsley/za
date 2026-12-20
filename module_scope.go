@@ -3,28 +3,24 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 )
 
-// moduleScope holds variables declared with `static` at module top level.
-// Each canonical module file gets one persistent scope; aliases point at the
-// same scope.
+// moduleScope holds persistent variables declared with `static` / `static const`.
+// Static bindings are owned by a namespace; modules that place themselves into
+// a shared namespace share that namespace's static scope.
 type moduleScope struct {
-	key       string // canonical module file path
-	namespace string // primary imported alias/name
+	namespace  string // namespace owning these static bindings
 	ident      []Variable
 	bindings   map[string]uint64
-	bindMu     sync.Mutex
+	bindMu     sync.RWMutex
 	hasStatics bool
-	frozen     int32
 }
 
 var moduleScopesMu sync.RWMutex
-var moduleScopes = make(map[string]*moduleScope)        // canonical key -> scope
-var moduleScopesByAlias = make(map[string]*moduleScope) // imported alias -> scope (not locked; mutated under moduleScopesMu)
-var moduleRootScopes = make(map[uint32]*moduleScope)    // module load root functionspace -> scope
+var moduleScopes = make(map[string]*moduleScope) // namespace -> persistent static scope
+var moduleRootFS = make(map[uint32]bool)         // module load root functionspaces
 var hasAnyModuleScopes int32
 
 // staticVarLock serializes reads/writes of persistent static/global bindings.
@@ -93,86 +89,55 @@ func staticAcquireRead(st *staticLockState) staticLockHandle {
 	return staticLockHandle{st: st, locked: true, write: false}
 }
 
-func canonicalModuleKey(loc string) string {
-	abs, err := filepath.Abs(loc)
-	if err != nil {
-		return filepath.Clean(loc)
+func getOrCreateNamespaceScope(ns string) *moduleScope {
+	if ns == "" {
+		ns = "main"
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return filepath.Clean(abs)
-}
-
-// registerModuleScope returns the existing scope for key or creates one, and
-// associates alias with it.
-func registerModuleScope(key, alias string) *moduleScope {
-	key = canonicalModuleKey(key)
 	moduleScopesMu.Lock()
 	defer moduleScopesMu.Unlock()
-	sc := moduleScopes[key]
+	sc := moduleScopes[ns]
 	if sc == nil {
 		sc = &moduleScope{
-			key:       key,
-			namespace: alias,
+			namespace: ns,
 			ident:     make([]Variable, identInitialSize),
 			bindings:  make(map[string]uint64),
 		}
-		moduleScopes[key] = sc
-	}
-	if alias != "" {
-		moduleScopesByAlias[alias] = sc
+		moduleScopes[ns] = sc
 	}
 	return sc
 }
 
-func registerModuleRootFS(fs uint32, sc *moduleScope) {
+func registerModuleRootFS(fs uint32) {
 	moduleScopesMu.Lock()
-	moduleRootScopes[fs] = sc
+	moduleRootFS[fs] = true
 	moduleScopesMu.Unlock()
 }
 
 func unregisterModuleRootFS(fs uint32) {
 	moduleScopesMu.Lock()
-	delete(moduleRootScopes, fs)
+	delete(moduleRootFS, fs)
 	moduleScopesMu.Unlock()
 }
 
 func isModuleRootFS(fs uint32) bool {
 	moduleScopesMu.RLock()
-	_, ok := moduleRootScopes[fs]
+	ok := moduleRootFS[fs]
 	moduleScopesMu.RUnlock()
 	return ok
 }
 
-func bindModuleAlias(alias string, key string) *moduleScope {
-	key = canonicalModuleKey(key)
-	moduleScopesMu.Lock()
-	defer moduleScopesMu.Unlock()
-	sc := moduleScopes[key]
-	if sc != nil && alias != "" {
-		moduleScopesByAlias[alias] = sc
-	}
-	return sc
-}
-
-func scopeForAlias(alias string) *moduleScope {
-	if alias == "" {
+func scopeForNamespace(ns string) *moduleScope {
+	if ns == "" {
 		return nil
 	}
 	moduleScopesMu.RLock()
-	sc := moduleScopesByAlias[alias]
+	sc := moduleScopes[ns]
 	moduleScopesMu.RUnlock()
 	return sc
 }
 
 // bindName ensures a slot exists for name and returns its index.
 func (ms *moduleScope) bindName(name string) uint64 {
-	if atomic.LoadInt32(&ms.frozen) != 0 {
-		if bin, ok := ms.bindings[name]; ok {
-			return bin
-		}
-	}
 	ms.bindMu.Lock()
 	defer ms.bindMu.Unlock()
 	if bin, ok := ms.bindings[name]; ok {
@@ -191,18 +156,10 @@ func (ms *moduleScope) bindName(name string) uint64 {
 }
 
 func (ms *moduleScope) slot(name string) (uint64, bool) {
-	if atomic.LoadInt32(&ms.frozen) != 0 {
-		bin, ok := ms.bindings[name]
-		return bin, ok
-	}
-	ms.bindMu.Lock()
+	ms.bindMu.RLock()
 	bin, ok := ms.bindings[name]
-	ms.bindMu.Unlock()
+	ms.bindMu.RUnlock()
 	return bin, ok
-}
-
-func (ms *moduleScope) freeze() {
-	atomic.StoreInt32(&ms.frozen, 1)
 }
 
 func (ms *moduleScope) has(name string) bool {
@@ -216,14 +173,6 @@ func (ms *moduleScope) get(name string, st *staticLockState) (Variable, bool) {
 	bin, ok := ms.slot(name)
 	if !ok || bin >= uint64(len(ms.ident)) {
 		return Variable{}, false
-	}
-	// Const bindings are immutable after module initialization, so their slot
-	// can be read without taking the shared static RWMutex.
-	if atomic.LoadInt32(&ms.frozen) != 0 {
-		v := ms.ident[bin]
-		if v.declared && v.readonly {
-			return v, true
-		}
 	}
 	unlock := staticAcquireRead(st)
 	defer unlock.release()
@@ -264,6 +213,22 @@ func (ms *moduleScope) setLocked(name string, value any) error {
 	return nil
 }
 
+// unset clears a mutable static binding, allowing a later static declaration
+// in the same namespace. Const bindings cannot be unset.
+func (ms *moduleScope) unset(name string, st *staticLockState) error {
+	unlock := staticAcquireWrite(st)
+	defer unlock.release()
+	bin, ok := ms.slot(name)
+	if !ok || bin >= uint64(len(ms.ident)) || !ms.ident[bin].declared {
+		return nil
+	}
+	if ms.ident[bin].readonly {
+		return fmt.Errorf("cannot unset const binding '%s'", name)
+	}
+	ms.ident[bin] = Variable{declared: false}
+	return nil
+}
+
 func (ms *moduleScope) setReadonly(name string) {
 	if bin, ok := ms.slot(name); ok && bin < uint64(len(ms.ident)) {
 		ms.ident[bin].readonly = true
@@ -271,17 +236,39 @@ func (ms *moduleScope) setReadonly(name string) {
 }
 
 // discoverModuleStatics scans module top-level phrases for `static` and
-// `static const` declarations so slots are known before any module function is
-// executed or compiled.
-func discoverModuleStatics(ms *moduleScope, phrases []Phrase) error {
-	if ms == nil {
-		return nil
+// `static const` declarations so slots are known before module functions are
+// compiled. Top-level NAMESPACE statements are tracked in order.
+func discoverModuleStatics(startNamespace string, phrases []Phrase) error {
+	curNS := startNamespace
+	if curNS == "" {
+		curNS = "main"
 	}
-	defer ms.freeze()
+	inDef := 0
 	for _, phrase := range phrases {
-		if len(phrase.Tokens) == 0 || phrase.Tokens[0].tokType != C_Static {
+		if len(phrase.Tokens) == 0 {
 			continue
 		}
+		switch phrase.Tokens[0].tokType {
+		case C_Define:
+			inDef++
+			continue
+		case C_Enddef:
+			if inDef > 0 {
+				inDef--
+			}
+			continue
+		}
+		if inDef > 0 {
+			continue
+		}
+		if phrase.Tokens[0].tokType == C_Namespace && len(phrase.Tokens) >= 2 {
+			curNS = phrase.Tokens[1].tokText
+			continue
+		}
+		if phrase.Tokens[0].tokType != C_Static {
+			continue
+		}
+		ms := getOrCreateNamespaceScope(curNS)
 		if len(phrase.Tokens) < 2 {
 			return fmt.Errorf("STATIC requires a variable name or CONST")
 		}
@@ -323,7 +310,7 @@ func discoverModuleStatics(ms *moduleScope, phrases []Phrase) error {
 // lookupStaticInNamespace returns the value of alias::name if alias maps to a
 // moduleScope with a declared static binding.
 func lookupStaticInNamespace(alias, name string, st *staticLockState) (Variable, bool) {
-	sc := scopeForAlias(alias)
+	sc := scopeForNamespace(alias)
 	if sc == nil || !sc.hasStatics {
 		return Variable{}, false
 	}
@@ -338,21 +325,19 @@ func lookupStaticWithScope(primary *moduleScope, namespace, name string, st *sta
 	}
 	sc := primary
 	if sc == nil {
-		sc = scopeForAlias(namespace)
+		sc = scopeForNamespace(namespace)
 	}
 	if sc != nil && sc.hasStatics {
 		if v, ok := sc.get(name, st); ok {
 			return v, true
 		}
 	}
-	chainlock.RLock()
-	chain := append([]string(nil), uchain...)
-	chainlock.RUnlock()
+	chain := currentUseChain()
 	for _, alias := range chain {
 		if alias == namespace {
 			continue
 		}
-		if cs := scopeForAlias(alias); cs != nil && cs.hasStatics {
+		if cs := scopeForNamespace(alias); cs != nil && cs.hasStatics {
 			if v, ok := cs.get(name, st); ok {
 				return v, true
 			}
@@ -375,7 +360,7 @@ func (p *leparser) staticTargetTokens(lhs []Token, ident *[]Variable) (*moduleSc
 		if len(lhs) < 3 || lhs[2].tokType != Identifier {
 			return nil, "", 0, false
 		}
-		sc := scopeForAlias(lhs[0].tokText)
+		sc := scopeForNamespace(lhs[0].tokText)
 		if sc == nil {
 			return nil, "", 0, false
 		}
@@ -395,7 +380,7 @@ func (p *leparser) staticTargetTokens(lhs []Token, ident *[]Variable) (*moduleSc
 	}
 	sc := p.moduleScope
 	if sc == nil {
-		sc = scopeForAlias(p.namespace)
+		sc = scopeForNamespace(p.namespace)
 	}
 	if sc == nil {
 		return nil, "", 0, false
@@ -484,11 +469,9 @@ func (p *leparser) lookupStaticScopeAndVar(name string) (*moduleScope, Variable,
 			return sc, v, true
 		}
 	}
-	chainlock.RLock()
-	chain := append([]string(nil), uchain...)
-	chainlock.RUnlock()
+	chain := currentUseChain()
 	for _, alias := range chain {
-		if sc := scopeForAlias(alias); sc != nil && sc.hasStatics {
+		if sc := scopeForNamespace(alias); sc != nil && sc.hasStatics {
 			if v, ok := sc.get(name, p.staticState); ok {
 				return sc, v, true
 			}

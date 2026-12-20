@@ -22,7 +22,7 @@
 #   reg_last_error()                       message from the last compile/match/substitute/group error
 #   reg_cache_size() / reg_cache_clear()   compiled-pattern cache inspection/clearing (capped at 128)
 #
-# State uses module-scoped static variables/constants. Individual static
+# State uses namespace-scoped static variables/constants. Individual static
 # assignments are automatically locked, but multi-step cache operations and FFI
 # pointers still need an outer named Za lock for concurrent calls; see
 # docs/alpine/README.md.

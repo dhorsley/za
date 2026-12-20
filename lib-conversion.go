@@ -1827,7 +1827,7 @@ func buildConversionLib() {
         }
         i, invalid := GetAsUint64(args[0])
         if !invalid {
-            return i, nil
+            return uint(i), nil
         }
         return uint(0), errors.New(sf("could not convert [%T] (%v) to integer in as_uint()", args[0], args[0]))
     }
@@ -1861,9 +1861,9 @@ func buildConversionLib() {
         if len(args) != 1 {
             return -1, errors.New("invalid arguments provided to as_int64()")
         }
-        i, invalid := GetAsInt(args[0])
+        i, invalid := GetAsInt64(args[0])
         if !invalid {
-            return int64(i), nil
+            return i, nil
         }
         return int64(0), errors.New(sf("could not convert [%T] (%v) to integer in as_int64()", args[0], args[0]))
     }
@@ -1963,6 +1963,8 @@ typedIntConverters := []struct {
         switch args[0].(type) {
         case uint, uint8, uint16, uint32, uint64, int, int8, int16, int32, int64, float64, float32:
             return isNumber(args[0]), nil
+        case *big.Int, *big.Float:
+            return true, nil
         case string:
             if len(args[0].(string)) == 0 {
                 return false, nil

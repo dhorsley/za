@@ -3,7 +3,7 @@ package main
 import "testing"
 
 func BenchmarkModuleScopeStaticRead(b *testing.B) {
-    sc := &moduleScope{key: "bench.mod", namespace: "bench", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
+    sc := &moduleScope{namespace: "bench", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
     bin := sc.bindName("count")
     sc.ident[bin] = Variable{IName: "count", IValue: 1, declared: true}
     ctx, st := newStaticContext(nil)
@@ -36,10 +36,9 @@ func BenchmarkLocalReadNoModuleScopes(b *testing.B) {
 }
 
 func BenchmarkModuleScopeStaticConstRead(b *testing.B) {
-    sc := &moduleScope{key: "bench.mod", namespace: "bench", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
+    sc := &moduleScope{namespace: "bench", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
     bin := sc.bindName("LIMIT")
     sc.ident[bin] = Variable{IName: "LIMIT", IValue: 128, declared: true, readonly: true}
-    sc.freeze()
     _, st := newStaticContext(nil)
     b.ResetTimer()
     for i := 0; i < b.N; i++ {
@@ -50,10 +49,9 @@ func BenchmarkModuleScopeStaticConstRead(b *testing.B) {
 }
 
 func BenchmarkModuleScopeStaticIncrement(b *testing.B) {
-    sc := &moduleScope{key: "bench.mod", namespace: "bench", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
+    sc := &moduleScope{namespace: "bench", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
     bin := sc.bindName("count")
     sc.ident[bin] = Variable{IName: "count", IValue: 0, IKind: kint, ITyped: true, declared: true}
-    sc.freeze()
     _, st := newStaticContext(nil)
     b.ResetTimer()
     for i := 0; i < b.N; i++ {

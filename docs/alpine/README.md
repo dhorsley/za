@@ -245,7 +245,7 @@ builtin behaviour:
 
 ### Caching and concurrency
 
-`pcre2.mod` stores its state in module-scoped `static` variables/constants.
+`pcre2.mod` stores its state in namespace-scoped `static` variables/constants.
 Automatic runtime locking makes individual assignments atomic, but the cache
 check/compile/store sequence and FFI pointers still need a wider critical
 section. The compiled-pattern cache is capped at 128 entries: compiling a new

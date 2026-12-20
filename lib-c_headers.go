@@ -5229,6 +5229,7 @@ func registerStructInZa(alias string, structName string, structDef *CLibraryStru
     fullName := alias + "::" + structName
     structmaps[fullName] = fields
     structmapslock.Unlock()
+    bumpSymbolGeneration()
 
     if os.Getenv("ZA_DEBUG_AUTO") != "" {
         fmt.Printf("[AUTO] Registered %s as Za struct type (%d fields)\n",

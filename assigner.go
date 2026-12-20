@@ -2,6 +2,7 @@ package main
 
 import (
     "fmt"
+    "sync/atomic"
     "math"
     "math/big"
     "reflect"
@@ -580,7 +581,7 @@ func (p *leparser) doAssign(lfs uint32, lident *[]Variable, rfs uint32, rident *
 
 		// Qualified simple assignment: mod::name = value
 		if len(assignee) == 3 && assignee[1].tokType == SYM_DoubleColon && assignee[2].tokType == Identifier {
-			if sc := scopeForAlias(assignee[0].tokText); sc != nil && sc.has(assignee[2].tokText) {
+			if sc := scopeForNamespace(assignee[0].tokText); sc != nil && sc.has(assignee[2].tokText) {
 				if err := sc.set(assignee[2].tokText, value, p.staticState); err != nil {
 					panic(err)
 				}
@@ -588,7 +589,7 @@ func (p *leparser) doAssign(lfs uint32, lident *[]Variable, rfs uint32, rident *
 			}
 		}
 
-		if lfs != p.mident {
+		if lfs != p.mident && atomic.LoadInt32(&hasAnyModuleScopes) != 0 {
 			assignee, lident, _ = p.prepareStaticAssignee(assignee, lident)
 		}
 
@@ -837,7 +838,7 @@ func (p *leparser) doAssign(lfs uint32, lident *[]Variable, rfs uint32, rident *
         }
         assignee := tokens
 		if len(assignee) == 3 && assignee[1].tokType == SYM_DoubleColon && assignee[2].tokType == Identifier {
-			if sc := scopeForAlias(assignee[0].tokText); sc != nil && sc.has(assignee[2].tokText) {
+			if sc := scopeForNamespace(assignee[0].tokText); sc != nil && sc.has(assignee[2].tokText) {
 				if err := sc.set(assignee[2].tokText, valueToSet, p.staticState); err != nil {
 					panic(err)
 				}

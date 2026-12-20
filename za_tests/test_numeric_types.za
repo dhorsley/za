@@ -1,0 +1,180 @@
+#!/usr/bin/env za
+
+# Numeric widths, operators, and math function coverage.
+
+def check(cond, msg)
+    if !cond
+        println "FAIL: ", msg
+        exit 1
+    endif
+enddef
+
+def neg(x)
+    return -x
+enddef
+
+def plus(x)
+    return +x
+enddef
+
+def add(a, b)
+    return a + b
+enddef
+
+def sub(a, b)
+    return a - b
+enddef
+
+def mul(a, b)
+    return a * b
+enddef
+
+def div(a, b)
+    return a / b
+enddef
+
+def mod(a, b)
+    return a % b
+enddef
+
+def power(a, b)
+    return a ** b
+enddef
+
+def bitand(a, b)
+    return a & b
+enddef
+
+def bitor(a, b)
+    return a | b
+enddef
+
+def bitxor(a, b)
+    return a ^ b
+enddef
+
+def shl(a, b)
+    return a << b
+enddef
+
+def shr(a, b)
+    return a >> b
+enddef
+
+def truthy(x)
+    return !x
+enddef
+
+# Unary +/- and ! work in generic bytecode functions for all widths.
+check(neg(1.5h) == -1.5h && type(neg(1.5h)) == "float32", "neg float32")
+check(neg(as_int8(3)) == as_int8(-3) && type(neg(as_int8(3))) == "int8", "neg int8")
+check(neg(as_int16(3)) == as_int16(-3) && type(neg(as_int16(3))) == "int16", "neg int16")
+check(neg(as_int32(3)) == as_int32(-3) && type(neg(as_int32(3))) == "int32", "neg int32")
+check(neg(as_int64(3)) == as_int64(-3) && type(neg(as_int64(3))) == "int64", "neg int64")
+check(neg(as_uint8(3)) == as_uint8(253) && type(neg(as_uint8(3))) == "uint8", "neg uint8 wraps")
+check(plus(as_int16(3)) == as_int16(3) && type(plus(as_int16(3))) == "int16", "plus int16")
+check(plus(2.5h) == 2.5h && type(plus(2.5h)) == "float32", "plus float32")
+check(!as_int8(1) == false && !as_int8(0) == true, "! narrow int truthiness")
+check(!1.5h == false && !0.0h == true, "! float32 truthiness")
+check(truthy(as_uint16(0)) && !truthy(as_uint16(2)), "truthy uint16")
+
+# Arithmetic promotion and types.
+check(add(as_int64(5), 1) == as_int64(6) && type(add(as_int64(5), 1)) == "int64", "int64 + int")
+check(sub(as_int64(5), 1) == as_int64(4) && type(sub(as_int64(5), 1)) == "int64", "int64 - int")
+check(mul(as_int64(5), 3) == as_int64(15) && type(mul(as_int64(5), 3)) == "int64", "int64 * int")
+check(div(as_int64(9), 2) == as_int64(4) && type(div(as_int64(9), 2)) == "int64", "int64 / int")
+check(mod(as_int64(9), 2) == as_int64(1) && type(mod(as_int64(9), 2)) == "int64", "int64 % int")
+check(add(as_uint64(5), 1) == as_uint64(6) && type(add(as_uint64(5), 1)) == "uint64", "uint64 + int")
+check(mul(as_uint64(5), as_int64(3)) == as_uint64(15), "uint64 * int64")
+check(add(2.0h, 1) == 3.0h && type(add(2.0h, 1)) == "float32", "float32 + int")
+check(add(2.0h, 1.0) == 3.0 && type(add(2.0h, 1.0)) == "float", "float32 + float64")
+check(power(2.0h, 3) == 8.0h && type(power(2.0h, 3)) == "float32", "float32 ** int")
+check(power(as_int64(2), 10) == as_int64(1024), "int64 ** int")
+check(power(as_uint64(2), 10) == as_uint64(1024), "uint64 ** int")
+check(5.5n ** 2 == 30.25n, "bigf ** int")
+check(2.0n ** -1 == 0.5n, "bigf negative exponent")
+check(7.5n % 2.0n == 1.5n, "bigf modulo")
+check(add(as_int8(3), as_int8(4)) == 7, "narrow int arithmetic")
+
+# Comparisons and equality across widths.
+check(as_int64(-5) == as_int64(-5), "negative int64 equality")
+check(as_int64(-5) < as_uint64(3), "negative int64 < uint64")
+check(as_uint64(9223372036854775808n) > as_int64(9223372036854775807), "uint64 top bit > int64 max")
+check(as_int8(3) == as_uint64(3), "int8 == uint64")
+check(1 == 1.0h && 1.0h == 1, "int == float32")
+check(3.5 != 3n && 3.0 == 3n, "bigi equality with floats")
+check(as_float32(1.25) == as_float32(1.25), "float32 equality")
+
+# Bitwise and shift operators preserve width classes.
+check(bitand(6, 3) == 2 && type(bitand(6, 3)) == "int", "int &")
+check(bitand(as_uint64(6), as_uint64(3)) == as_uint64(2) && type(bitand(as_uint64(6), as_uint64(3))) == "uint64", "uint64 &")
+check(bitor(as_int64(6), as_int64(1)) == as_int64(7) && type(bitor(as_int64(6), as_int64(1))) == "int64", "int64 |")
+check(bitxor(as_uint64(6), as_uint64(3)) == as_uint64(5) && type(bitxor(as_uint64(6), as_uint64(3))) == "uint64", "uint64 ^")
+check(bitand(6n, 3n) == 2n && type(bitand(6n, 3n)) == "*big.Int", "bigi &")
+check(shl(as_uint64(1), 63) == as_uint64(9223372036854775808n) && type(shl(as_uint64(1), 63)) == "uint64", "uint64 <<")
+check(shr(as_uint64(9223372036854775808n), 63) == as_uint64(1), "uint64 >>")
+check(shl(as_int8(1), 3) == 8 && type(shl(as_int8(1), 3)) == "int", "int8 << promotes to int")
+check(shl(as_bigi(1), 70) == 1180591620717411303424n, "bigi <<")
+
+# Compound assignment on typed scalar and slice elements.
+var ci8 int8 = as_int8(5)
+ci8 *= 2
+ci8 -= 1
+ci8 /= 3
+ci8 %= 2
+check(ci8 == as_int8(1) && type(ci8) == "int8", "int8 compound assignment")
+ci8 = ci8 + 1
+check(ci8 == as_int8(2) && type(ci8) == "int8", "int8 assignment from promoted arithmetic")
+
+var cu8 uint8 = as_uint8(2)
+cu8 += 1
+cu8--
+check(cu8 == as_uint8(2) && type(cu8) == "uint8", "uint8 compound/inc/dec")
+
+var ci64 int64 = as_int64(2)
+ci64 += 3
+ci64++
+check(ci64 == as_int64(6) && type(ci64) == "int64", "int64 compound/inc")
+
+var cu64 uint64 = as_uint64(4)
+cu64 *= 3
+cu64 /= 2
+check(cu64 == as_uint64(6) && type(cu64) == "uint64", "uint64 compound")
+
+var cf32 float32 = 1.5h
+cf32 += 0.5
+check(cf32 == 2.0h && type(cf32) == "float32", "float32 compound from float64")
+
+var arr [3]int8
+arr[0] = as_int8(2)
+arr[0] += 1
+arr[1] = 5
+check(arr[0] == as_int8(3) && arr[1] == as_int8(5) && type(arr[0]) == "int8", "int8 slice element assignment")
+
+# Math functions accept all numeric widths and preserve float32 for trig/atan2.
+check(sin(0.5h) == sin(0.5h) && type(sin(0.5h)) == "float32", "sin float32")
+check(type(sin(as_int8(1))) == "float", "sin int8")
+check(type(cos(as_uint64(1))) == "float", "cos uint64")
+check(type(sin(2n)) == "float", "sin bigi")
+check(abs(as_int8(-5)) == as_int8(5) && type(abs(as_int8(-5))) == "int8", "abs int8")
+check(abs(-1.5h) == 1.5h && type(abs(-1.5h)) == "float32", "abs float32")
+check(abs(-2.5n) == 2.5n, "abs bigf")
+check(round(1.6h) == 2.0 && floor(1.6h) == 1.0, "round/floor float32")
+check(round(as_int8(3)) == 3.0 && floor(as_uint64(3)) == 3.0, "round/floor narrow/uint")
+check(pow(2.0h, 3) == 8.0 && pow(as_uint8(2), as_int8(3)) == 8.0, "pow numeric widths")
+check(abs(logn(as_uint8(8), as_uint8(2)) - 3.0) < 0.000001, "logn narrow")
+check(abs(ln(as_int8(1))) < 0.000001 && type(ln(2n)) == "float", "logs")
+check(type(atan2(1.0h, 1.0h)) == "float32" && type(atan2(1.0, 1)) == "float", "atan2 types")
+check(type(numcomma(as_int8(10))) == "string", "numcomma narrow")
+check(sqrt(as_int8(9)) == 3.0, "sqrt int8")
+check(is_number(4n) && is_number(as_uint8(1)) && !is_number("x"), "is_number")
+check(type(as_uint(3)) == "uint", "as_uint returns uint")
+
+# IN over typed numeric slices.
+check(2 in list_int8([1, 2, 3]), "in list_int8")
+check(as_uint64(2) in list_uint8([1, 2, 3]), "in list_uint8")
+check(2.0 in [1, 2, 3], "in mixed numeric equality")
+check(list_int8([1, 2]) == list_int8([1, 2]), "typed slice equality")
+check(list_uint64([1, 2]) != list_uint64([2, 1]), "typed slice inequality")
+
+println "ALL NUMERIC TYPE TESTS PASSED"

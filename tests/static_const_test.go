@@ -49,7 +49,7 @@ func TestStaticConstTokenize(t *testing.T) {
 }
 
 func TestModuleScopeStaticReadWriteIsolation(t *testing.T) {
-	sc := &moduleScope{key: "test.mod", namespace: "m", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
+	sc := &moduleScope{namespace: "m", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
 	xbin := sc.bindName("x")
 	sc.ident[xbin] = Variable{IName: "x", IValue: 1, IKind: kint, ITyped: true, declared: true}
 	cbin := sc.bindName("K")
@@ -86,4 +86,24 @@ func TestStaticLockIsReentrantInContext(t *testing.T) {
 	if st.writeDepth != 0 {
 		t.Fatalf("writeDepth=%d after release, want 0", st.writeDepth)
 	}
+}
+
+func TestNamespaceScopeUnsetAndConstRejection(t *testing.T) {
+    sc := &moduleScope{namespace: "ns", ident: make([]Variable, identInitialSize), bindings: make(map[string]uint64)}
+    xbin := sc.bindName("x")
+    sc.ident[xbin] = Variable{IName: "x", IValue: 1, declared: true}
+    kbin := sc.bindName("K")
+    sc.ident[kbin] = Variable{IName: "K", IValue: 2, declared: true, readonly: true}
+    if err := sc.unset("x", nil); err != nil {
+        t.Fatalf("unset mutable static: %v", err)
+    }
+    if v, ok := sc.value("x", nil); ok {
+        t.Fatalf("unset static still visible: %v", v)
+    }
+    if err := sc.unset("K", nil); err == nil || !strings.Contains(err.Error(), "const") {
+        t.Fatalf("unset const error = %v", err)
+    }
+    if v, ok := sc.value("K", nil); !ok || v != 2 {
+        t.Fatalf("const changed after failed unset: %v %v", v, ok)
+    }
 }

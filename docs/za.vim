@@ -52,7 +52,7 @@ syn match   Comment     "\s\zs#.*$"     contains=@CommentGroup
 " Identifiers: {{{1
 "=============
 syn match   idents           "\<[[:alpha:]_][[:alnum:]_\.]*\>"
-syn keyword assignStatements    var setglob input nextgroup=folVarLHS skipwhite
+syn keyword assignStatements    var global const static setglob input nextgroup=folVarLHS skipwhite
 
 " Functions: {{{1
 " ==========
@@ -890,7 +890,7 @@ syntax match tstatements "\(^\|\s\+\)\(doc\|test\|et\|endtest\|assert\)\($\|\s\+
 syntax match statements '\(^\|\s\+\)|\($\|\s\+\)'
 syntax match statements "\( do \| to \| as \| in \| is \)"
 syntax match statements "\(^\|\s\+\)\(on\|or\|if\|at\|ef\|et\|ec\|ei\|ew\|es\)\($\|\s\+\)"
-syntax match statements "\(^\|\s\+\)\(end\|def\|fix\|has\|and\|not\|nop\|var\|log\|cls\|web\)\($\|\s\+\)"
+syntax match statements "\(^\|\s\+\)\(end\|def\|fix\|has\|and\|not\|nop\|var\|global\|const\|static\|log\|cls\|web\)\($\|\s\+\)"
 syntax match statements "\(^\|\s\+\)\(else\|step\|pane\|enum\|init\|help\|with\|case\|hist\|exit\)\($\|\s\+\)"
 syntax match statements "\(^\|\s\+\)\(struct\|pause\|debug\|async\|yield\|emit\|print\|break\|endif\|while\|quiet\)\($\|\s\+\)"
 syntax match statements "\(^\|\s\+\)\(resume\|module\|prompt\|return\|define\|enddef\|enable\)\($\|\s\+\)"

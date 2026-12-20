@@ -930,6 +930,7 @@ func buildMathLib() {
         return result, nil
     }
 
+    installNumericMathOverrides()
 }
 
 func num_min(a any, b any) any {

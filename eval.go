@@ -634,13 +634,13 @@ binloop1:
             if isMap(left) && isMap(right) {
                 left = intersectMaps(left.(map[string]any), right.(map[string]any))
             } else {
-                left = as_integer(left) & as_integer(right)
+                left = ev_bitop('&', left, right)
             }
         case SYM_BOR: // bitwise-or OR map union
             if isMap(left) && isMap(right) {
                 left = deepMergeMaps(left.(map[string]any), right.(map[string]any))
             } else {
-                left = as_integer(left) | as_integer(right)
+                left = ev_bitop('|', left, right)
             }
         case SYM_LSHIFT:
             left = ev_shift_left(left, right)
@@ -650,7 +650,7 @@ binloop1:
             if isMap(left) && isMap(right) {
                 left = symmetricDifferenceMaps(left.(map[string]any), right.(map[string]any))
             } else {
-                left = as_integer(left) ^ as_integer(right)
+                left = ev_bitop('^', left, right)
             }
         case SYM_POW:
             left = ev_pow(left, right)
@@ -1841,7 +1841,23 @@ func unOpSqr(n any) any {
     switch n := n.(type) {
     case int:
         return n * n
+    case int8:
+        return n * n
+    case int16:
+        return n * n
+    case int32:
+        return n * n
+    case int64:
+        return n * n
     case uint:
+        return n * n
+    case uint8:
+        return n * n
+    case uint16:
+        return n * n
+    case uint32:
+        return n * n
+    case uint64:
         return n * n
     case float32:
         fv := float64(n) * float64(n)
@@ -1868,8 +1884,9 @@ func unOpSqrt(n any) any {
     switch n := n.(type) {
     case int:
         return math.Sqrt(float64(n))
-    case uint:
-        return math.Sqrt(float64(n))
+    case int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+        f, _ := GetAsFloat(n)
+        return math.Sqrt(f)
     case float32:
         return float32(math.Sqrt(float64(n)))
     case float64:
@@ -2096,19 +2113,8 @@ func (p *leparser) preIncDec(token *Token) any {
     }
 
     // act according to var type
-    var n any
-    switch v := val.(type) {
-    case int:
-        n = v + ampl
-    case uint:
-        n = v + uint(ampl)
-    case float64:
-        n = v + float64(ampl)
-    case *big.Int:
-        n = v.Add(v, GetAsBigInt(ampl))
-    case *big.Float:
-        n = v.Add(v, GetAsBigFloat(ampl))
-    default:
+    n, adjusted := adjustNumeric(val, ampl)
+    if !adjusted {
         p.report(-1, sf("pre-inc/dec not supported on type '%T' (%s)", val, val))
         finish(false, ERR_EVAL)
         return nil
@@ -2173,18 +2179,9 @@ func (p *leparser) postIncDec(token Token) any {
     }
 
 	var newVal any
-    switch v := val.(type) {
-    case int:
-		newVal = v + ampl
-    case uint:
-		newVal = v + uint(ampl)
-    case float64:
-		newVal = v + float64(ampl)
-    case *big.Int:
-		newVal = v.Add(v, GetAsBigInt(ampl))
-    case *big.Float:
-		newVal = v.Add(v, GetAsBigFloat(ampl))
-    default:
+    var adjusted bool
+    newVal, adjusted = adjustNumeric(val, ampl)
+    if !adjusted {
         panic(fmt.Errorf("post-inc/dec not supported on type '%T' (%s)", val, val))
     }
 	if staticSc != nil {
@@ -2274,6 +2271,7 @@ func (p *leparser) blockCommand(cmd string, async bool) (state bool, resstr stri
             // destroy fn def before leaving
             fnlookup.lmdelete(p.namespace + "::" + csumName)
             numlookup.lmdelete(lmv)
+            bumpSymbolGeneration()
             // return
             return true, "", cmd_result{}, bg_result{Name: id, Handle: h}
         }
@@ -2681,6 +2679,9 @@ func vset(tok *Token, fs uint32, ident *[]Variable, name string, value any) {
     }
 
     if (*ident)[bin].ITyped {
+        if converted, convertOK := coerceTypedNumeric(value, (*ident)[bin].IKind); convertOK {
+            value = converted
+        }
         var ok bool
         switch (*ident)[bin].IKind {
         case kdynamic:
@@ -2761,13 +2762,13 @@ func vset(tok *Token, fs uint32, ident *[]Variable, name string, value any) {
 
         case kbigi:
             switch value.(type) {
-            case uint, uint32, int, int64, uint64, float64, float32, *big.Int, *big.Float, string, uint8:
+            case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:
                 GetAsBigIntInto((*ident)[bin].IValue.(*big.Int), value)
                 ok = true
             }
         case kbigf:
             switch value.(type) {
-            case uint, uint32, int, int64, uint64, float64, float32, *big.Int, *big.Float, string, uint8:
+            case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:
                 GetAsBigFloatInto((*ident)[bin].IValue.(*big.Float), value)
                 ok = true
             }
@@ -3015,6 +3016,14 @@ func vsetElement(tok *Token, fs uint32, ident *[]Variable, name string, el any, 
 	}
 
     // pf("(vse) fs %v name %v bin %v listtype %T inbound value %+v\n",fs,name,bin,list,value)
+
+    // Normalize numeric element assignments to the slice/array element type
+    // (handles promoted arithmetic results assigned to narrow-typed elements).
+    if lv := reflect.ValueOf((*ident)[bin].IValue); lv.IsValid() && (lv.Kind() == reflect.Slice || lv.Kind() == reflect.Array) {
+        if converted, convOK := numericValueToReflectType(value, lv.Type().Elem()); convOK {
+            value = converted
+        }
+    }
 
     switch list.(type) {
 
@@ -3394,6 +3403,47 @@ func vsetElement(tok *Token, fs uint32, ident *[]Variable, name string, el any, 
             (*ident)[bin].IValue.([]any)[numel] = value.(any)
         }
     default:
+        cur := (*ident)[bin].IValue
+        rv := reflect.ValueOf(cur)
+        if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) {
+            if numel < 0 {
+                panic(fmt.Errorf("out-of-bounds access [element %d] on array of length %d", numel, rv.Len()))
+            }
+            if numel >= rv.Len() {
+                if rv.Kind() == reflect.Array {
+                    panic(fmt.Errorf("out-of-bounds access [element %d] on array of length %d", numel, rv.Len()))
+                }
+                newLen := numel + 1
+                newCap := rv.Cap() * 2
+                if newCap < newLen {
+                    newCap = newLen
+                }
+                newSlice := reflect.MakeSlice(rv.Type(), newLen, newCap)
+                reflect.Copy(newSlice, rv)
+                (*ident)[bin].IValue = newSlice.Interface()
+                rv = newSlice
+            }
+            target := rv.Index(numel)
+            ev := reflect.ValueOf(value)
+            if !ev.IsValid() {
+                if target.Kind() == reflect.Interface || target.Kind() == reflect.Ptr {
+                    target.Set(reflect.Zero(target.Type()))
+                    return
+                }
+                panic(fmt.Errorf("cannot assign nil to element type %v", target.Type()))
+            }
+            if ev.Type() != target.Type() {
+                if converted, convOK := numericValueToReflectType(value, target.Type()); convOK {
+                    ev = reflect.ValueOf(converted)
+                } else if ev.Type().ConvertibleTo(target.Type()) {
+                    ev = ev.Convert(target.Type())
+                } else {
+                    panic(fmt.Errorf("cannot convert value of type %T to element type %v", value, target.Type()))
+                }
+            }
+            target.Set(ev)
+            return
+        }
         pf("DEFAULT: Unknown type %T for list %s\n", list, name)
 
     }
@@ -3448,6 +3498,13 @@ func truthy(expr any) bool {
 }
 
 func isNumber(expr any) bool {
+    switch expr.(type) {
+    case *big.Int, *big.Float:
+        return true
+    }
+    if expr == nil {
+        return false
+    }
     switch reflect.TypeOf(expr).Kind() {
     case reflect.Float64, reflect.Float32, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
         return true
@@ -3865,8 +3922,10 @@ func (p *leparser) wrappedEval(lfs uint32, lident *[]Variable, fs uint32, rident
 
 	// Hold the static write lock across the whole assignment expression so
 	// read-modify-write updates (x = x + 1, x += 1) are atomic.
-	releaseStatic := p.lockStaticForTokens(tks, lfs)
-	defer releaseStatic.release()
+	if atomic.LoadInt32(&hasAnyModuleScopes) != 0 {
+		releaseStatic := p.lockStaticForTokens(tks, lfs)
+		defer releaseStatic.release()
+	}
 
     // search for any assignment operator +=,-=,*=,/=,%=
     // compound the terms beyond the assignment symbol and eval them.

@@ -41,29 +41,32 @@ language changes
     - Syntax mirrors `var`: `global name[, name...] [size] type [= expr]`
     - test coverage: za_tests/test_global.za
 
-  * Added `const`, `global const`, and module-scoped `static` / `static const`
-    declarations.
+  * Added `const`, `global const`, and namespace-scoped `static` / `static const`
+    declarations (static storage is owned by the active namespace).
     - `const name [type] = expr`: read-only local binding; initializer required.
     - `global const name [type] = expr`: process-wide read-only binding.
-    - `static name [type] [= expr]`: persistent mutable module-scoped binding.
-    - `static const name [type] = expr`: persistent read-only module-scoped binding.
+    - `static name [type] [= expr]`: persistent mutable namespace-scoped binding.
+    - `static const name [type] = expr`: persistent read-only namespace-scoped binding.
     - `static` / `static const` are only valid at module top level; `static var`
       is rejected (syntax mirrors `global` / `global const`).
     - `const` is shallow: reassignment and rebinding are rejected, while mutable
       contents of a map/array/struct can still be modified through the binding.
       Rejected operations include assignment, compound assignment, pre/post
       inc/dec, `UNSET`, and `mut` FFI arguments.
-    - Module statics are keyed by canonical module path, persist for process
-      lifetime, and are shared by aliases/duplicate imports of the same module.
+    - Static bindings belong to the active namespace, persist for process
+      lifetime, and are shared by all files placed into that namespace (e.g. via
+      `NAMESPACE shared`). Redeclaring an existing static in the same namespace
+      is an error, like `var`/`global`; mutable statics can be cleared with
+      `UNSET`, while `static const` cannot.
     - In the owning module, functions access statics by bare name (local and
       parameter bindings shadow them). Other modules access `mod::name`;
       `USE +mod` enables bare reads, while external writes require the qualified
       namespace form.
     - Assignment expressions updating mutable statics/globals are automatically
       synchronized with context-aware reentrant locking so updates such as
-      `x = x + 1`, `x += 1`, and `x++` are atomic; `static const` reads are
-      lock-free. Multi-statement invariants, aliased container mutations, FFI
-      `mut` memory, and `await` boundaries still require explicit named Za locks.
+      `x = x + 1`, `x += 1`, and `x++` are atomic. Multi-statement invariants,
+      aliased container mutations, FFI `mut` memory, and `await` boundaries still
+      require explicit named Za locks.
     - `docs/alpine/pcre2.mod` migrated from namespaced `@` globals to module
       `static` / `static const` state.
     - test coverage: tests/static_const_test.go, tests/static_bench_test.go
@@ -107,6 +110,15 @@ language changes
         `def g(a:[]int32) -> []uint64`, defaults incl.); exact-type matching,
         no silent coercion. NB: `uint64` values are never coerced to
         `int`/`int64`/`bigi`.
+    - Numeric operator/math parity across `int8/16/32/64`, `uint/8/16/32/64`,
+        `float32/64`, and `bigi/bigf`: unary `+/-/!` and truthiness,
+        arithmetic promotion (`int64` and unsigned widths no longer become
+        floats or error), compound assignment/inc-dec for typed narrow
+        variables and slice elements, typed list `in`, bitwise/shift width
+        preservation, and math functions accepting all widths (trig/atan2 keep
+        their `float32` result rules). VM generic negation no longer errors on
+        `float32`, and `as_uint()` returns `uint`. Coverage:
+        tests/numeric_types_test.go, za_tests/test_numeric_types.za.
 
 
 tooling changes
@@ -552,6 +564,15 @@ library changes
 
 interpreter/vm changes
 ----------------------
+
+  * Faster namespace/name resolution.
+    - USE chain is published as an immutable copy-on-write snapshot, so lookups
+      do not take a chain RWMutex per resolution.
+    - Generation-validated caches added for user functions, C functions, enums,
+      structs, module constants, and typedef resolution; caches are invalidated
+      on USE-chain changes, definitions/deletions, module/C-library loads, and
+      related symbol registrations.
+    - Short USE chains use a direct lock-free path without cache overhead.
 
   * added expression-only bytecode compiler for faster expression evaluation
       - expr_compile.go: Pratt-parser based compiler with fast-path opcodes for int,

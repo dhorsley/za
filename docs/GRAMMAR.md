@@ -234,7 +234,9 @@ static_decl      ::= "static" name_list [ type_spec ] [ "=" expression ]
 - `const` creates a read-only binding (shallow: container contents remain
   mutable). The initializer is required.
 - `static` / `static const` are only valid at module top level and create
-  persistent module-scoped bindings shared by all functions in that module.
+  persistent namespace-scoped bindings shared by all functions in that namespace
+  (multiple files can share a namespace via `NAMESPACE`). Redeclaration in the
+  same namespace is an error; mutable statics can be cleared with `UNSET`.
 - `global const` creates a process-wide read-only binding in the main scope.
 - Plain `var` and `const` at module top level remain transient locals of the
   module-load call, not visible to module functions.
@@ -470,10 +472,13 @@ lib c::printf(format:string, ...args) -> int
 
 `std::` forces stdlib lookup, bypassing the USE chain.
 
-**Performance note.** Bare-name resolution walks the chain and takes a lock per
-namespace on every lookup. For hot loops or many modules, declaring
-`namespace main` at the top of each module bypasses the chain entirely; the cost
-is that every function name across all modules must then be unique.
+**Performance note.** The USE chain is held as an immutable copy-on-write
+snapshot and name resolution is cached per symbol kind with generation-based
+invalidation, so bare-name lookups do not take a lock or rescan the chain on every
+call. Short USE chains also use a direct lock-free path. Declaring `namespace
+main` at the top of each module still bypasses the chain entirely, but is no
+longer required purely to avoid resolution overhead; its cost is that every
+function name across all modules must then be unique.
 
 ## 8. Errors and exceptions
 

@@ -239,6 +239,7 @@ func eregister(name string, severity string) bool {
     // Add new exception with severity
     enum[enumName].members[name] = severity
     enum[enumName].ordered = append(enum[enumName].ordered, name)
+    bumpSymbolGeneration()
 
     return true
 }
@@ -1039,13 +1040,12 @@ func buildInternalLib() {
         constantName := exprStr
 
         // Check module constants in USE chain
-        chainlock.RLock()
         moduleConstantsLock.RLock()
         defer moduleConstantsLock.RUnlock()
-        defer chainlock.RUnlock()
 
-        for p := 0; p < len(uchain); p += 1 {
-            if constMap, exists := moduleConstants[uchain[p]]; exists {
+        chain := currentUseChain()
+        for _, alias := range chain {
+            if constMap, exists := moduleConstants[alias]; exists {
                 if _, found := constMap[constantName]; found {
                     return true, nil
                 }

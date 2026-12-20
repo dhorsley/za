@@ -162,6 +162,7 @@ func DeclareCFunctionWithSource(libraryAlias, functionName string, paramTypes []
         FixedArgCount:    fixedArgCount,
         Source:           source,
     }
+    bumpSymbolGeneration()
 }
 
 // GetDeclaredSignature retrieves a previously declared function signature
@@ -905,6 +906,7 @@ func ConvertCToZaValue(cval any, cType CType) (any, error) {
 func RegisterCSymbol(symbol *CSymbol) {
     if library, exists := loadedCLibraries[symbol.Library]; exists {
         library.Symbols[symbol.Name] = symbol
+        bumpSymbolGeneration()
     }
 }
 
@@ -3636,6 +3638,7 @@ func getStructLayoutFromZa(structName string) (*CLibraryStruct, error) {
     ffiStructLock.Lock()
     ffiStructDefinitions[structName] = cStruct
     ffiStructLock.Unlock()
+    bumpSymbolGeneration()
 
     return cStruct, nil
 }

@@ -598,11 +598,15 @@ cfg["mode"] = "safe"     # contents mutable
 # cfg = map()            # error: const binding
 ```
 
-`static` declares persistent module-scoped state. It is valid at module top
-level and is shared by every function in that module for the lifetime of the
-process. `static` is mutable; `static const` is read-only. `static` is not
+`static` declares persistent namespace-scoped state. It is valid at module
+top level and is shared by every function in that namespace for the lifetime of
+the process. `static` is mutable; `static const` is read-only. `static` is not
 allowed inside functions or in standalone scripts (use `global` for
-process-wide main state).
+process-wide main state). A module's active namespace starts as its import
+alias and can be changed with `NAMESPACE`; multiple module files using the same
+`NAMESPACE` share that namespace's static state. Redeclaring an existing static
+in the same namespace is an error (as with `var`/`global`); mutable statics can
+be cleared with `UNSET`, while `static const` cannot.
 
 ```za
 # counter.mod
@@ -616,8 +620,8 @@ def bump()
 enddef
 ```
 
-Other modules access static bindings through the module namespace, or bare
-after `USE +mod` for reads:
+Other modules access static bindings through the namespace, or bare after
+`USE +namespace` for reads:
 
 ```za
 MODULE "./counter.mod" AS counter
@@ -634,10 +638,9 @@ println count             # bare read through USE chain
 global const ROOT = "/opt/za"
 ```
 
-Assignment to a declared module static (including `x = x + 1`, `x += 1`, and
-`x++`/`x--`) is automatically synchronized across async tasks. Reads of mutable
-statics and `static const` values are synchronized as appropriate, and
-`static const` bindings are immutable once initialized. Automatic locking is
+Assignment to a declared static (including `x = x + 1`, `x += 1`, and
+`x++`/`x--`) is automatically synchronized across async tasks. Reads of statics
+are synchronized and `static const` bindings are immutable once initialized. Automatic locking is
 per assignment only: multi-statement invariants, mutating containers through
 an alias, FFI `mut` memory, and operations spanning `await` still require
 explicit named locks (`lock`/`unlock`/`trylock`). Do not pass a `const`
@@ -723,6 +726,14 @@ Za provides the scalar types used most often in operational scripting:
 - `bigi`, `bigf`
 - `string`, `bool`
 - `any`
+
+Narrow integer widths `int8`, `int16`, `int32`, `uint8`, `uint16`, and `uint32`
+are also available for typed variables, slices, and function parameters.
+Numeric operators and math functions accept all of the primitive numeric
+widths; `float32` values stay `float32` for arithmetic and trig functions when
+mixed only with integers (mixing with `float64` promotes to `float64`).
+Narrow integer arithmetic promotes operands to `int`; assignment to a typed
+narrow variable converts the result back to the declared width.
 
 ## 9. Arrays and multi-dimensional data
 
