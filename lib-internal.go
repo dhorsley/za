@@ -1864,7 +1864,7 @@ func buildInternalLib() {
         return int(prev), nil
     }
 
-    slhelp["cancel"] = LibHelp{in: "[handles_map][,key]", out: "bool|map", action: "Cooperatively request cancellation of async task(s). cancel(handles,key) returns true if newly cancelled; cancel(handles) returns a map of key->bool; cancel() inside an async task requests self-cancellation."}
+    slhelp["cancel"] = LibHelp{in: "[handles_map][,key]", out: "bool|map", action: "Cooperatively request cancellation of async task(s). cancel(handles,key) returns true if newly cancelled; cancel(handles) returns a map of key->bool; cancel() inside an async task requests self-cancellation. Cancellation is a one-time request per task; catching cancelled allows cleanup or continued execution, but the same task cannot subsequently be cancelled again."}
     stdlib["cancel"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
         if len(args) == 0 {
             state := currentTaskCancelState()

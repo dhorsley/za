@@ -7,7 +7,9 @@ import (
 )
 
 // taskCancelState is shared by an async task's goroutine, nested calls, and
-// cancel() callers. Cancellation is cooperative and idempotent.
+// cancel() callers. Cancellation is cooperative, idempotent, and one-time per
+// task: catching the cancelled exception allows cleanup or continuation, but
+// the same task cannot be cancelled again.
 type taskCancelState struct {
 	baseCtx  context.Context
 	ctx      context.Context

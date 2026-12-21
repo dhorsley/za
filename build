@@ -82,79 +82,79 @@ println "Bounds Diagnostic: {bounds_enable}"
 println "Linking Strategy: target-specific (default: static PCRE, dynamic libffi; alpine/noffi: no C linkage)"
 println "[#3]"+"═"*tw+"[#-]\n"
 
-if ! os() ~ "^freebsd"
-    case tgt
-    is "default"
-        on buildDefault(bvers,bdate)!=0 do exit e.build,"Failed to build default version."
-    is "arch"
-        on buildArch(bvers,bdate)!=0 do exit e.build,"Failed to build arch version."
-    has tgt ~i "^(alpine)$"
-        on buildMusl(bvers,bdate)!=0 do exit e.build,"Failed to build musl version."
-    is "alpineffi"
-        on buildMuslFFI(bvers,bdate)!=0 do exit e.build,"Failed to build musl FFI version."
-    is "libc"
-        on buildLibc(bvers,bdate)!=0 do exit e.build,"Failed to build libc version."
-    is "bsd"
-        on buildFreeBSD(bvers,bdate) != 0 do exit e.build,"Failed to build bsd version."
-    is "win"
-        on strip_enable do "Windows build does not strip!".warning
-        on buildWin(bvers,bdate) != 0 do exit e.build,"Failed to build windows version."
-    is "noffi"
-        on buildNoFFI(bvers,bdate) != 0 do exit e.build,"Failed to build no-FFI version."
-    or
-        exit e.notfound,"Target type unknown."
-    endcase
+if bounds_enable
+    on buildBounds(bvers,bdate)!=0 do exit e.build,"Failed to build diagnostic bounds version."
 else
-    on buildFreeBSD(bvers,bdate) != 0 do exit e.build,"Failed to build bsd version."
+    if ! os() ~ "^freebsd"
+        case tgt
+        is "default"
+            on buildDefault(bvers,bdate)!=0 do exit e.build,"Failed to build default version."
+        is "arch"
+            on buildArch(bvers,bdate)!=0 do exit e.build,"Failed to build arch version."
+        has tgt ~i "^(alpine)$"
+            on buildMusl(bvers,bdate)!=0 do exit e.build,"Failed to build musl version."
+        is "alpineffi"
+            on buildMuslFFI(bvers,bdate)!=0 do exit e.build,"Failed to build musl FFI version."
+        is "libc"
+            on buildLibc(bvers,bdate)!=0 do exit e.build,"Failed to build libc version."
+        is "bsd"
+            on buildFreeBSD(bvers,bdate) != 0 do exit e.build,"Failed to build bsd version."
+        is "win"
+            on strip_enable do "Windows build does not strip!".warning
+            on buildWin(bvers,bdate) != 0 do exit e.build,"Failed to build windows version."
+        is "noffi"
+            on buildNoFFI(bvers,bdate) != 0 do exit e.build,"Failed to build no-FFI version."
+        or
+            exit e.notfound,"Target type unknown."
+        endcase
+    else
+        on buildFreeBSD(bvers,bdate) != 0 do exit e.build,"Failed to build bsd version."
+    endif
 endif
 
-
-if is_file("za")
-    if not os() ~ "^freebsd"
-        if upxfound
-            if tgt!="win"
-                if strip_enable and not tgt ~i "^(alpine)$"
-                    | strip -s -w za
-                    on last()!=0 do "Note: Could not strip binary.".warning
+if not bounds_enable
+    if is_file("za")
+        if not os() ~ "^freebsd"
+            if upxfound
+                if tgt!="win"
+                    if strip_enable and not tgt ~i "^(alpine)$"
+                        | strip -s -w za
+                        on last()!=0 do "Note: Could not strip binary.".warning
+                    endif
+                    if upx_enable
+                        | upx za
+                        on last()!=0 do "Note: Could not compact binary.".warning
+                    endif
                 endif
-                if upx_enable
-                    | upx za
-                    on last()!=0 do "Note: Could not compact binary.".warning
-                endif
+            else
+                "Note: Please consider installing the upx package for compressing the binary.".warning
             endif
         else
-            "Note: Please consider installing the upx package for compressing the binary.".warning
+            # don't strip/upx freebsd version
         endif
-    else
-        # don't strip/upx freebsd version
+    endif
+
+    # Copy target artifacts after strip/upx so they match the processed binary.
+    if is_file("za")
+        case tgt
+        is "arch"
+            { cp za za.arch }
+            on last()!=0 do "Note: Could not copy za.arch.".warning
+        is "alpine"
+            { cp za za.alpine }
+            on last()!=0 do "Note: Could not copy za.alpine.".warning
+        is "alpineffi"
+            { cp za za.alpine.ffi }
+            on last()!=0 do "Note: Could not copy za.alpine.ffi.".warning
+        is "libc"
+            { cp za za.dynamic }
+            on last()!=0 do "Note: Could not copy za.dynamic.".warning
+        is "noffi"
+            { cp za za.noffi }
+            on last()!=0 do "Note: Could not copy za.noffi.".warning
+        endcase
     endif
 endif
-
-# Copy target artifacts after strip/upx so they match the processed binary.
-if is_file("za")
-    if bounds_enable
-        { cp za za.bounds }
-        on last()!=0 do "Could not copy za.bounds.".warning
-    endif
-    case tgt
-    is "arch"
-        { cp za za.arch }
-        on last()!=0 do "Note: Could not copy za.arch.".warning
-    is "alpine"
-        { cp za za.alpine }
-        on last()!=0 do "Note: Could not copy za.alpine.".warning
-    is "alpineffi"
-        { cp za za.alpine.ffi }
-        on last()!=0 do "Note: Could not copy za.alpine.ffi.".warning
-    is "libc"
-        { cp za za.dynamic }
-        on last()!=0 do "Note: Could not copy za.dynamic.".warning
-    is "noffi"
-        { cp za za.noffi }
-        on last()!=0 do "Note: Could not copy za.noffi.".warning
-    endcase
-endif
-
 
 # Determine if sudo is needed and available
 # Check if running as root (id -u returns 0)

@@ -2471,6 +2471,10 @@ and `pause`, and `await` unblocks when a cancelled task exits. Long-running
 native calls complete before cancellation is observed at the next checkpoint.
 Use `timeout("task", ms)` to give tasks a cancellable deadline.
 
+Cancellation is a one-time request per task. Catching `cancelled` allows cleanup
+or continued execution, but the same task cannot subsequently be cancelled
+again; create a new task for a fresh cancellation lifecycle.
+
 ### 31.5 Database transactions
 
 ```za

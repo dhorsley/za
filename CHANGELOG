@@ -361,16 +361,23 @@ library changes
   * Cancellation, timeout and diagnostic hardening
     - Fixed task-cancellation wake-channel replacement race; wake channels now
       remain closed until cancellation delivery is acknowledged, then rotate.
+    - Documented cancellation as a one-time request per task: catching
+      `cancelled` permits cleanup/continuation, but the same task cannot be
+      cancelled again.
     - Task cancellation operation contexts now propagate into database queries
       and HTTP requests and rotate after delivered cancellation so cleanup code
       can continue normally.
     - Timeout profile validation now uses an immutable name registry (no
       unlocked map reads), and timeout values are bounded to fit time.Duration.
-    - Added opt-in diagnostic bounds-checked build: `./build bounds` produces
-      `za.bounds` without changing the default `-B` compatibility build.
+    - Added opt-in diagnostic bounds-checked build: `./build bounds` writes
+      `za.bounds` directly and bypasses release strip/UPX, artifact-copy and
+      installation steps, leaving default build artifacts untouched.
     - Hardened `tools/test-vm-equivalence.sh` with per-run deadlines and explicit
       handling of both-failed and output-mismatch cases.
-    - test coverage: tests/timeout_test.go concurrent/cancellation/range tests.
+    - Hardened `FileDownloadWithTimeout()` temporary-file creation, cleanup,
+      response-body closing and error paths.
+    - test coverage: tests/timeout_test.go concurrent/cancellation/range and
+      download error/success tests.
 
   * Consistent timeout profiles extended
     - Added `timeout("command", ms)` (default 120000, honoring legacy `-T`

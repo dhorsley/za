@@ -66,17 +66,39 @@ func FileDownloadWithTimeout(fp string, timeoutMs int64) (fname string, ecode in
 
     // setup temp receiver
     tmpfile, err := ioutil.TempFile("", "za-dl-*")
-    defer os.Remove(tmpfile.Name())
+    if err != nil {
+        pf("[download] could not create temporary file: %v\n", err)
+        return "", -1
+    }
+    tmpName := tmpfile.Name()
+    tmpOpen := true
+    defer func() {
+        if tmpOpen {
+            tmpfile.Close()
+        }
+        os.Remove(tmpName)
+    }()
 
     // download
     r, err := webGetWithTimeout(fp, timeoutMs)
-    if err != nil || (r.StatusCode < 200 || r.StatusCode > 299) {
+    if r != nil && r.Body != nil {
+        defer r.Body.Close()
+    }
+    if err != nil {
         pf("[download] could not get file from %v\n", fp)
         return "", -2
     }
-    defer r.Body.Close()
+    if r == nil || r.StatusCode < 200 || r.StatusCode > 299 {
+        pf("[download] could not get file from %v\n", fp)
+        return "", -2
+    }
 
-    fname = filepath.Base(r.Request.URL.String())
+    if r.Request != nil && r.Request.URL != nil {
+        fname = filepath.Base(r.Request.URL.String())
+    }
+    if fname == "" {
+        fname = "download"
+    }
     contdisp := r.Header.Get("Content-Disposition")
     _, params, err := mime.ParseMediaType(contdisp)
     if err == nil {
@@ -91,8 +113,12 @@ func FileDownloadWithTimeout(fp string, timeoutMs int64) (fname string, ecode in
     }
     pf("\n")
 
-    tmpfile.Close()
-    err = os.Rename(tmpfile.Name(), fname)
+    if err = tmpfile.Close(); err != nil {
+        pf("[download] could not close temporary file: %v\n", err)
+        return "", -4
+    }
+    tmpOpen = false
+    err = os.Rename(tmpName, fname)
     if err != nil {
         pf("[download] could not rename temporary file.\n")
         return "", -4

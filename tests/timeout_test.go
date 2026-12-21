@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -388,5 +389,65 @@ func TestTaskCancellationPropagatesToDBQuery(t *testing.T) {
 	}
 	if msg := strings.ToLower(err.Error()); !strings.Contains(msg, "cancel") && !strings.Contains(msg, "deadline") {
 		t.Fatalf("db_query cancellation error = %v, want cancellation/deadline", err)
+	}
+}
+
+
+func TestFileDownloadTempFileFailure(t *testing.T) {
+	badTmp := filepath.Join(t.TempDir(), "does-not-exist")
+	t.Setenv("TMPDIR", badTmp)
+	name, code := FileDownloadWithTimeout("http://127.0.0.1:1/unused", webNoTimeoutOverride)
+	if code != -1 || name != "" {
+		t.Fatalf("FileDownloadWithTimeout temp failure = (%q, %d), want (\"\", -1)", name, code)
+	}
+}
+
+func TestFileDownloadHTTPErrorAndSuccess(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fail":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("failure"))
+		default:
+			w.Header().Set("Content-Disposition", `attachment; filename="sample.txt"`)
+			_, _ = w.Write([]byte("hello download"))
+		}
+	}))
+	defer srv.Close()
+
+	name, code := FileDownloadWithTimeout(srv.URL+"/fail", webNoTimeoutOverride)
+	if code != -2 || name != "" {
+		t.Fatalf("FileDownloadWithTimeout HTTP 500 = (%q, %d), want (\"\", -2)", name, code)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatalf("ReadDir temp: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("temporary file left after failed download: %v", entries)
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	work := t.TempDir()
+	if err := os.Chdir(work); err != nil {
+		t.Fatalf("Chdir: %v", err)
+	}
+	defer os.Chdir(cwd)
+
+	name, code = FileDownloadWithTimeout(srv.URL+"/sample.txt", webNoTimeoutOverride)
+	if code != 0 || name != "sample.txt" {
+		t.Fatalf("FileDownloadWithTimeout success = (%q, %d), want (sample.txt, 0)", name, code)
+	}
+	data, err := os.ReadFile(filepath.Join(work, name))
+	if err != nil {
+		t.Fatalf("ReadFile downloaded: %v", err)
+	}
+	if string(data) != "hello download" {
+		t.Fatalf("downloaded content = %q", string(data))
 	}
 }
