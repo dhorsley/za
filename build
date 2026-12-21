@@ -5,7 +5,7 @@ use +defs
 
 # logging on "build.log"
 
-var strip_enable,upx_enable bool
+var strip_enable,upx_enable,bounds_enable bool
 
 tgt="default"
 ipath="/usr/bin"
@@ -16,8 +16,9 @@ for a = 1 to argc()
     input do_what optarg a
     case $lc do_what
         is "help"
-            exit 0,`\n./build [libc|win|arch|alpine|alpineffi|noffi] [upx] [strip] [-path "install_path"]\n`
+            exit 0,`\n./build [libc|win|arch|alpine|alpineffi|noffi] [upx] [strip] [bounds] [-path "install_path"]\n`
         is "upx"    ; upx_enable=true
+        is "bounds" ; bounds_enable=true
         is "strip"  ; strip_enable=true
         is "arch"   ; tgt="arch"
         is "alpine" ; tgt="alpine"
@@ -48,6 +49,12 @@ GCLIMIT = "madvdontneed=0 GOGC=1600"
 # runtime. Revisit this only with an explicit backwards-compatibility plan.
 GCFLAGS = "-buildvcs=false -gcflags='-B -l=4'"
 
+# Opt-in diagnostics only: ./build bounds compiles with bounds checks enabled
+# and writes za.bounds without replacing the default installed binary.
+if bounds_enable
+    GCFLAGS = "-buildvcs=false -gcflags='-l=4'"
+endif
+
 GCCGOFLAGS=""
 doc " uncomment line below when testing with GCC-GO compiler:
     GCCGOFLAGS = `-compiler=gccgo -gccgoflags='-O3 -march=native -ffast-math -lpthread'`
@@ -71,6 +78,7 @@ println "Version: {bvers}"
 println "Build Date: {bdate}"
 println "Strip: {strip_enable}"
 println "UPX Compress: {upx_enable}"
+println "Bounds Diagnostic: {bounds_enable}"
 println "Linking Strategy: target-specific (default: static PCRE, dynamic libffi; alpine/noffi: no C linkage)"
 println "[#3]"+"═"*tw+"[#-]\n"
 
@@ -124,6 +132,10 @@ endif
 
 # Copy target artifacts after strip/upx so they match the processed binary.
 if is_file("za")
+    if bounds_enable
+        { cp za za.bounds }
+        on last()!=0 do "Could not copy za.bounds.".warning
+    endif
     case tgt
     is "arch"
         { cp za za.arch }
@@ -159,13 +171,17 @@ sudo_found = is_root ? false : sudo_check
 use_sudo = (not is_root) and sudo_found
 sudo_prefix = use_sudo ? "sudo " : ""
 
-case tgt
-contains "^(default|alpine|alpineffi|arch|libc|noffi)$"
-    "Installing {tgt} build to {ipath}".progress
-    | {=sudo_prefix}cp -f za {ipath}
-    on last()!=0 do "copy failed (check permissions).".warning
-    | {=sudo_prefix}chmod 755 {ipath}/za
-    on last()!=0 do "chmod failed (check permissions).".warning
-endcase
+if bounds_enable
+    "Diagnostic bounds-checked binary written to za.bounds (not installed).".progress
+else
+    case tgt
+    contains "^(default|alpine|alpineffi|arch|libc|noffi)$"
+        "Installing {tgt} build to {ipath}".progress
+        | {=sudo_prefix}cp -f za {ipath}
+        on last()!=0 do "copy failed (check permissions).".warning
+        | {=sudo_prefix}chmod 755 {ipath}/za
+        on last()!=0 do "chmod failed (check permissions).".warning
+    endcase
+endif
 
 

@@ -9,15 +9,26 @@ import (
 // taskCancelState is shared by an async task's goroutine, nested calls, and
 // cancel() callers. Cancellation is cooperative and idempotent.
 type taskCancelState struct {
-	cancel    context.CancelFunc
-	mu        sync.Mutex
+	baseCtx  context.Context
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
 	requested int32
 	canceled  int32
 	wake      chan struct{}
 }
 
-func newTaskCancelState(cancel context.CancelFunc) *taskCancelState {
-	return &taskCancelState{cancel: cancel, wake: make(chan struct{})}
+func newTaskCancelState(base context.Context) *taskCancelState {
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
+	return &taskCancelState{
+		baseCtx: base,
+		ctx:     ctx,
+		cancel:  cancel,
+		wake:    make(chan struct{}),
+	}
 }
 
 func (s *taskCancelState) Request() bool {
@@ -34,11 +45,22 @@ func (s *taskCancelState) Request() bool {
 	if s.wake != nil {
 		close(s.wake)
 	}
-	s.wake = make(chan struct{})
 	if s.cancel != nil {
 		s.cancel()
 	}
 	return true
+}
+
+func (s *taskCancelState) Context() context.Context {
+	if s == nil {
+		return context.Background()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx == nil {
+		return context.Background()
+	}
+	return s.ctx
 }
 
 func (s *taskCancelState) Done() <-chan struct{} {
@@ -59,6 +81,21 @@ func (s *taskCancelState) MarkDelivered() {
 	s.mu.Lock()
 	if atomic.LoadInt32(&s.canceled) == 1 {
 		atomic.StoreInt32(&s.canceled, 0)
+		if s.baseCtx != nil {
+			s.ctx, s.cancel = context.WithCancel(s.baseCtx)
+		}
+		s.wake = make(chan struct{})
+	}
+	s.mu.Unlock()
+}
+
+func (s *taskCancelState) Close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.cancel()
 	}
 	s.mu.Unlock()
 }
@@ -84,4 +121,11 @@ func currentTaskCancelState() *taskCancelState {
 		return v.(*taskCancelState)
 	}
 	return nil
+}
+
+func currentTaskContext() context.Context {
+	if state := currentTaskCancelState(); state != nil {
+		return state.Context()
+	}
+	return context.Background()
 }

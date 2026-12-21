@@ -219,7 +219,7 @@ func buildDbLib() {
 			}
         }
 
-		ctx := context.Background()
+		ctx := currentTaskContext()
 		var cancel context.CancelFunc
 		if queryTimeoutMs > 0 {
 			ctx, cancel = context.WithTimeout(ctx, timeoutDurationMs(queryTimeoutMs))

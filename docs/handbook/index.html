@@ -1666,7 +1666,9 @@ platform (<code>GOOS</code>/<code>GOARCH</code>), interpreter SHA-256,
 main-script/module/extra-file paths, sizes and SHA-256 hashes, and the
 embedded native dependency list. Older bundles without a manifest remain
 executable and are extracted normally; the manifest is excluded from
-module counts by current extractors.</p>
+module counts by current extractors. The manifest is descriptive
+metadata only: extraction does not verify recorded hashes or establish
+bundle authenticity.</p>
 <p>The aim of this bundling process is to keep dependencies together and
 allow for greater portability. There may still be architectural issues
 with bundles as they copy your local za version into the bundle.</p>

@@ -69,7 +69,7 @@ func FileDownloadWithTimeout(fp string, timeoutMs int64) (fname string, ecode in
     defer os.Remove(tmpfile.Name())
 
     // download
-    r, err := webClientWithTimeoutOverride(timeoutMs).Get(fp)
+    r, err := webGetWithTimeout(fp, timeoutMs)
     if err != nil || (r.StatusCode < 200 || r.StatusCode > 299) {
         pf("[download] could not get file from %v\n", fp)
         return "", -2

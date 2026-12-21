@@ -389,6 +389,18 @@ func webOptionalTimeoutArg(args []any, index int) (int64, error) {
 	return parseTimeoutMilliseconds(args[index])
 }
 
+func newWebRequest(method, url string, body io.Reader) (*http.Request, error) {
+	return http.NewRequestWithContext(currentTaskContext(), method, url, body)
+}
+
+func webGetWithTimeout(url string, timeoutMs int64) (*http.Response, error) {
+	req, err := newWebRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return webClientWithTimeoutOverride(timeoutMs).Do(req)
+}
+
 func webServeStart(docroot string, port int, host, certFile, keyFile string, evalfs uint32, ident *[]Variable, timeouts webServerTimeoutSettings) (string, error) {
 	if port <= 0 || port > 65535 {
 		return "", errors.New("port must be between 1 and 65535 in web_serve_start()")
@@ -1768,7 +1780,7 @@ func buildWebLib() {
 		}
 
 		// headers
-		request, err := http.NewRequest(method_string, loc_string, nil)
+		request, err := newWebRequest(method_string, loc_string, nil)
 		if err != nil {
 			return []any{"Could not create a new HTTP request in web_custom()", nil, 400}, nil
 		}
@@ -1990,7 +2002,12 @@ func postWithTimeout(loc string, valueMap any, timeoutMs int64) ([]byte, bool) {
 	default:
 		return []byte{}, false
 	}
-	resp, err := webClientWithTimeoutOverride(timeoutMs).PostForm(loc, vlist)
+	req, err := newWebRequest(http.MethodPost, loc, str.NewReader(vlist.Encode()))
+	if err != nil {
+		return []byte{}, false
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := webClientWithTimeoutOverride(timeoutMs).Do(req)
 	if err != nil {
 		return []byte{}, false
 	}
@@ -2003,7 +2020,7 @@ func postWithTimeout(loc string, valueMap any, timeoutMs int64) ([]byte, bool) {
 }
 
 func rawSendWithTimeout(method, url string, headers map[string]any, body string, timeoutMs int64) ([]any, error) {
-	req, err := http.NewRequest(method, url, str.NewReader(body))
+	req, err := newWebRequest(method, url, str.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -2033,7 +2050,7 @@ func download(loc string) ([]byte, int, http.Header) {
 func downloadWithTimeout(loc string, timeoutMs int64) ([]byte, int, http.Header) {
 	var s []byte
 	// pf("download() recv request : %s\n",loc)
-	resp, err := webClientWithTimeoutOverride(timeoutMs).Get(loc)
+	resp, err := webGetWithTimeout(loc, timeoutMs)
 	if err == nil {
 		defer resp.Body.Close()
 		if resp.StatusCode > 299 {
@@ -2055,7 +2072,11 @@ func head(loc string) ([]byte, int) {
 func headWithTimeout(loc string, timeoutMs int64) ([]byte, int) {
 	var s []byte
 
-	resp, err := webClientWithTimeoutOverride(timeoutMs).Head(loc)
+	req, err := newWebRequest(http.MethodHead, loc, nil)
+	if err != nil {
+		return []byte{}, 404
+	}
+	resp, err := webClientWithTimeoutOverride(timeoutMs).Do(req)
 	if err != nil {
 		return []byte{}, 404
 	}

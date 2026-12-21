@@ -407,9 +407,8 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 	st := make(chan any)
 	rs := make(chan struct{})
 	baseCtx := withProfilerContext(context.Background())
-	taskCtx, taskCancel := context.WithCancel(baseCtx)
-	cancelState := newTaskCancelState(taskCancel)
-	taskCtx = context.WithValue(taskCtx, taskCancelStateKey, cancelState)
+	cancelState := newTaskCancelState(baseCtx)
+	taskCtx := context.WithValue(baseCtx, taskCancelStateKey, cancelState)
 	var taskTimer *time.Timer
 	if taskTimeoutMs, _ := getTimeoutMs(timeoutTask); taskTimeoutMs > 0 {
 		taskTimer = time.AfterFunc(timeoutDurationMs(taskTimeoutMs), func() {
@@ -428,7 +427,7 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 		if endClose {
 			defer close(r)
 		}
-		defer taskCancel()
+		defer cancelState.Close()
 		if taskTimer != nil {
 			defer taskTimer.Stop()
 		}

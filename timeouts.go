@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -73,6 +72,8 @@ var timeoutAliases = map[string]string{
 	"client_idle":            timeoutWebClientIdle,
 }
 
+const maxTimeoutMs int64 = (1<<63 - 1) / 1_000_000
+
 var timeoutMu sync.RWMutex
 var timeoutVersion uint64
 
@@ -92,13 +93,34 @@ type timeoutSnapshot struct {
 	command                 int64
 }
 
+func isTimeoutProfile(name string) bool {
+	switch name {
+	case timeoutWebServerReadHeader,
+		timeoutWebServerRead,
+		timeoutWebServerWrite,
+		timeoutWebServerIdle,
+		timeoutWebClient,
+		timeoutWebClientDial,
+		timeoutWebClientTLSHandshake,
+		timeoutWebClientResponseHeader,
+		timeoutWebClientIdle,
+		timeoutDbQuery,
+		timeoutTask,
+		timeoutCommand:
+		return true
+	}
+	return false
+}
+
 func canonicalTimeoutName(name string) (string, bool) {
 	n := strings.ToLower(strings.TrimSpace(name))
 	if alias, ok := timeoutAliases[n]; ok {
 		n = alias
 	}
-	_, ok := timeoutDefaults[n]
-	return n, ok
+	if !isTimeoutProfile(n) {
+		return "", false
+	}
+	return n, true
 }
 
 func getTimeoutSnapshot() timeoutSnapshot {
@@ -137,8 +159,8 @@ func setTimeoutMs(name string, ms int64) (int64, error) {
 	if !ok {
 		return 0, fmt.Errorf("unknown timeout profile '%s' (valid: %s)", name, strings.Join(timeoutDefaultOrder, ", "))
 	}
-	if ms < 0 {
-		return 0, errors.New("timeout must be non-negative milliseconds")
+	if ms < 0 || ms > maxTimeoutMs {
+		return 0, fmt.Errorf("timeout must be between 0 and %d milliseconds", maxTimeoutMs)
 	}
 	timeoutMu.Lock()
 	prev := timeoutDefaults[canonical]
@@ -156,20 +178,21 @@ func timeoutDurationMs(ms int64) time.Duration {
 }
 
 func parseTimeoutMilliseconds(v any) (int64, error) {
+	rangeErr := fmt.Errorf("timeout must be an integer between 0 and %d milliseconds", maxTimeoutMs)
 	switch v.(type) {
 	case float32, float64:
 		f, invalid := GetAsFloat(v)
-		if invalid || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || math.Trunc(f) != f {
-			return 0, errors.New("timeout must be a non-negative integer number of milliseconds")
+		if invalid || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > float64(maxTimeoutMs) || math.Trunc(f) != f {
+			return 0, rangeErr
 		}
 		return int64(f), nil
 	}
 	if !isPrimitiveNumber(v) {
-		return 0, errors.New("timeout must be a non-negative integer number of milliseconds")
+		return 0, rangeErr
 	}
 	n, invalid := GetAsInt64(v)
-	if invalid || n < 0 {
-		return 0, errors.New("timeout must be a non-negative integer number of milliseconds")
+	if invalid || n < 0 || n > maxTimeoutMs {
+		return 0, rangeErr
 	}
 	return n, nil
 }

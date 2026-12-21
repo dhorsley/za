@@ -354,7 +354,23 @@ library changes
       script/module/extra-file hashes, and native dependency list.
     - Existing bundles without a manifest continue to work; new extraction
       parses the manifest and excludes it from module counts.
+    - The manifest is descriptive metadata only; recorded hashes are not
+      enforced during extraction and do not establish bundle authenticity.
     - test coverage: `tests/bundle_extract_test.go`
+
+  * Cancellation, timeout and diagnostic hardening
+    - Fixed task-cancellation wake-channel replacement race; wake channels now
+      remain closed until cancellation delivery is acknowledged, then rotate.
+    - Task cancellation operation contexts now propagate into database queries
+      and HTTP requests and rotate after delivered cancellation so cleanup code
+      can continue normally.
+    - Timeout profile validation now uses an immutable name registry (no
+      unlocked map reads), and timeout values are bounded to fit time.Duration.
+    - Added opt-in diagnostic bounds-checked build: `./build bounds` produces
+      `za.bounds` without changing the default `-B` compatibility build.
+    - Hardened `tools/test-vm-equivalence.sh` with per-run deadlines and explicit
+      handling of both-failed and output-mismatch cases.
+    - test coverage: tests/timeout_test.go concurrent/cancellation/range tests.
 
   * Consistent timeout profiles extended
     - Added `timeout("command", ms)` (default 120000, honoring legacy `-T`
