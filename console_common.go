@@ -3972,7 +3972,14 @@ func NextCopper(cmd string, r *bufio.Reader) (s []byte, err error) {
 
     c := make(chan BashRead, 1)
 
-    dur := time.Duration(MAX_TIO * time.Millisecond)
+    commandTimeoutMs := int64(MAX_TIO)
+    if ms, ok := getTimeoutMs(timeoutCommand); ok {
+        commandTimeoutMs = ms
+    }
+    dur := timeoutDurationMs(commandTimeoutMs)
+    if dur <= 0 {
+        dur = time.Duration(1 << 62) // effectively disabled (until timer stop)
+    }
     t := time.NewTimer(dur)
 
     go func() {
@@ -4050,7 +4057,7 @@ func NextCopper(cmd string, r *bufio.Reader) (s []byte, err error) {
     case result = <-c:
     case _, closed := <-t.C:
         if closed {
-            plog("Shell command timed out: '%s' (duration: %vms, max_tio: %dms)", cmd, dur.Milliseconds(), MAX_TIO)
+            plog("Shell command timed out: '%s' (duration: %vms, max_tio: %dms)", cmd, dur.Milliseconds(), commandTimeoutMs)
             result.E = errors.New("Command '" + cmd + "' timed-out after " +
                 dur.String() + " (see logs for details)")
         }

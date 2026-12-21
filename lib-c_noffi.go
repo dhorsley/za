@@ -81,6 +81,11 @@ func CAllocBytesUninit(size int) *CPointerValue {
 }
 
 func CFreePtr(p *CPointerValue) {
+    if p != nil {
+        p.Ptr = nil
+        p.AllocSize = 0
+        p.Owned = false
+    }
 }
 
 func CSetByte(p *CPointerValue, offset int, value byte) {

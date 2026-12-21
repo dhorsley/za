@@ -4,8 +4,10 @@ import (
     "archive/tar"
     "bytes"
     "crypto/rand"
+    "crypto/sha256"
     "encoding/binary"
     "encoding/hex"
+    "encoding/json"
     "fmt"
     "io"
     "os"
@@ -181,6 +183,36 @@ type BundleMetadata struct {
     ExtraFileCount int             `json:"extra_file_count"`
     ZaVersion      string          `json:"za_version"`
     Created        string          `json:"created"`
+    Manifest       *BundleManifest `json:"manifest,omitempty"`
+}
+
+const bundleManifestName = "za-manifest.json"
+
+type BundleManifestFile struct {
+    Path   string `json:"path"`
+    Size   int64  `json:"size"`
+    SHA256 string `json:"sha256"`
+}
+
+type BundleManifest struct {
+    SchemaVersion        int                  `json:"schema_version"`
+    BundleFormatVersion  string               `json:"bundle_format_version"`
+    ZaVersion            string               `json:"za_version"`
+    ZaBuildDate          string               `json:"za_build_date,omitempty"`
+    ZaBuildComment       string               `json:"za_build_comment,omitempty"`
+    ZaBinarySHA256       string               `json:"za_binary_sha256,omitempty"`
+    Platform             string               `json:"platform"`
+    GOOS                 string               `json:"goos"`
+    GOARCH               string               `json:"goarch"`
+    MainScript           BundleManifestFile   `json:"main_script"`
+    Modules              []BundleManifestFile `json:"modules"`
+    ExtraFiles           []BundleManifestFile `json:"extra_files"`
+    NativeDependencies   []string             `json:"native_dependencies"`
+}
+
+func bundleSHA256(data []byte) string {
+    sum := sha256.Sum256(data)
+    return hex.EncodeToString(sum[:])
 }
 
 // Module information for discovery and rewriting
@@ -862,6 +894,25 @@ func createBundleTar(scriptPath string, rewrittenMain []byte, modules []ModuleIn
     var buf bytes.Buffer
     tarWriter := tar.NewWriter(&buf)
 
+    zaVersion := BuildVersion
+    if zaVersion == "" {
+        zaVersion = "unknown"
+    }
+    manifest := BundleManifest{
+        SchemaVersion:       1,
+        BundleFormatVersion: "1.0",
+        ZaVersion:           zaVersion,
+        ZaBuildDate:         BuildDate,
+        ZaBuildComment:      BuildComment,
+        ZaBinarySHA256:      bundleSHA256(zaData),
+        Platform:            runtime.GOOS + "/" + runtime.GOARCH,
+        GOOS:                runtime.GOOS,
+        GOARCH:              runtime.GOARCH,
+        Modules:             make([]BundleManifestFile, 0, len(modules)),
+        ExtraFiles:          make([]BundleManifestFile, 0),
+        NativeDependencies:  make([]string, 0),
+    }
+
     // Add Za binary if requested
     if includeZaBinary {
         zaHeader := &tar.Header{
@@ -883,6 +934,11 @@ func createBundleTar(scriptPath string, rewrittenMain []byte, modules []ModuleIn
 
     // Add main script name file first
     scriptName := filepath.Base(scriptPath)
+    manifest.MainScript = BundleManifestFile{
+        Path:   scriptName,
+        Size:   int64(len(rewrittenMain)),
+        SHA256: bundleSHA256(rewrittenMain),
+    }
     scriptNameBytes := []byte(scriptName)
     nameHeader := &tar.Header{
         Name:     "main_script.txt",
@@ -919,6 +975,11 @@ func createBundleTar(scriptPath string, rewrittenMain []byte, modules []ModuleIn
 
     // Add all modules
     for _, module := range modules {
+        manifest.Modules = append(manifest.Modules, BundleManifestFile{
+            Path:   module.RelativePath,
+            Size:   int64(len(module.FileContent)),
+            SHA256: bundleSHA256(module.FileContent),
+        })
         // Use relative path to preserve directory structure
         moduleHeader := &tar.Header{
             Name:     module.RelativePath,
@@ -971,6 +1032,17 @@ func createBundleTar(scriptPath string, rewrittenMain []byte, modules []ModuleIn
                 return nil, fmt.Errorf("failed to stat extra file %s: %v", extraFile.SourcePath, err)
             }
 
+            manifest.ExtraFiles = append(manifest.ExtraFiles, BundleManifestFile{
+                Path:   extraFile.BundlePath,
+                Size:   int64(len(content)),
+                SHA256: bundleSHA256(content),
+            })
+            baseName := filepath.Base(extraFile.BundlePath)
+            lowerBase := strings.ToLower(baseName)
+            if strings.HasPrefix(lowerBase, "libffi") || strings.HasSuffix(lowerBase, ".so") || strings.Contains(lowerBase, ".so.") || strings.HasSuffix(lowerBase, ".dll") || strings.HasSuffix(lowerBase, ".dylib") {
+                manifest.NativeDependencies = append(manifest.NativeDependencies, extraFile.BundlePath)
+            }
+
             // Create file entry with original permissions
             fileHeader := &tar.Header{
                 Name:     extraFile.BundlePath,
@@ -987,6 +1059,24 @@ func createBundleTar(scriptPath string, rewrittenMain []byte, modules []ModuleIn
                 return nil, fmt.Errorf("failed to write extra file data: %v", err)
             }
         }
+    }
+
+    manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
+    if err != nil {
+        return nil, fmt.Errorf("failed to marshal bundle manifest: %v", err)
+    }
+    manifestHeader := &tar.Header{
+        Name:     bundleManifestName,
+        Mode:     0644,
+        Size:     int64(len(manifestBytes)),
+        ModTime:  time.Now(),
+        Typeflag: tar.TypeReg,
+    }
+    if err := tarWriter.WriteHeader(manifestHeader); err != nil {
+        return nil, fmt.Errorf("failed to write manifest header: %v", err)
+    }
+    if _, err := tarWriter.Write(manifestBytes); err != nil {
+        return nil, fmt.Errorf("failed to write manifest data: %v", err)
     }
 
     if err := tarWriter.Close(); err != nil {
@@ -1008,8 +1098,8 @@ func extractBundleFromSelf() (string, []byte, BundleMetadata, error) {
         return "", nil, BundleMetadata{}, fmt.Errorf("failed to read executable: %v", err)
     }
 
-    // Check for magic string at end
-    if len(data) < 8 {
+	// Check for magic string and footer at end
+	if len(data) < 24 {
         return "", nil, BundleMetadata{}, fmt.Errorf("invalid bundle file: too small")
     }
 
@@ -1033,7 +1123,10 @@ func extractBundleFromSelf() (string, []byte, BundleMetadata, error) {
     // fmt.Printf("DEBUG: Extracted bundle boundaries - tarStart=%d, tarLength=%d\n", tarStart, tarLength)
 
     // Extract tar data using explicit boundaries
-    bundleData := data[tarStart : tarStart+uint64(tarLength)]
+	if tarStart > uint64(len(data)) || tarLength > uint64(len(data))-tarStart {
+		return "", nil, BundleMetadata{}, fmt.Errorf("invalid bundle file: archive boundaries out of range")
+	}
+	bundleData := data[tarStart : tarStart+tarLength]
 
     // fmt.Printf("DEBUG: Bundle data slice - startPos=%d, endPos=%d, bundleDataLen=%d\n",
     //  tarStart, tarStart+uint64(tarLength), len(bundleData))
@@ -1062,92 +1155,143 @@ func extractBundleFromSelf() (string, []byte, BundleMetadata, error) {
 
     // fmt.Printf("DEBUG: Za binary extracted successfully to: %s\n", zaBinaryPath)
 
-    // Extract tar contents
-    buf := bytes.NewReader(bundleData)
-    tarReader := tar.NewReader(buf)
+	metadata, err := extractBundleTarToDir(tempDir, bundleData)
+	if err != nil {
+		return "", nil, BundleMetadata{}, err
+	}
+	return tempDir, bundleData, metadata, nil
+}
 
-    // fmt.Printf("DEBUG: Starting tar extraction from %d bytes of data\n", len(bundleData))
+// safeBundlePath validates that an archive entry resolves inside baseDir.
+func safeBundlePath(baseDir, name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("empty archive entry name")
+	}
+	if filepath.IsAbs(name) {
+		return "", fmt.Errorf("absolute path in bundle archive: %q", name)
+	}
+	clean := filepath.Clean(name)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path traversal in bundle archive: %q", name)
+	}
+	filePath := filepath.Join(baseDir, clean)
+	rel, err := filepath.Rel(baseDir, filePath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("path escapes bundle directory: %q", name)
+	}
+	return filePath, nil
+}
 
+func extractBundleTarToDir(tempDir string, bundleData []byte) (BundleMetadata, error) {
     metadata := BundleMetadata{
         FormatVersion: "1.0",
         ZaVersion:     "unknown",
         Created:       time.Now().Format(time.RFC3339),
     }
 
+	tarReader := tar.NewReader(bytes.NewReader(bundleData))
     var mainScriptName string
 
     for {
         header, err := tarReader.Next()
-        if err != nil {
-            // fmt.Printf("DEBUG: Tar extraction ended with err=%v\n", err)
+		if err == io.EOF {
             break
         }
+		if err != nil {
+			return BundleMetadata{}, fmt.Errorf("failed to read bundle archive: %v", err)
+		}
+		if header == nil {
+			return BundleMetadata{}, fmt.Errorf("invalid nil archive header")
+		}
+		switch header.Typeflag {
+		case tar.TypeReg, tar.TypeRegA, tar.TypeDir:
+		default:
+			return BundleMetadata{}, fmt.Errorf("unsupported archive entry type %d for %q", header.Typeflag, header.Name)
+		}
 
-        // fmt.Printf("DEBUG: Extracting tar entry: %s (size: %d, type: %d)\n",
-        //      header.Name, header.Size, header.Typeflag)
-
-        // Handle main script name file specially
-        if header.Name == "main_script.txt" {
-            nameBytes := make([]byte, header.Size)
-            _, err = io.ReadFull(tarReader, nameBytes)
-            if err != nil {
-                return "", nil, BundleMetadata{}, fmt.Errorf("failed to read main script name: %v", err)
+        if header.Name == bundleManifestName {
+            if header.Typeflag == tar.TypeDir {
+                return BundleMetadata{}, fmt.Errorf("%s must be a regular file", bundleManifestName)
             }
-            mainScriptName = string(nameBytes)
-            // fmt.Printf("DEBUG: Found main script name: %s\n", mainScriptName)
+            if header.Size < 0 || header.Size > 4<<20 {
+                return BundleMetadata{}, fmt.Errorf("invalid bundle manifest size: %d", header.Size)
+            }
+            manifestBytes := make([]byte, header.Size)
+            if _, err := io.ReadFull(tarReader, manifestBytes); err != nil {
+                return BundleMetadata{}, fmt.Errorf("failed to read bundle manifest: %v", err)
+            }
+            var manifest BundleManifest
+            if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+                return BundleMetadata{}, fmt.Errorf("invalid bundle manifest: %v", err)
+            }
+            metadata.Manifest = &manifest
             continue
         }
 
-        // Write file to temp directory
-        filePath := filepath.Join(tempDir, header.Name)
+        if header.Name == "main_script.txt" {
+			if header.Typeflag == tar.TypeDir {
+				return BundleMetadata{}, fmt.Errorf("main_script.txt must be a regular file")
+			}
+			if header.Size < 0 || header.Size > 1<<20 {
+				return BundleMetadata{}, fmt.Errorf("invalid main script name size: %d", header.Size)
+			}
+            nameBytes := make([]byte, header.Size)
+			if _, err := io.ReadFull(tarReader, nameBytes); err != nil {
+				return BundleMetadata{}, fmt.Errorf("failed to read main script name: %v", err)
+            }
+            mainScriptName = string(nameBytes)
+            continue
+        }
+
+		filePath, err := safeBundlePath(tempDir, header.Name)
+		if err != nil {
+			return BundleMetadata{}, err
+		}
 
         if header.Typeflag == tar.TypeDir {
-            err = os.MkdirAll(filePath, 0755)
-        } else {
-            // Create directory if needed
-            if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
-                return "", nil, BundleMetadata{}, fmt.Errorf("failed to create directory: %v", err)
+			if err := os.MkdirAll(filePath, 0755); err != nil {
+				return BundleMetadata{}, fmt.Errorf("failed to create directory: %v", err)
+			}
+			continue
             }
 
-            // Use permissions from tar header to preserve executable bits
-            perm := os.FileMode(header.Mode)
+		if header.Size < 0 {
+			return BundleMetadata{}, fmt.Errorf("invalid negative size for %q", header.Name)
+		}
+		if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+			return BundleMetadata{}, fmt.Errorf("failed to create directory: %v", err)
+		}
+		perm := os.FileMode(header.Mode).Perm()
+		if perm == 0 {
+			perm = 0644
+		}
             file, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
             if err != nil {
-                return "", nil, BundleMetadata{}, fmt.Errorf("failed to create file: %v", err)
+			return BundleMetadata{}, fmt.Errorf("failed to create file: %v", err)
+            }
+		_, copyErr := io.CopyN(file, tarReader, header.Size)
+		closeErr := file.Close()
+		if copyErr != nil {
+			return BundleMetadata{}, fmt.Errorf("failed to extract file: %v", copyErr)
+		}
+		if closeErr != nil {
+			return BundleMetadata{}, fmt.Errorf("failed to close extracted file: %v", closeErr)
             }
 
-            _, err = io.CopyN(file, tarReader, header.Size)
-            file.Close()
-
-            if err != nil {
-                return "", nil, BundleMetadata{}, fmt.Errorf("failed to extract file: %v", err)
-            }
-
-            // Track modules (exclude za binary and main script)
             if header.Name != bundleBinaryName() && header.Name != mainScriptName {
                 metadata.Modules = append(metadata.Modules, header.Name)
             }
         }
-    }
 
-    // Set main script name from stored data
     if mainScriptName == "" {
-        return "", nil, BundleMetadata{}, fmt.Errorf("main script name not found in bundle")
+		return BundleMetadata{}, fmt.Errorf("main script name not found in bundle")
+	}
+	if _, err := safeBundlePath(tempDir, mainScriptName); err != nil {
+		return BundleMetadata{}, fmt.Errorf("invalid main script path: %v", err)
     }
     metadata.MainScript = mainScriptName
-
     metadata.ModuleCount = len(metadata.Modules)
-
-    // fmt.Printf("DEBUG: Final bundle metadata - MainScript=%s, ModuleCount=%d\n",
-    //  metadata.MainScript, metadata.ModuleCount)
-
-    // Validate that we found a main script
-    if metadata.MainScript == "" {
-        return "", nil, BundleMetadata{}, fmt.Errorf("no main script found in bundle")
-    }
-
-    // fmt.Printf("DEBUG: Extraction completed successfully, returning tempDir: %s\n", tempDir)
-    return tempDir, bundleData, metadata, nil
+	return metadata, nil
 }
 
 // setupCleanupHandlers sets up signal handlers for temp directory cleanup

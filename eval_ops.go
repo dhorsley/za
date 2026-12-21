@@ -2846,12 +2846,8 @@ func (p *leparser) interpolateStringArgs(args []any) []any {
 func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, name string, method bool, method_value any, kind_override string, arg_names []string, args []any) (res any, hasError bool, method_result any, errVal error) {
 	lmv, _ := fnlookup.lmget(name)
 
-	// don't lock in space allocator on recursive calls
-	var do_lock bool
-	evname, _ := numlookup.lmget(evalfs)
-	if len(evname) >= len(name) && evname[:len(name)] != name {
-		do_lock = true
-	}
+	// Serialize function-space allocation with async task cleanup.
+	do_lock := true
 
 	loc, _ := GetNextFnSpace(do_lock, name+"@", call_s{prepared: true, base: lmv, caller: evalfs})
 

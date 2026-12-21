@@ -411,6 +411,9 @@ local za_functions = {
     "db_init",
     "db_query",
     "db_close",
+    "db_begin",
+    "db_commit",
+    "db_rollback",
 
     -- String functions
     "pad",
@@ -650,6 +653,8 @@ local za_functions = {
     "get_col",
     "unmap",
     "await",
+    "timeout",
+    "cancel",
     "get_mem",
     "zainfo",
     "get_cores",

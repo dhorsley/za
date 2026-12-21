@@ -124,6 +124,17 @@ language changes
 tooling changes
 ---------------
 
+  * Build flags: default bounds checking retained (`-B` removed)
+    - Removed `-B` (disable bounds checking) from `build` `GCFLAGS`.
+    - Benchmarks against `-gcflags='-l=4'` vs `-gcflags='-B -l=4'` on
+      `eg/long_loop`, `eg/addition_loop`, a `while` loop, and a C-like `for`
+      loop showed no significant `-B` speedup (range roughly -3% to +1.4%;
+      `long_loop` was slower with `-B`).
+    - Added safe bundle archive extraction: path containment validation,
+      rejection of traversal/absolute paths and unsupported tar entry types,
+      clean EOF vs corrupt archive handling, and main-script path validation.
+    - test coverage: tests/bundle_extract_test.go
+
   * Added `-PP` evented profiling output.
     - Writes ANSI-free Speedscope JSON to `za-profile.json` after execution.
     - Uses existing call-chain/function and FFI timing boundaries; normal execution
@@ -272,6 +283,76 @@ repl changes
 
 library changes
 ---------------
+
+  * Runtime timeout defaults and `timeout()` configuration
+    - Added safe default deadlines for HTTP servers (`web_server_read_header`,
+      `web_server_read`, `web_server_write`, `web_server_idle`), HTTP clients
+      (`web_client`, `web_client_dial`, `web_client_tls_handshake`,
+      `web_client_response_header`, `web_client_idle`), and database queries
+      (`db_query`). All timeout values are milliseconds; 0 disables a timeout.
+    - Added `timeout()`: no args returns the current default map;
+      `timeout(name)` returns one value; `timeout(name, ms)` changes the runtime
+      default and returns the previous value.
+    - Per-call overrides: `db_query(..., map(.timeout ms))`; optional trailing
+      `timeout_ms` on `web_get`, `web_head`, `web_post`, `web_custom`,
+      `web_raw_send`, `web_download`, and `download`; optional per-server
+      timeout map to `web_serve_start` / `web_serve_start_tls`
+      (`.read_header`, `.read`, `.write`, `.idle`).
+    - HTTP client implementation now safely rebuilds its transport when
+      runtime defaults change, and `FileDownload`/internal web callers use the
+      same timeout defaults.
+    - `db_query` now uses `PingContext`/`PrepareContext`/`QueryContext` and
+      honours `.timeout` (milliseconds); removed the unimplemented
+      `.fetch_size` help option.
+    - Fixed `webServeStart` startup synchronization (synchronous listener
+      creation instead of a 100ms sleep/error race) and the reverse-proxy POST
+      error path that dereferenced a nil response.
+    - test coverage: tests/timeout_test.go
+
+  * Cooperative async cancellation (`cancel()`)
+    - `cancel(handles, key)` requests cancellation of one async task and returns
+      true if newly requested; `cancel(handles)` returns a key->bool map for all
+      tasks in a handle map; `cancel()` inside an async task requests self-cancel.
+    - Cancellation raises the catchable `cancelled` exception category at call
+      entry, loop back-edges, `return`/TCO boundaries, `yield`/`emit`, and
+      cancellation-aware `pause`; `await` completes cleanly for cancelled tasks.
+    - Added `timeout("task", ms)` (default 0 = disabled) for optional task
+      deadlines sharing the same cancellation path.
+    - Hot-loop checkpoints use a hoisted task-local flag pointer; benchmarked
+      parity with non-cancellable builds on long/addition/while/C-for/TCO loops.
+    - test coverage: `za_tests/test_cancel.za`
+
+  * Explicit database transactions
+    - `db_begin(db_handle) -> *sql.Tx`, `db_commit(tx) -> bool`,
+      `db_rollback(tx) -> bool`.
+    - `db_query()` now accepts either `*sql.DB` or `*sql.Tx` (transaction handles
+      skip `PingContext` and use the transaction's prepare/query methods).
+    - `kind()`/`type()`/`typeof()` naturally report `*sql.Tx`; `foreach` adds a
+      generic reflection fallback for arbitrary slices/arrays and string-keyed
+      maps (including collections of transaction handles).
+    - test coverage: `tests/db_tx_test.go`
+
+  * Checked bounds for Za-owned native allocations
+    - `CPointerValue` tracks allocation size/ownership for `c_alloc*`,
+      `c_alloc_array*`, and `c_new_string`; scalar/float/array accessors and
+      `c_set_string` reject negative/out-of-range access for owned buffers while
+      leaving external/raw pointers unchanged.
+    - test coverage: `za_tests/test_ffi_bounds.za`
+
+  * Bundle deployment manifest (backward-compatible)
+    - New bundles include a reserved `za-manifest.json` tar entry with schema
+      version, Za version/build metadata, platform, interpreter SHA-256, main
+      script/module/extra-file hashes, and native dependency list.
+    - Existing bundles without a manifest continue to work; new extraction
+      parses the manifest and excludes it from module counts.
+    - test coverage: `tests/bundle_extract_test.go`
+
+  * Consistent timeout profiles extended
+    - Added `timeout("command", ms)` (default 120000, honoring legacy `-T`
+      override) used by the coprocess shell, and `timeout("task", ms)` (default
+      0) for task deadlines.
+    - Additional test/equivalence tooling: `tools/test-vm-equivalence.sh`,
+      `tools/zzaudit/new_features_check.py`.
 
   * `lock_os_thread()` / `unlock_os_thread()` stdlib functions
     - Bind the script execution to the current OS thread (and release it).

@@ -257,9 +257,11 @@ assert, on, to, step, as, do, macro, enum, try, catch, then, throws, throw, endt
 ```
 
 `permit` and `trap` are library functions, not statement keywords (see
-handbook sections 26.1, 27 and 30). `uses` is lexed but reserved and is not a
-valid statement; `enddef` is accepted as an alias for `end` when closing a
-`def`/`define`.
+handbook sections 26.1, 27 and 30). Runtime-control helpers such as `timeout`,
+`cancel`, `db_begin`, `db_commit`, and `db_rollback` are ordinary stdlib call
+expressions rather than keywords/grammar productions. `uses` is lexed but
+reserved and is not a valid statement; `enddef` is accepted as an alias for `end`
+when closing a `def`/`define`.
 
 ### 3.4 `global` declarations
 

@@ -73,7 +73,7 @@ contexts:
     - match: "0(b|B)[01]+"
       scope: constant.numeric.binary
   keyword_type:
-    - match: \b(any|array|bigf|bigi|bool|float|int|map|number|pointer|string|uint)\b
+    - match: \b(any|array|bigf|bigi|bool|byte|float|float32|float64|int|int8|int16|int32|int64|map|number|pointer|string|uint|uint8|uint16|uint32|uint64)\b
       scope: keyword.type.za
   string_quoted_backtick:
     - match: '`(\\\\|\\`|\n[^\S\n]*\\|[^\n`])*"'

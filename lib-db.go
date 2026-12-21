@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
     "database/sql"
     "encoding/json"
     "errors"
@@ -18,7 +19,7 @@ import (
 func buildDbLib() {
 
     features["db"] = Feature{version: 1, category: "db"}
-    categories["db"] = []string{"db_init", "db_query", "db_close"} // ,"db_prepared_query"}
+	categories["db"] = []string{"db_init", "db_query", "db_close", "db_begin", "db_commit", "db_rollback"} // ,"db_prepared_query"}
 
     // open a db connection
     slhelp["db_init"] = LibHelp{in: "string", out: "handle",
@@ -74,20 +75,65 @@ func buildDbLib() {
         return nil, nil
     }
 
-    slhelp["db_query"] = LibHelp{in: "handle,query[,options]", out: "string", action: `Database query with optional map configuration. Options: map(.params [values], .separator "|", .timeout 30, .fetch_size 1000, .limit 100, .format "string|json|csv|tsv|table|map|array|yaml|xml|jsonl")`}
+	slhelp["db_begin"] = LibHelp{in: "db_handle", out: "*sql.Tx", action: "Begins an explicit transaction on a *sql.DB handle. Use the returned *sql.Tx with db_query, db_commit, or db_rollback."}
+	stdlib["db_begin"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_begin", args, 1, "1", "*sql.DB"); !ok {
+			return nil, err
+		}
+		tx, err := args[0].(*sql.DB).Begin()
+		if err != nil {
+			return nil, fmt.Errorf("failed to begin transaction: %v", err)
+		}
+		return tx, nil
+	}
+
+	slhelp["db_commit"] = LibHelp{in: "tx_handle", out: "bool", action: "Commits an explicit transaction created by db_begin()."}
+	stdlib["db_commit"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_commit", args, 1, "1", "*sql.Tx"); !ok {
+			return nil, err
+		}
+		if err := args[0].(*sql.Tx).Commit(); err != nil {
+			return nil, fmt.Errorf("failed to commit transaction: %v", err)
+		}
+		return true, nil
+	}
+
+	slhelp["db_rollback"] = LibHelp{in: "tx_handle", out: "bool", action: "Rolls back an explicit transaction created by db_begin()."}
+	stdlib["db_rollback"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_rollback", args, 1, "1", "*sql.Tx"); !ok {
+			return nil, err
+		}
+		if err := args[0].(*sql.Tx).Rollback(); err != nil {
+			return nil, fmt.Errorf("failed to rollback transaction: %v", err)
+		}
+		return true, nil
+	}
+
+	slhelp["db_query"] = LibHelp{in: "handle,query[,options]", out: "string", action: `Database query with optional map configuration. Options: map(.params [values], .separator "|", .timeout 30000, .limit 100, .format "string|json|csv|tsv|table|map|array|yaml|xml|jsonl"). The optional .timeout value is in milliseconds and overrides the db_query default for this call.`}
     stdlib["db_query"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("db_query", args, 3,
+		if ok, err := expect_args("db_query", args, 6,
             "3", "*sql.DB", "string", "map",
             "3", "*sql.DB", "string", "string",
-            "2", "*sql.DB", "string"); !ok {
+			"2", "*sql.DB", "string",
+			"3", "*sql.Tx", "string", "map",
+			"3", "*sql.Tx", "string", "string",
+			"2", "*sql.Tx", "string"); !ok {
             return nil, err
         }
 
         var q string
         var dbh *sql.DB
+		var txh *sql.Tx
         var options map[string]interface{}
 
-        dbh = args[0].(*sql.DB)
+		switch h := args[0].(type) {
+		case *sql.DB:
+			dbh = h
+		case *sql.Tx:
+			txh = h
+		default:
+			return nil, errors.New("db_query handle must be *sql.DB or *sql.Tx")
+		}
         q = args[1].(string)
 
         // Parse options if provided
@@ -114,6 +160,7 @@ func buildDbLib() {
         fsep := "|"
         limit := -1
         format := "string" // Default format
+		queryTimeoutMs, _ := getTimeoutMs(timeoutDbQuery)
         var params []interface{}
 
         // Extract options
@@ -157,30 +204,63 @@ func buildDbLib() {
                     }
                 }
             }
+			if t, exists := options["timeout"]; exists {
+				ms, err := parseTimeoutMilliseconds(t)
+				if err != nil {
+					return nil, fmt.Errorf("invalid db_query timeout: %w", err)
+				}
+				queryTimeoutMs = ms
+			} else if t, exists := options["timeout_ms"]; exists {
+				ms, err := parseTimeoutMilliseconds(t)
+				if err != nil {
+					return nil, fmt.Errorf("invalid db_query timeout_ms: %w", err)
+				}
+				queryTimeoutMs = ms
+			}
         }
 
-        // Test connection
-        if err := dbh.Ping(); err != nil {
+		ctx := context.Background()
+		var cancel context.CancelFunc
+		if queryTimeoutMs > 0 {
+			ctx, cancel = context.WithTimeout(ctx, timeoutDurationMs(queryTimeoutMs))
+			defer cancel()
+		}
+
+		// Test connection (DB handles only; a transaction is already pinned to a connection)
+		if txh == nil {
+			if err := dbh.PingContext(ctx); err != nil {
             return nil, fmt.Errorf("database connection failed: %v", err)
         }
+		}
 
         // Execute query with or without parameters
         var rows *sql.Rows
         if len(params) > 0 {
             // Use prepared statement
-            stmt, err := dbh.Prepare(q)
+			var stmt *sql.Stmt
+			var err error
+			if txh != nil {
+				stmt, err = txh.PrepareContext(ctx, q)
+			} else {
+				stmt, err = dbh.PrepareContext(ctx, q)
+			}
             if err != nil {
                 return nil, fmt.Errorf("failed to prepare statement: %v", err)
             }
             defer stmt.Close()
 
-            rows, err = stmt.Query(params...)
+			rows, err = stmt.QueryContext(ctx, params...)
             if err != nil {
                 return nil, fmt.Errorf("failed to execute prepared statement: %v", err)
             }
         } else {
             // Use direct query
-            rows, err = dbh.Query(q)
+			var err error
+			if txh != nil {
+				rows, err = txh.QueryContext(ctx, q)
+			} else {
+				rows, err = dbh.QueryContext(ctx, q)
+			}
             if err != nil {
                 return nil, fmt.Errorf("failed to execute query: %v", err)
             }

@@ -176,8 +176,10 @@ func GetDeclaredSignature(libraryAlias, functionName string) (CFunctionSignature
 
 // CPointerValue represents an opaque C pointer that can be passed between FFI calls
 type CPointerValue struct {
-    Ptr     unsafe.Pointer
-    TypeTag string // Optional type hint (e.g., "png_structp", "FILE*")
+    Ptr       unsafe.Pointer
+    TypeTag   string // Optional type hint (e.g., "png_structp", "FILE*")
+    AllocSize int    // Byte size for Za-owned allocations; 0 = external/unknown
+    Owned     bool   // True when this pointer was allocated by a Za allocator
 }
 
 // IsNull returns true if the pointer is null
@@ -211,6 +213,10 @@ func NullPointer() *CPointerValue {
 // NewCPointer creates a new CPointerValue from an unsafe.Pointer
 func NewCPointer(ptr unsafe.Pointer, typeTag string) *CPointerValue {
     return &CPointerValue{Ptr: ptr, TypeTag: typeTag}
+}
+
+func newOwnedCPointer(ptr unsafe.Pointer, typeTag string, size int) *CPointerValue {
+    return &CPointerValue{Ptr: ptr, TypeTag: typeTag, AllocSize: size, Owned: true}
 }
 
 // CFunctionPointer represents a function pointer from C that can be called
@@ -3285,7 +3291,7 @@ func parseManPageOnline(functionName string) (string, error) {
     url := getPlatformManPageURL(functionName)
 
     // Fetch the HTML page
-    resp, err := web_client.Get(url)
+    resp, err := webDefaultClient().Get(url)
     if err != nil {
         return "", fmt.Errorf("failed to fetch man page from %s: %w", url, err)
     }

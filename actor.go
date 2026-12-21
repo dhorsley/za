@@ -359,10 +359,11 @@ func fillStruct(t *Variable, structvalues []any, Typemap map[string]reflect.Type
 }
 
 type asyncHandle struct {
-	Result  chan any
-	Started chan struct{} // closed the moment the goroutine begins executing
-	Stream  chan any      // intermediate values from yield/emit (unbuffered rendezvous)
-	Resume  chan struct{} // resume signals into parked tasks (unbuffered rendezvous)
+	Result      chan any
+	Started     chan struct{} // closed the moment the goroutine begins executing
+	Stream      chan any      // intermediate values from yield/emit (unbuffered rendezvous)
+	Resume      chan struct{} // resume signals into parked tasks (unbuffered rendezvous)
+	CancelState *taskCancelState
 }
 
 // streamItem wraps one Stream delivery: values from yield park the task
@@ -382,6 +383,7 @@ const taskChansID taskChansKey = "za-task-chans"
 type taskChans struct {
 	stream chan any
 	resume chan struct{}
+	state  *taskCancelState
 }
 
 // taskChansFromCtx recovers the calling task's channels. Presence means
@@ -398,12 +400,22 @@ func taskChansFromCtx(ctx context.Context) (taskChans, bool) {
 	return tc, true
 }
 
-func task(caller uint32, base uint32, endClose bool, callname string, iargs ...any) (chan any, chan struct{}, chan any, chan struct{}, string) {
+func task(caller uint32, base uint32, endClose bool, callname string, iargs ...any) (chan any, chan struct{}, chan any, chan struct{}, string, *taskCancelState) {
 
 	r := make(chan any, 1)
 	started := make(chan struct{})
 	st := make(chan any)
 	rs := make(chan struct{})
+	baseCtx := withProfilerContext(context.Background())
+	taskCtx, taskCancel := context.WithCancel(baseCtx)
+	cancelState := newTaskCancelState(taskCtx, taskCancel)
+	taskCtx = context.WithValue(taskCtx, taskCancelStateKey, cancelState)
+	var taskTimer *time.Timer
+	if taskTimeoutMs, _ := getTimeoutMs(timeoutTask); taskTimeoutMs > 0 {
+		taskTimer = time.AfterFunc(timeoutDurationMs(taskTimeoutMs), func() {
+			cancelState.Request()
+		})
+	}
 
 	loc, id := GetNextFnSpace(true, callname+"@", call_s{prepared: true, base: base, caller: caller, gc: false, gcShyness: 100})
 	// fmt.Printf("***** [task]  loc#%d caller#%d, recv cstab: %+v\n",loc,caller,calltable[loc])
@@ -416,6 +428,13 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 		if endClose {
 			defer close(r)
 		}
+		defer taskCancel()
+		if taskTimer != nil {
+			defer taskTimer.Stop()
+		}
+		gid := getGoroutineID()
+		taskGoroutineStates.Store(gid, cancelState)
+		defer taskGoroutineStates.Delete(gid)
 		var ident = make([]Variable, identInitialSize)
 
 		atomic.AddInt32(&concurrent_funcs, 1)
@@ -423,10 +442,10 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 		var rcount byte
 		var errVal error
 
-		ctx := withProfilerContext(context.Background())
+		ctx := taskCtx
 		// Publish this task's stream/resume channels so running code
 		// (yield/emit statements) can find them without new Call params.
-		ctx = context.WithValue(ctx, taskChansID, taskChans{stream: st, resume: rs})
+		ctx = context.WithValue(ctx, taskChansID, taskChans{stream: st, resume: rs, state: cancelState})
 		// Set the callLine field in the calltable entry before calling the function
 		// For async calls, we don't have parser context, so use 0
 		atomic.StoreInt32(&calltable[loc].callLine, 0) // Async calls don't have parser context
@@ -491,7 +510,7 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 		atomic.AddInt32(&concurrent_funcs, -1)
 
 	}()
-	return r, started, st, rs, id
+	return r, started, st, rs, id, cancelState
 }
 
 // finish : flag the machine state as okay or in error and
@@ -1183,8 +1202,12 @@ func generateStackTrace(currentFunctionName string, currentFunctionLoc uint32, t
 
 	// Now add all the callers from errorChain in reverse order (oldest to newest)
 	// Each entry in errorChain represents a function that called another function
-	for i := len(errorChain) - 1; i >= 0; i-- {
-		chain := errorChain[i]
+	calllock.RLock()
+	chainSnapshot := make([]chainInfo, len(errorChain))
+	copy(chainSnapshot, errorChain)
+	calllock.RUnlock()
+	for i := len(chainSnapshot) - 1; i >= 0; i-- {
+		chain := chainSnapshot[i]
 
 		// For each caller, we want to show the line where this function called the next function
 		// The line number is now stored directly in the errorChain entry
@@ -1723,6 +1746,11 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 	parser.kind_override = kind_override
 	parser.ctx = ctx
 	parser.staticState = staticState
+	parser.taskState = taskCancelStateFromCtx(ctx)
+	if parser.taskState != nil {
+		parser.taskCancelFlag = &parser.taskState.canceled
+	}
+	taskCancelFlag := parser.taskCancelFlag
 
 	// Read isTryBlock flag while we already have the lock to avoid extra locking
 	isTryBlock := calltable[csloc].isTryBlock
@@ -2162,6 +2190,62 @@ tco_reentry:
 
 	typeInvalid := false // used during struct building for indicating type validity.
 	statement := Error
+
+	// Cooperative async-task cancellation: raise the existing catchable
+	// "cancelled" exception category at checked execution boundaries.
+	markTaskCancelled := func(handleTry bool) bool {
+		line := parser.line + 1
+		stackLine := parser.line
+		if inbound != nil {
+			line = inbound.SourceLine + 1
+			stackLine = inbound.SourceLine
+		}
+		excInfo := &exceptionInfo{
+			category:   "cancelled",
+			message:    "task cancelled",
+			line:       int(line),
+			function:   fs,
+			fs:         ifs,
+			stackTrace: generateStackTrace(fs, ifs, stackLine),
+			source:     "throw",
+		}
+		atomic.AddInt64(&exceptionThrowCount, 1)
+		if enableMetrics {
+			metrics.GetOrCreateCounter(`za_exceptions_thrown_total`).Inc()
+		}
+		atomic.StorePointer(&calltable[ifs].activeException, unsafe.Pointer(excInfo))
+		atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
+
+		if handleTry && inbound != nil {
+			endtryFound, endtryDistance, endtryErr := lookahead(source_base, parser.pc+1, 1, 0, C_Endtry, []int64{C_Try}, []int64{C_Endtry})
+			if endtryFound && !endtryErr {
+				catchFound, catchDistance, catchErr := lookahead(source_base, parser.pc+1, 1, 1, C_Catch, []int64{C_Try}, []int64{C_Endtry})
+				if catchFound && !catchErr {
+					parser.pc += catchDistance
+				} else {
+					thenFound, thenDistance, thenErr := lookahead(source_base, parser.pc+1, 1, 1, C_Then, []int64{C_Try}, []int64{C_Endtry})
+					if thenFound && !thenErr {
+						parser.pc += thenDistance
+					} else {
+						parser.pc += endtryDistance
+					}
+				}
+				parser.taskState.MarkDelivered()
+				return false
+			}
+		}
+
+		retvalues = []any{EXCEPTION_THROWN, "cancelled", "task cancelled", excInfo}
+		retval_count = 4
+		endFunc = true
+		return true
+	}
+
+	// Check once per function entry so recurse-cancel and pre-cancelled tasks
+	// stop before running the body.
+	if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
+		markTaskCancelled(false)
+	}
 
 	// debug mode stuff:
 
@@ -3173,6 +3257,11 @@ tco_reentry:
 
 		case C_Endwhile:
 
+			if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
+				markTaskCancelled(true)
+				break
+			}
+
 			// re-evaluate, on true jump back to start, on false, destack and continue
 
 			cond := loops[depth]
@@ -3460,7 +3549,12 @@ case []uint:
 				case []any:
 					l = len(lv)
 				default:
-					pf("Unknown loop type [%T]\n", lv)
+					rv := reflect.ValueOf(lv)
+					if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array || rv.Kind() == reflect.Map) {
+						l = rv.Len()
+					} else {
+						pf("Unknown loop type [%T]\n", lv)
+					}
 				}
 
 				endfound, enddistance, _ := lookahead(source_base, parser.pc, 0, 0, C_Endfor, []int64{C_For, C_Foreach}, []int64{C_Endfor})
@@ -4007,9 +4101,33 @@ case []uint:
 					}
 
 				default:
-					parser.report(inbound.SourceLine, sf("Mishandled return of type '%T' from FOREACH expression '%v'\n", we.result, we.result))
-					finish(false, ERR_EVAL)
-					break
+					rv := reflect.ValueOf(we.result)
+					switch rv.Kind() {
+					case reflect.Slice, reflect.Array:
+						if rv.Len() > 0 {
+							vset(nil, ifs, ident, "key_"+fid, 0)
+							vset(&inbound.Tokens[1], ifs, ident, fid, rv.Index(0).Interface())
+						}
+						condEndPos = rv.Len() - 1
+					case reflect.Map:
+						if rv.Type().Key().Kind() != reflect.String {
+							parser.report(inbound.SourceLine, sf("FOREACH map iteration requires string keys, got %s", rv.Type().Key()))
+							finish(false, ERR_EVAL)
+							continue
+						}
+						if rv.Len() > 0 {
+							iter = rv.MapRange()
+							if iter.Next() {
+								vset(nil, ifs, ident, "key_"+fid, iter.Key().String())
+								vset(&inbound.Tokens[1], ifs, ident, fid, iter.Value().Interface())
+							}
+						}
+						condEndPos = rv.Len() - 1
+					default:
+						parser.report(inbound.SourceLine, sf("Mishandled return of type '%T' from FOREACH expression '%v'\n", we.result, we.result))
+						finish(false, ERR_EVAL)
+						continue
+					}
 				}
 
 				depth += 1
@@ -4245,6 +4363,11 @@ case []uint:
 
 		case C_Endfor: // terminate a FOR or FOREACH block
 
+			if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
+				markTaskCancelled(true)
+				break
+			}
+
 			//.. take address of loop info store entry
 			thisLoop = &loops[depth]
 
@@ -4422,9 +4545,21 @@ case []uint:
 							vset(nil, ifs, ident, (*thisLoop).keyVar, (*thisLoop).counter)
 							vset(nil, ifs, ident, (*thisLoop).loopVar, (*thisLoop).iterOverArray.([]any)[(*thisLoop).counter])
 						default:
-							// @note: should put a proper exit in here.
-							pv, _ := vget(nil, ifs, ident, sf("%v", (*thisLoop).iterOverArray.([]float64)[(*thisLoop).counter]))
-							pf("Unknown type [%T] in END/Foreach\n", pv)
+							rv := reflect.ValueOf((*thisLoop).iterOverArray)
+							switch rv.Kind() {
+							case reflect.Slice, reflect.Array:
+								if (*thisLoop).counter < rv.Len() {
+									vset(nil, ifs, ident, (*thisLoop).keyVar, (*thisLoop).counter)
+									vset(nil, ifs, ident, (*thisLoop).loopVar, rv.Index((*thisLoop).counter).Interface())
+								}
+							case reflect.Map:
+								if (*thisLoop).iterOverMap != nil && (*thisLoop).iterOverMap.Next() {
+									vset(nil, ifs, ident, (*thisLoop).keyVar, (*thisLoop).iterOverMap.Key().String())
+									vset(nil, ifs, ident, (*thisLoop).loopVar, (*thisLoop).iterOverMap.Value().Interface())
+								}
+							default:
+								pf("Unknown type [%T] in END/Foreach\n", (*thisLoop).iterOverArray)
+							}
 						}
 
 						bin := bind_int(ifs, (*thisLoop).loopVar)
@@ -5098,7 +5233,12 @@ case []uint:
 				finish(false, ERR_EVAL)
 				break
 			}
+			if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
+				markTaskCancelled(true)
+				break
+			}
 			parked := inbound.Tokens[0].tokType == C_Yield
+			streamItemVal := streamItem{v: nil, parked: parked}
 			if inbound.TokenCount >= 2 {
 				we := parser.wrappedEval(ifs, ident, ifs, ident, inbound.Tokens[1:])
 				if we.evalError {
@@ -5106,9 +5246,21 @@ case []uint:
 					finish(false, ERR_EVAL)
 					break
 				}
-				tc.stream <- streamItem{v: we.result, parked: parked}
+				streamItemVal.v = we.result
+			}
+			streamCancelled := false
+			if tc.state != nil {
+				select {
+				case tc.stream <- streamItemVal:
+				case <-tc.state.Done():
+					streamCancelled = true
+				}
 			} else {
-				tc.stream <- streamItem{v: nil, parked: parked}
+				tc.stream <- streamItemVal
+			}
+			if streamCancelled {
+				markTaskCancelled(true)
+				break
 			}
 			if enableMetrics {
 				metrics.GetOrCreateCounter(`za_task_emit_total`).Inc()
@@ -5117,7 +5269,18 @@ case []uint:
 				}
 			}
 			if parked {
-				<-tc.resume
+				if tc.state != nil {
+					select {
+					case <-tc.resume:
+					case <-tc.state.Done():
+					}
+				} else {
+					<-tc.resume
+				}
+				if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
+					markTaskCancelled(true)
+					break
+				}
 			}
 
 		case C_Pause:
@@ -5148,7 +5311,18 @@ case []uint:
 					break
 				}
 
-				time.Sleep(dur)
+				if parser.taskState != nil {
+					timer := time.NewTimer(dur)
+					select {
+					case <-timer.C:
+					case <-parser.taskState.Done():
+						timer.Stop()
+						markTaskCancelled(true)
+						break
+					}
+				} else {
+					time.Sleep(dur)
+				}
 
 			} else {
 				parser.report(inbound.SourceLine, sf("could not evaluate PAUSE expression\n%+v", we.errVal))
@@ -5675,11 +5849,11 @@ case []uint:
 				// construct a go call that includes a normal Call
 				globlock.Lock()
 				if handles == "nil" {
-					_, _, _, _, _ = task(ifs, lmv, true, call, resu...)
+					_, _, _, _, _, _ = task(ifs, lmv, true, call, resu...)
 				} else {
-					h, started, st, rs, id := task(ifs, lmv, false, call, resu...)
+					h, started, st, rs, id, cancelState := task(ifs, lmv, false, call, resu...)
 					// assign asyncHandle to handles map
-					handle := asyncHandle{Result: h, Started: started, Stream: st, Resume: rs}
+					handle := asyncHandle{Result: h, Started: started, Stream: st, Resume: rs, CancelState: cancelState}
 					if nival == nil {
 						// fmt.Printf("about to vsetElement() in ASYNC (no key name) : nival:%#v h:%#v\n",nival,h)
 						vsetElement(nil, ifs, ident, handles, sf("async_%v", id), handle)
@@ -6047,6 +6221,11 @@ case []uint:
 			}
 
 		case C_Return:
+
+			if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
+				markTaskCancelled(true)
+				break
+			}
 
 			// --- NEW: return-if support ---
 			argtoks := inbound.Tokens[1:]

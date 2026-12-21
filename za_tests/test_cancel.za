@@ -1,0 +1,94 @@
+@passed = 0
+@failed = 0
+def check(cond,msg)
+    if cond
+        @passed = passed + 1
+    else
+        println "FAIL: ", msg
+        @failed = failed + 1
+    endif
+enddef
+
+def spin()
+    caught = false
+    try
+        i = 0
+        while true
+            i++
+        endwhile
+    catch err
+        caught = true
+        check(err["category"] == "cancelled", "spin catch category")
+    endtry
+    if caught
+        return "caught"
+    endif
+    return "not-caught"
+enddef
+
+h = map()
+async h spin() "spin"
+pause 30
+check(cancel(ref h, "spin") == true, "spin cancel returns true")
+check(cancel(ref h, "spin") == false, "second cancel false")
+r = await(ref h, true)
+check(r["spin"] == "caught", "spin caught cancellation")
+
+def parker()
+    yield 1
+    return "done"
+enddef
+h2 = map()
+async h2 parker() "park"
+pause 30
+check(cancel(ref h2, "park") == true, "park cancel true")
+r2 = await(ref h2, true)
+check(key(r2, "park"), "park await completed")
+
+def tailspin(n)
+    if n <= 0
+        return 0
+    endif
+    return tailspin(n - 1)
+enddef
+h3 = map()
+async h3 tailspin(100000000) "tail"
+pause 30
+check(cancel(ref h3, "tail") == true, "tail cancel true")
+r3 = await(ref h3, true)
+check(key(r3, "tail"), "tail await completed")
+
+def rec(n)
+    if n <= 0
+        return 0
+    endif
+    return rec(n - 1)
+enddef
+h4 = map()
+async h4 rec(1000000) "rec"
+pause 30
+check(cancel(ref h4, "rec") == true, "rec cancel true")
+r4 = await(ref h4, true)
+check(key(r4, "rec"), "rec await completed")
+
+def selfcancel()
+    try
+        while true
+            if cancel()
+                while true
+                endwhile
+            endif
+        endwhile
+    catch err
+        return err["category"]
+    endtry
+enddef
+h5 = map()
+async h5 selfcancel() "self"
+r5 = await(ref h5, true)
+check(r5["self"] == "cancelled", "self cancel caught")
+
+println "passed=", passed, " failed=", failed
+if failed > 0
+    exit 1
+endif

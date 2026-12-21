@@ -1,0 +1,20 @@
+p = c_alloc_bytes(4)
+try
+    c_set_uint32(p, 4, 123)
+    println "FAIL: no bounds error"
+    exit 1
+catch err
+    println "caught oob: ", err
+endtry
+try
+    v = c_get_uint32(p, -1)
+    println "FAIL: no negative bounds error"
+    exit 1
+catch err
+    println "caught neg: ", err
+endtry
+c_set_uint32(p, 0, 305419896)
+println "ok=", c_get_uint32(p, 0)
+c_free(p)
+# external pointer (no metadata) remains unchecked / not owned
+println "done"

@@ -505,7 +505,7 @@ func buildInternalLib() {
         "local", "clktck", "funcref", "thisfunc", "thisref", "cursoron", "cursoroff", "cursorx",
         "eval", "exec", "term_w", "term_h", "pane_h", "pane_w", "pane_r", "pane_c", "utf8supported", "execpath", "trap", "coproc",
         "capture_shell", "ansi", "interpol", "shell_pid", "has_shell", "has_term", "term", "has_colour",
-        "len", "rlen", "echo", "get_row", "get_col", "unmap", "await", "async_wait_startup", "lock", "unlock", "trylock", "resume", "drain", "get_mem", "zainfo", "get_cores", "permit",
+        "len", "rlen", "echo", "get_row", "get_col", "unmap", "await", "async_wait_startup", "lock", "unlock", "trylock", "timeout", "cancel", "resume", "drain", "get_mem", "zainfo", "get_cores", "permit",
         "enum_names", "enum_all", "dump", "mdump", "sysvar", "expect",
         "ast", "varbind", "sizeof", "dup", "defined", "log_queue_status",
         "set_depth",
@@ -1883,6 +1883,91 @@ func buildInternalLib() {
     // cannot be queried and panics on unlock of an unlocked mutex).
     // All state transitions run under guard; the held flag is only ever
     // written while holding mu (acquire path) or guard (release path).
+    slhelp["timeout"] = LibHelp{in: "[name][,milliseconds]", out: "map|int", action: "Inspect or change runtime default timeouts (all values in milliseconds; 0 disables). timeout() returns a map of all defaults; timeout(name) returns one value; timeout(name, ms) sets a default and returns the previous value. Profiles: web_server_read_header, web_server_read, web_server_write, web_server_idle, web_client, web_client_dial, web_client_tls_handshake, web_client_response_header, web_client_idle, db_query, task, command."}
+    stdlib["timeout"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+        if len(args) == 0 {
+            return timeoutDefaultsMap(), nil
+        }
+        if len(args) > 2 {
+            return nil, errors.New("timeout expects 0, 1, or 2 arguments")
+        }
+        name, ok := args[0].(string)
+        if !ok {
+            return nil, errors.New("timeout profile name must be a string")
+        }
+        if len(args) == 1 {
+            value, ok := getTimeoutMs(name)
+            if !ok {
+                return nil, fmt.Errorf("unknown timeout profile '%s' (valid: %s)", name, strings.Join(timeoutDefaultOrder, ", "))
+            }
+            return int(value), nil
+        }
+        ms, err := parseTimeoutMilliseconds(args[1])
+        if err != nil {
+            return nil, err
+        }
+        prev, err := setTimeoutMs(name, ms)
+        if err != nil {
+            return nil, err
+        }
+        return int(prev), nil
+    }
+
+    slhelp["cancel"] = LibHelp{in: "[handles_map][,key]", out: "bool|map", action: "Cooperatively request cancellation of async task(s). cancel(handles,key) returns true if newly cancelled; cancel(handles) returns a map of key->bool; cancel() inside an async task requests self-cancellation."}
+    stdlib["cancel"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+        if len(args) == 0 {
+            state := currentTaskCancelState()
+            if state == nil {
+                return false, nil
+            }
+            return state.Request(), nil
+        }
+        if len(args) > 2 {
+            return nil, errors.New("cancel expects 0, 1, or 2 arguments")
+        }
+        handlesName, ok := args[0].(string)
+        if !ok {
+            return nil, errors.New("cancel handle map name must be a string")
+        }
+        bin := bind_int(evalfs, handlesName)
+        if bin >= uint64(len(*ident)) || !(*ident)[bin].declared {
+            return nil, errors.New("cancel requires the name of a local handle map")
+        }
+        m, ok := (*ident)[bin].IValue.(map[string]any)
+        if !ok {
+            return nil, errors.New("cancel requires a handle map")
+        }
+        if len(args) == 1 {
+            out := make(map[string]any)
+            vlock.Lock()
+            for key, hv := range m {
+                if h, ok := hv.(asyncHandle); ok && h.CancelState != nil {
+                    out[key] = h.CancelState.Request()
+                }
+            }
+            vlock.Unlock()
+            return out, nil
+        }
+        key, ok := args[1].(string)
+        if !ok {
+            return nil, errors.New("cancel handle key must be a string")
+        }
+        vlock.RLock()
+        hv, found := m[key]
+        vlock.RUnlock()
+        if !found {
+            return nil, errors.New(sf("cancel: no such handle '%s'", key))
+        }
+        h, ok := hv.(asyncHandle)
+        if !ok {
+            return nil, errors.New(sf("cancel: handle '%s' is not a task", key))
+        }
+        if h.CancelState == nil {
+            return false, nil
+        }
+        return h.CancelState.Request(), nil
+    }
+
     slhelp["lock"] = LibHelp{in: "name[,timeout_ms]", out: "bool", action: "Acquires the named mutex (creating it), blocking up to timeout_ms (default: forever). Returns true if acquired, false on timeout. Non-reentrant: prefer explicit timeouts."}
     stdlib["lock"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
         if ok, err := expect_args("lock", args, 2,

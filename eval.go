@@ -92,7 +92,9 @@ type leparser struct {
 
 	// staticState tracks reentrant static-variable assignment locking for this call context.
 	staticState *staticLockState
-	moduleScope *moduleScope
+	taskState       *taskCancelState
+	taskCancelFlag  *int32
+	moduleScope     *moduleScope
 	atModuleTop bool // true only while executing top-level module initialization code
 
     // ifMatchedStack tracks, per IF nesting depth, whether that IF block has already
@@ -2267,7 +2269,7 @@ func (p *leparser) blockCommand(cmd string, async bool) (state bool, resstr stri
             }
 
             // call
-            h, _, _, _, id := task(p.fs, lmv, false, csumName+"@", nil)
+            h, _, _, _, id, _ := task(p.fs, lmv, false, csumName+"@", nil)
             // destroy fn def before leaving
             fnlookup.lmdelete(p.namespace + "::" + csumName)
             numlookup.lmdelete(lmv)

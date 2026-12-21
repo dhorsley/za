@@ -1759,6 +1759,13 @@ Example:
     > ./factest 5
     120
 
+New bundles include a reserved `za-manifest.json` entry containing schema and
+bundle-format versions, Za version/build metadata, platform (`GOOS`/`GOARCH`),
+interpreter SHA-256, main-script/module/extra-file paths, sizes and SHA-256
+hashes, and the embedded native dependency list. Older bundles without a
+manifest remain executable and are extracted normally; the manifest is excluded
+from module counts by current extractors.
+
 The aim of this bundling process is to keep dependencies together and allow for greater portability. There may still be architectural issues with bundles as they copy your local za version into the bundle.
 
 
@@ -2416,6 +2423,64 @@ endwhile
 Values cross goroutines by channel: treat yielded values as immutable
 after sending, or `dup()` them first. Test coverage:
 `za_tests/test_yield.za`.
+
+### 31.3 Runtime timeout defaults (`timeout`)
+
+Za applies bounded defaults to HTTP servers, HTTP clients, and database
+queries. Values are in milliseconds; `0` disables a timeout where supported.
+
+```za
+# Inspect or change runtime defaults
+defaults = timeout()
+timeout("web_client")               # current overall HTTP client timeout (ms)
+timeout("web_client", 5000)         # set default, returns previous value
+timeout("db_query", 15000)          # set default query deadline (ms)
+
+# Per-call overrides
+res = web_get("https://example.com/", 2500)       # HTTP client override
+h.db_query("select 1", map(.timeout 1000))        # database query override
+sid = web_serve_start(docroot, 8080, "127.0.0.1", map(
+    .read_header 5000,
+    .read 30000,
+    .write 30000,
+    .idle 60000
+))
+```
+
+Profiles: `web_server_read_header`, `web_server_read`, `web_server_write`,
+`web_server_idle`, `web_client`, `web_client_dial`,
+`web_client_tls_handshake`, `web_client_response_header`, `web_client_idle`,
+`db_query`, `task` (default 0 = disabled), and `command` (default 120000).
+HTTP client actions (`web_get`, `web_head`, `web_post`,
+`web_custom`, `web_raw_send`, `web_download`, `download`) accept an optional
+trailing `timeout_ms`; HTTP servers accept a per-start options map with
+`.read_header`, `.read`, `.write`, `.idle`.
+
+### 31.4 Async task cancellation (`cancel`)
+
+```za
+cancel(handles, "job")   # request cancellation of one task -> bool
+cancel(handles)          # map of key -> bool for every task in the handle map
+cancel()                 # inside an async task: request self-cancellation
+```
+
+Cancellation is cooperative: it raises the catchable `cancelled` exception at
+function entry, loop back-edges, `return`/tail-call boundaries, `yield`/`emit`,
+and `pause`, and `await` unblocks when a cancelled task exits. Long-running
+native calls complete before cancellation is observed at the next checkpoint.
+Use `timeout("task", ms)` to give tasks a cancellable deadline.
+
+### 31.5 Database transactions
+
+```za
+tx = db_begin(db)
+db_query(tx, "insert into t values (?)", map(.params [1]))
+db_commit(tx)      # or db_rollback(tx)
+```
+
+`db_query()` accepts either a `*sql.DB` or a `*sql.Tx`; transaction handles are
+ordinary values (`kind(tx) == "*sql.Tx"`) and can be stored in arrays/maps and
+iterated with `foreach`.
 
 ---
 
@@ -4694,10 +4759,10 @@ date, date_human, epoch_nano_time, epoch_time, format_date, format_time, now, ti
 
 ## db
 
-**Functions (3):**
+**Functions (6):**
 
 
-db_close, db_init, db_query
+db_begin, db_close, db_commit, db_init, db_query, db_rollback
 
 
 **Commonly used (from examples/tests):**
@@ -4834,10 +4899,10 @@ svg_circle, svg_def, svg_def_end, svg_desc, svg_ellipse, svg_end, svg_grid, svg_
 
 ## internal
 
-**Functions (109):**
+**Functions (111):**
 
 
-ansi, argc, argv, array_colours, array_format, ast, async_wait_startup, await, bash_versinfo, bash_version, capture_shell, clear_line, clktck, cmd_version, coproc, cursoroff, cursoron, cursorx, defined, difference, dinfo, drain, dump, dup, echo, enum_all, enum_names, eval, exception_strictness, exec, execpath, expect, exreg, feed, format_stack_trace, func_categories, func_descriptions, func_inputs, func_outputs, funcref, funcs, gdump, get_col, get_cores, get_mem, get_row, has_colour, has_shell, has_term, home, hostname, import_errors, import_has_errors, interpol, interpolate, intersect, is_disjoint, is_subset, is_superset, key, keypress, lang, last, last_err, len, local, lock, log_queue_status, logging_stats, mdump, merge, os, pane_c, pane_h, pane_r, pane_w, panic, permit, pid, powershell_version, ppid, release_id, release_name, release_version, resume, rlen, set_depth, shell_pid, sizeof, symmetric_difference, system, sysvar, term, term_h, term_w, thisfunc, thisref, tokens, trap, trylock, unlock, unmap, user, utf8supported, varbind, wininfo, winterm, zainfo, zsh_version
+ansi, argc, argv, array_colours, array_format, ast, async_wait_startup, await, bash_versinfo, bash_version, cancel, capture_shell, clear_line, clktck, cmd_version, coproc, cursoroff, cursoron, cursorx, defined, difference, dinfo, drain, dump, dup, echo, enum_all, enum_names, eval, exception_strictness, exec, execpath, expect, exreg, feed, format_stack_trace, func_categories, func_descriptions, func_inputs, func_outputs, funcref, funcs, gdump, get_col, get_cores, get_mem, get_row, has_colour, has_shell, has_term, home, hostname, import_errors, import_has_errors, interpol, interpolate, intersect, is_disjoint, is_subset, is_superset, key, keypress, lang, last, last_err, len, local, lock, log_queue_status, logging_stats, mdump, merge, os, pane_c, pane_h, pane_r, pane_w, panic, permit, pid, powershell_version, ppid, release_id, release_name, release_version, resume, rlen, set_depth, shell_pid, sizeof, symmetric_difference, system, sysvar, term, term_h, term_w, thisfunc, thisref, timeout, tokens, trap, trylock, unlock, unmap, user, utf8supported, varbind, wininfo, winterm, zainfo, zsh_version
 
 
 **Commonly used (from examples/tests):**
@@ -7133,6 +7198,11 @@ val = c_get_double(matrix, 8)  # Read back with precision
 ### c_alloc_array(type_string:string, count:int) -> pointer
 
 Allocates a zero-initialized buffer for `count` elements of a scalar type. The type string must be a primitive scalar (e.g. `"float32"`, `"float64"`, `"int"`, `"uint8"`, `"pointer"`) — no brackets, no slices, no arrays.
+
+Pointers allocated through Za's `c_alloc*`/`c_alloc_array*` helpers record their
+allocation size. Pointer-based accessors and `c_set_string` reject negative or
+out-of-bounds offsets for those owned buffers; externally obtained/raw pointers
+retain their unchecked FFI semantics.
 
 ```za
 # Allocate 100 float32 elements (400 bytes)

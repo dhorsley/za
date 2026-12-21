@@ -34,8 +34,10 @@ import (
    · no intention to add header or method inspection or anything other than what is below.
 */
 
-var web_tr *http.Transport
-var web_client *http.Client
+var webClientMu sync.Mutex
+var webClientCached *http.Client
+var webClientCachedTransport *http.Transport
+var webClientCachedVersion uint64
 
 var web_log_handle *os.File
 
@@ -316,47 +318,112 @@ func writeWebResponse(w http.ResponseWriter, r *http.Request, resp web_response,
 	}
 }
 
-func webServeStart(docroot string, port int, host, certFile, keyFile string, evalfs uint32, ident *[]Variable) (string, error) {
+type webServerTimeoutSettings struct {
+	readHeader int64
+	read       int64
+	write      int64
+	idle       int64
+}
+
+func webOptionsArgToMap(v any) (map[string]any, error) {
+	switch m := v.(type) {
+	case map[string]any:
+		return m, nil
+	}
+	return nil, errors.New("web server options must be a string-keyed map")
+}
+
+func webServerTimeoutsFromOptions(options map[string]any) (webServerTimeoutSettings, error) {
+	snap := getTimeoutSnapshot()
+	rh, r, w, i, err := parseWebServerTimeoutOptions(options, snap)
+	if err != nil {
+		return webServerTimeoutSettings{}, err
+	}
+	return webServerTimeoutSettings{readHeader: rh, read: r, write: w, idle: i}, nil
+}
+
+func webDefaultClient() *http.Client {
+	snap := getTimeoutSnapshot()
+	webClientMu.Lock()
+	defer webClientMu.Unlock()
+	if webClientCached != nil && webClientCachedVersion == snap.version {
+		return webClientCached
+	}
+	if webClientCachedTransport != nil {
+		webClientCachedTransport.CloseIdleConnections()
+	}
+	dialer := &net.Dialer{
+		Timeout:   timeoutDurationMs(snap.webClientDial),
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
+		DialContext:           dialer.DialContext,
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: false},
+		TLSHandshakeTimeout:   timeoutDurationMs(snap.webClientTLSHandshake),
+		ResponseHeaderTimeout: timeoutDurationMs(snap.webClientResponseHeader),
+		IdleConnTimeout:       timeoutDurationMs(snap.webClientIdle),
+	}
+	client := &http.Client{Timeout: timeoutDurationMs(snap.webClient), Transport: tr}
+	webClientCachedTransport = tr
+	webClientCached = client
+	webClientCachedVersion = snap.version
+	return client
+}
+
+const webNoTimeoutOverride int64 = -1
+
+func webClientWithTimeoutOverride(timeoutMs int64) *http.Client {
+	base := webDefaultClient()
+	if timeoutMs < 0 {
+		return base
+	}
+	clone := *base
+	clone.Timeout = timeoutDurationMs(timeoutMs)
+	return &clone
+}
+
+func webOptionalTimeoutArg(args []any, index int) (int64, error) {
+	if len(args) <= index {
+		return webNoTimeoutOverride, nil
+	}
+	return parseTimeoutMilliseconds(args[index])
+}
+
+func webServeStart(docroot string, port int, host, certFile, keyFile string, evalfs uint32, ident *[]Variable, timeouts webServerTimeoutSettings) (string, error) {
 	if port <= 0 || port > 65535 {
 		return "", errors.New("port must be between 1 and 65535 in web_serve_start()")
 	}
 
-	var e error
-	var srv http.Server
 	addr := host + ":" + sf("%v", port)
-	srv.Addr = addr
+	// @note manually enforce tcp4 to make docker happier.
+	ln, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return "", err
+	}
+	if certFile != "" || keyFile != "" {
+		if _, err := tls.LoadX509KeyPair(certFile, keyFile); err != nil {
+			ln.Close()
+			return "", err
+		}
+	}
 
 	mux := http.NewServeMux()
-	srv.Handler = mux
-	mux.HandleFunc("/", limitNumClients(webRouter, MAX_CLIENTS, evalfs, ident))
-
-	go func() {
-		// @note manually enforce tcp4 to make docker happier.
-		l, err := net.Listen("tcp4", addr)
-		if err != nil {
-			e = err
-			return
-		}
-		if certFile != "" || keyFile != "" {
-			e = srv.ServeTLS(l, certFile, keyFile)
-		} else {
-			e = srv.Serve(l)
-		}
-	}()
-
-	// have to give listenandserve a chance to fail and write 'e'
-	// @note: there's probably a graceful way to do this.
-	time.Sleep(100 * time.Millisecond)
-
-	if e != nil {
-		return "", e
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: timeoutDurationMs(timeouts.readHeader),
+		ReadTimeout:       timeoutDurationMs(timeouts.read),
+		WriteTimeout:      timeoutDurationMs(timeouts.write),
+		IdleTimeout:       timeoutDurationMs(timeouts.idle),
 	}
+	mux.HandleFunc("/", limitNumClients(webRouter, MAX_CLIENTS, evalfs, ident))
 
 	var uid string
 	for {
 		b := make([]byte, 16)
 		_, err := rand.Read(b)
 		if err != nil {
+			ln.Close()
 			return "", err
 		}
 		uid = sf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
@@ -369,8 +436,21 @@ func webServeStart(docroot string, port int, host, certFile, keyFile string, eva
 	}
 
 	weblock.Lock()
-	web_handles[uid] = web_table_entry{srv: &srv, mux: mux, docroot: docroot, addr: addr, host: host, port: port}
+	web_handles[uid] = web_table_entry{srv: srv, mux: mux, docroot: docroot, addr: addr, host: host, port: port}
 	weblock.Unlock()
+
+	go func() {
+		var serveErr error
+		if certFile != "" || keyFile != "" {
+			serveErr = srv.ServeTLS(ln, certFile, keyFile)
+		} else {
+			serveErr = srv.Serve(ln)
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			wlog("* Web service %s stopped with error: %v\n", uid, serveErr)
+		}
+	}()
+
 	wlog("* Started web service %s\n", uid)
 	return uid, nil
 }
@@ -918,13 +998,14 @@ func webRouter(origW http.ResponseWriter, r *http.Request) {
 					}
 
 					// .. and feed it into the backend request
-					tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: false}}
-					client := &http.Client{Transport: tr}
+					client := webDefaultClient()
 					resp, err := client.PostForm(new_path, fvals)
-					defer resp.Body.Close()
-					down_code = resp.StatusCode
 					if err == nil {
+						defer resp.Body.Close()
+						down_code = resp.StatusCode
 						content, err = ioutil.ReadAll(resp.Body)
+					} else {
+						down_code = 502
 					}
 					// wlog("POST request: Form value provided: %#v\n",r.URL.RawQuery)
 
@@ -1247,10 +1328,6 @@ var webrulelock = &sync.RWMutex{}
 
 func buildWebLib() {
 
-	// persistent http client
-	web_tr = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: false}}
-	web_client = &http.Client{Transport: web_tr}
-
 	features["web"] = Feature{version: 1, category: "web"}
 	categories["web"] = []string{"web_download", "web_head", "web_get", "web_custom", "web_post", "web_raw_send", "web_serve_start", "web_serve_start_tls", "web_serve_stop", "web_serve_up", "web_serve_path", "web_serve_log_throttle", "web_display", "web_serve_decode", "web_reply", "web_reply_file", "web_serve_log", "web_max_clients", "net_interfaces", "html_escape", "html_unescape", "download", "web_cache_enable", "web_cache_max_size", "web_cache_max_age", "web_cache_cleanup_interval", "web_cache_max_memory", "web_cache_purge", "web_cache_stats", "web_gzip_enable"}
 
@@ -1383,48 +1460,92 @@ func buildWebLib() {
 		}
 	}
 
-	slhelp["web_serve_start"] = LibHelp{in: "docroot,port[,vhost]", out: "handle", action: "Returns an identifier for a new http server."}
+	slhelp["web_serve_start"] = LibHelp{in: "docroot,port[,vhost][,options_map]", out: "handle", action: "Returns an identifier for a new http server. Optional options map may override per-server timeouts in milliseconds: .read_header, .read, .write, .idle (or web_server_* profile names)."}
 	stdlib["web_serve_start"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("web_serve_start", args, 2,
+		if ok, err := expect_args("web_serve_start", args, 4,
+			"4", "string", "int", "string", "map",
 			"3", "string", "int", "string",
+			"3", "string", "int", "map",
 			"2", "string", "int"); !ok {
 			return nil, err
 		}
 
 		var host string
+		var options map[string]any
 		docroot := args[0].(string)
 		port := args[1].(int)
 
-		if len(args) == 3 {
+		switch len(args) {
+		case 4:
 			host = args[2].(string)
+			options, err = webOptionsArgToMap(args[3])
+			if err != nil {
+				return nil, err
+			}
+		case 3:
+			if m, mapOK := args[2].(map[string]any); mapOK {
+				options = m
+			} else if _, isStr := args[2].(string); isStr {
+				host = args[2].(string)
+			} else {
+				options, err = webOptionsArgToMap(args[2])
+				if err != nil {
+					return nil, err
+				}
+			}
 		}
-
-		return webServeStart(docroot, port, host, "", "", evalfs, ident)
+		timeouts, err := webServerTimeoutsFromOptions(options)
+		if err != nil {
+			return nil, err
+		}
+		return webServeStart(docroot, port, host, "", "", evalfs, ident, timeouts)
 	}
 
-	slhelp["web_serve_start_tls"] = LibHelp{in: "docroot,port,cert,key[,vhost]", out: "handle", action: "Returns an identifier for a new https server."}
+	slhelp["web_serve_start_tls"] = LibHelp{in: "docroot,port,cert,key[,vhost][,options_map]", out: "handle", action: "Returns an identifier for a new https server. Optional options map may override per-server timeouts in milliseconds: .read_header, .read, .write, .idle (or web_server_* profile names)."}
 	stdlib["web_serve_start_tls"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("web_serve_start_tls", args, 2,
+		if ok, err := expect_args("web_serve_start_tls", args, 4,
+			"6", "string", "int", "string", "string", "string", "map",
 			"5", "string", "int", "string", "string", "string",
+			"5", "string", "int", "string", "string", "map",
 			"4", "string", "int", "string", "string"); !ok {
 			return nil, err
 		}
 
 		var host string
+		var options map[string]any
 		docroot := args[0].(string)
 		port := args[1].(int)
 		certFile := args[2].(string)
 		keyFile := args[3].(string)
 
-		if len(args) == 5 {
+		switch len(args) {
+		case 6:
 			host = args[4].(string)
+			options, err = webOptionsArgToMap(args[5])
+			if err != nil {
+				return nil, err
+			}
+		case 5:
+			if m, mapOK := args[4].(map[string]any); mapOK {
+				options = m
+			} else if _, isStr := args[4].(string); isStr {
+				host = args[4].(string)
+			} else {
+				options, err = webOptionsArgToMap(args[4])
+				if err != nil {
+					return nil, err
+				}
+			}
 		}
 
 		if certFile == "" || keyFile == "" {
 			return "", errors.New("cert and key must be provided in web_serve_start_tls()")
 		}
-
-		return webServeStart(docroot, port, host, certFile, keyFile, evalfs, ident)
+		timeouts, err := webServerTimeoutsFromOptions(options)
+		if err != nil {
+			return nil, err
+		}
+		return webServeStart(docroot, port, host, certFile, keyFile, evalfs, ident, timeouts)
 	}
 
 	slhelp["web_serve_stop"] = LibHelp{in: "handle", out: "success_flag", action: "Stops and discards a running http server."}
@@ -1574,46 +1695,75 @@ func buildWebLib() {
 	       }
 	*/
 
-	slhelp["web_head"] = LibHelp{in: "loc_string", out: "bool", action: "Makes a HEAD request of the given [#i1]loc_string[#i0]. Returns true if retrieved successfully."}
+	slhelp["web_head"] = LibHelp{in: "loc_string[,timeout_ms]", out: "bool", action: "Makes a HEAD request of the given [#i1]loc_string[#i0]. Optional timeout_ms overrides the web_client default for this request. Returns true if retrieved successfully."}
 	stdlib["web_head"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("web_head", args, 1, "1", "string"); !ok {
+		if ok, err := expect_args("web_head", args, 2,
+			"2", "string", "number",
+			"1", "string"); !ok {
 			return nil, err
 		}
-		_, down_code := head(args[0].(string))
+		timeoutMs, err := webOptionalTimeoutArg(args, 1)
+		if err != nil {
+			return nil, err
+		}
+		_, down_code := headWithTimeout(args[0].(string), timeoutMs)
 		if down_code > 299 {
 			return false, nil
 		}
 		return true, nil
 	}
 
-	slhelp["web_get"] = LibHelp{in: "loc_string", out: "structure", action: "Returns a [#i1]structure[#i0] with content downloaded from [#i1]loc_string[#i0]. [#i1].result[#i0] is the content string. [#i1].code[#i0] is the status code."}
+	slhelp["web_get"] = LibHelp{in: "loc_string[,timeout_ms]", out: "structure", action: "Returns a [#i1]structure[#i0] with content downloaded from [#i1]loc_string[#i0]. [#i1].result[#i0] is the content string. [#i1].code[#i0] is the status code. Optional timeout_ms overrides the web_client default for this request."}
 	stdlib["web_get"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("web_get", args, 1, "1", "string"); !ok {
+		if ok, err := expect_args("web_get", args, 2,
+			"2", "string", "number",
+			"1", "string"); !ok {
 			return nil, err
 		}
-		s, down_code, _ := download(args[0].(string))
+		timeoutMs, err := webOptionalTimeoutArg(args, 1)
+		if err != nil {
+			return nil, err
+		}
+		s, down_code, _ := downloadWithTimeout(args[0].(string), timeoutMs)
 		if down_code > 299 {
 			return web_info{Result: "", Code: int(down_code)}, nil
 		}
 		return web_info{Result: string(s), Code: int(down_code)}, nil
 	}
 
-	slhelp["web_custom"] = LibHelp{in: "method_string,loc_string[,[string]assoc_headers_strings]", out: "string", action: "Returns a [#i1]string[#i0] with content downloaded from [#i1]loc_string[#i0]."}
+	slhelp["web_custom"] = LibHelp{in: "method_string,loc_string[,headers_map][,timeout_ms]", out: "string", action: "Returns a [#i1]string[#i0] with content downloaded from [#i1]loc_string[#i0]. Optional timeout_ms overrides the web_client default for this request."}
 	stdlib["web_custom"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("web_custom", args, 2,
+		if ok, err := expect_args("web_custom", args, 4,
+			"4", "string", "string", "map", "number",
 			"3", "string", "string", "map",
+			"3", "string", "string", "number",
 			"2", "string", "string"); !ok {
 			return nil, err
 		}
 
 		method_string := args[0].(string)
 		loc_string := args[1].(string)
+		timeoutMs := webNoTimeoutOverride
 
 		var headers = make(map[string]string)
-		switch len(args) {
-		case 3:
-			for k, v := range args[2].(map[string]any) {
-				headers[k] = v.(string)
+		if len(args) >= 3 {
+			if m, ok := args[2].(map[string]any); ok {
+				for k, v := range m {
+					headers[k] = GetAsString(v)
+				}
+			} else if m, ok := args[2].(map[string]string); ok {
+				headers = m
+			} else {
+				timeoutMs, err = parseTimeoutMilliseconds(args[2])
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if len(args) == 4 {
+			timeoutMs, err = parseTimeoutMilliseconds(args[3])
+			if err != nil {
+				return nil, err
 			}
 		}
 
@@ -1626,7 +1776,7 @@ func buildWebLib() {
 			request.Header.Add(k, v)
 		}
 		// request
-		resp, err := web_client.Do(request)
+		resp, err := webClientWithTimeoutOverride(timeoutMs).Do(request)
 		if err == nil {
 			defer resp.Body.Close()
 			if resp.Header.Get("Content-Encoding") == "gzip" {
@@ -1658,51 +1808,73 @@ func buildWebLib() {
 		return []any{sf("404 - Not found in web_custom(): %s", loc_string), nil, 404}, nil
 	}
 
-	slhelp["web_post"] = LibHelp{in: "loc_string,[]key_value_list", out: "result_string", action: "Perform a HTTP POST."}
+	slhelp["web_post"] = LibHelp{in: "loc_string,[]key_value_list[,timeout_ms]", out: "result_string", action: "Perform a HTTP POST. Optional timeout_ms overrides the web_client default for this request."}
 	stdlib["web_post"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("web_post", args, 1,
+		if ok, err := expect_args("web_post", args, 2,
+			"3", "string", "[]interface {}", "number",
 			"2", "string", "[]interface {}"); !ok {
 			return nil, err
 		}
-
-		s, up_ok := post(args[0].(string), args[1])
+		timeoutMs, err := webOptionalTimeoutArg(args, 2)
+		if err != nil {
+			return nil, err
+		}
+		s, up_ok := postWithTimeout(args[0].(string), args[1], timeoutMs)
 		if !up_ok {
 			return "", errors.New(sf("Could not post to %v", args[0].(string)))
 		}
 		return string(s), nil
 	}
 
-	slhelp["web_raw_send"] = LibHelp{in: "method_string,url_string,headers_map,body_string", out: "[]any", action: "Send HTTP request with custom method, headers, and raw body. Returns [body, headers, status_code]."}
+	slhelp["web_raw_send"] = LibHelp{in: "method_string,url_string,headers_map,body_string[,timeout_ms]", out: "[]any", action: "Send HTTP request with custom method, headers, and raw body. Returns [body, headers, status_code]. Optional timeout_ms overrides the web_client default for this request."}
 	stdlib["web_raw_send"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("web_raw_send", args, 4, "4", "string", "string", "map[string]interface {}", "string"); !ok {
+		if ok, err := expect_args("web_raw_send", args, 2,
+			"5", "string", "string", "map", "string", "number",
+			"4", "string", "string", "map", "string"); !ok {
+			return nil, err
+		}
+		timeoutMs, err := webOptionalTimeoutArg(args, 4)
+		if err != nil {
 			return nil, err
 		}
 		method := args[0].(string)
 		url := args[1].(string)
 		headers := args[2].(map[string]any)
 		body := args[3].(string)
-		return rawSend(method, url, headers, body)
+		return rawSendWithTimeout(method, url, headers, body, timeoutMs)
 	}
 
-	slhelp["download"] = LibHelp{in: "url_string", out: "local_name", action: "Downloads from URL [#i1]url_string[#i0] and stores the returned data in the file [#i1]local_name[#i0]. Includes console feedback."}
+	slhelp["download"] = LibHelp{in: "url_string[,timeout_ms]", out: "local_name", action: "Downloads from URL [#i1]url_string[#i0] and stores the returned data in the file [#i1]local_name[#i0]. Includes console feedback. Optional timeout_ms overrides the web_client default for this request."}
 	stdlib["download"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("download", args, 1, "1", "string"); !ok {
+		if ok, err := expect_args("download", args, 2,
+			"2", "string", "number",
+			"1", "string"); !ok {
+			return nil, err
+		}
+		timeoutMs, err := webOptionalTimeoutArg(args, 1)
+		if err != nil {
 			return nil, err
 		}
 
-		fname, down_code := FileDownload(args[0].(string))
+		fname, down_code := FileDownloadWithTimeout(args[0].(string), timeoutMs)
 		if down_code < 300 {
 			return fname, nil
 		}
 		return "", nil
 	}
 
-	slhelp["web_download"] = LibHelp{in: "url_string,local_file", out: "bool_okay", action: "Downloads from URL [#i1]url_string[#i0] and stores the returned data in the file [#i1]local_file[#i0]."}
+	slhelp["web_download"] = LibHelp{in: "url_string,local_file[,timeout_ms]", out: "bool_okay", action: "Downloads from URL [#i1]url_string[#i0] and stores the returned data in the file [#i1]local_file[#i0]. Optional timeout_ms overrides the web_client default for this request."}
 	stdlib["web_download"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("web_download", args, 1, "2", "string", "string"); !ok {
+		if ok, err := expect_args("web_download", args, 2,
+			"3", "string", "string", "number",
+			"2", "string", "string"); !ok {
 			return nil, err
 		}
-		cont, down_code, _ := download(args[0].(string))
+		timeoutMs, err := webOptionalTimeoutArg(args, 2)
+		if err != nil {
+			return nil, err
+		}
+		cont, down_code, _ := downloadWithTimeout(args[0].(string), timeoutMs)
 		if down_code < 300 {
 			ioutil.WriteFile(args[1].(string), cont, default_WriteMode)
 			return true, nil
@@ -1796,6 +1968,10 @@ func buildWebLib() {
 }
 
 func post(loc string, valueMap any) ([]byte, bool) {
+	return postWithTimeout(loc, valueMap, webNoTimeoutOverride)
+}
+
+func postWithTimeout(loc string, valueMap any, timeoutMs int64) ([]byte, bool) {
 	var s []byte
 	vlist := url.Values{}
 	switch valueMap := valueMap.(type) {
@@ -1818,29 +1994,31 @@ func post(loc string, valueMap any) ([]byte, bool) {
 	default:
 		return []byte{}, false
 	}
-	resp, err := web_client.PostForm(loc, vlist)
+	resp, err := webClientWithTimeoutOverride(timeoutMs).PostForm(loc, vlist)
 	if err != nil {
 		return []byte{}, false
 	}
 	defer resp.Body.Close()
+	s, err = ioutil.ReadAll(resp.Body)
 	if err == nil {
-		s, err = ioutil.ReadAll(resp.Body)
-		if err == nil {
-			return s, true
-		}
+		return s, true
 	}
 	return []byte{}, false
 }
 
 func rawSend(method, url string, headers map[string]any, body string) ([]any, error) {
+	return rawSendWithTimeout(method, url, headers, body, webNoTimeoutOverride)
+}
+
+func rawSendWithTimeout(method, url string, headers map[string]any, body string, timeoutMs int64) ([]any, error) {
 	req, err := http.NewRequest(method, url, str.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	for k, v := range headers {
-		req.Header.Set(k, v.(string))
+		req.Header.Set(k, GetAsString(v))
 	}
-	resp, err := web_client.Do(req)
+	resp, err := webClientWithTimeoutOverride(timeoutMs).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1857,9 +2035,13 @@ func rawSend(method, url string, headers map[string]any, body string) ([]any, er
 }
 
 func download(loc string) ([]byte, int, http.Header) {
+	return downloadWithTimeout(loc, webNoTimeoutOverride)
+}
+
+func downloadWithTimeout(loc string, timeoutMs int64) ([]byte, int, http.Header) {
 	var s []byte
 	// pf("download() recv request : %s\n",loc)
-	resp, err := web_client.Get(loc)
+	resp, err := webClientWithTimeoutOverride(timeoutMs).Get(loc)
 	if err == nil {
 		defer resp.Body.Close()
 		if resp.StatusCode > 299 {
@@ -1875,21 +2057,23 @@ func download(loc string) ([]byte, int, http.Header) {
 }
 
 func head(loc string) ([]byte, int) {
+	return headWithTimeout(loc, webNoTimeoutOverride)
+}
+
+func headWithTimeout(loc string, timeoutMs int64) ([]byte, int) {
 	var s []byte
 
-	resp, err := web_client.Head(loc)
+	resp, err := webClientWithTimeoutOverride(timeoutMs).Head(loc)
 	if err != nil {
 		return []byte{}, 404
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode > 299 {
+		return []byte{}, resp.StatusCode
+	}
+	s, err = ioutil.ReadAll(resp.Body)
 	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode > 299 {
-			return []byte{}, resp.StatusCode
-		}
-		s, err = ioutil.ReadAll(resp.Body)
-		if err == nil {
-			return s, resp.StatusCode
-		}
+		return s, resp.StatusCode
 	}
 	return []byte{}, resp.StatusCode
 }

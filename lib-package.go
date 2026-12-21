@@ -7,7 +7,6 @@ import (
     "io"
     "io/ioutil"
     "mime"
-    "net/http"
     "os"
     "path/filepath"
     "strconv"
@@ -60,13 +59,17 @@ func (wc WriteCounter) Show() {
 }
 
 func FileDownload(fp string) (fname string, ecode int) {
+    return FileDownloadWithTimeout(fp, webNoTimeoutOverride)
+}
+
+func FileDownloadWithTimeout(fp string, timeoutMs int64) (fname string, ecode int) {
 
     // setup temp receiver
     tmpfile, err := ioutil.TempFile("", "za-dl-*")
     defer os.Remove(tmpfile.Name())
 
     // download
-    r, err := http.Get(fp)
+    r, err := webClientWithTimeoutOverride(timeoutMs).Get(fp)
     if err != nil || (r.StatusCode < 200 || r.StatusCode > 299) {
         pf("[download] could not get file from %v\n", fp)
         return "", -2

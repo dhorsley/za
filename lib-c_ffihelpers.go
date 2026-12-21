@@ -59,24 +59,30 @@ func CPtrIsNull(p *CPointerValue) bool {
 
 // CAllocBytes allocates a zero-initialized byte buffer and returns it as a pointer
 func CAllocBytes(size int) *CPointerValue {
+	if size < 0 {
+		return NullPointer()
+	}
 	ptr := C.malloc(C.size_t(size))
 	if ptr == nil {
 		return NullPointer()
 	}
 	// Zero the memory
 	C.memset(ptr, 0, C.size_t(size))
-	return NewCPointer(ptr, "byte_buffer")
+	return newOwnedCPointer(ptr, "byte_buffer", size)
 }
 
 // CAllocBytesUninit allocates a raw byte buffer (NOT zeroed) and returns it as a pointer.
 // The caller must write every byte before reading. Useful for performance-critical
 // buffers that are completely overwritten before use.
 func CAllocBytesUninit(size int) *CPointerValue {
+	if size < 0 {
+		return NullPointer()
+	}
 	ptr := C.malloc(C.size_t(size))
 	if ptr == nil {
 		return NullPointer()
 	}
-	return NewCPointer(ptr, "byte_buffer_uninit")
+	return newOwnedCPointer(ptr, "byte_buffer_uninit", size)
 }
 
 // CFreePtr frees a pointer allocated by CAllocBytes
@@ -84,12 +90,24 @@ func CFreePtr(p *CPointerValue) {
 	if p != nil && p.Ptr != nil {
 		C.free(p.Ptr)
 		p.Ptr = nil
+		p.AllocSize = 0
+		p.Owned = false
+	}
+}
+
+func cCheckBounds(p *CPointerValue, offset, width int) {
+	if p == nil || p.Ptr == nil || !p.Owned {
+		return
+	}
+	if offset < 0 || width < 0 || offset > p.AllocSize-width || p.AllocSize < width {
+		panic(fmt.Errorf("c memory access out of bounds: offset=%d width=%d allocation=%d", offset, width, p.AllocSize))
 	}
 }
 
 // CSetByte sets a byte at an offset in a buffer
 func CSetByte(p *CPointerValue, offset int, value byte) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 1)
 		bytePtr := (*byte)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*bytePtr = value
 	}
@@ -98,6 +116,7 @@ func CSetByte(p *CPointerValue, offset int, value byte) {
 // CSetInt8 writes an int8 at an offset in a buffer
 func CSetInt8(p *CPointerValue, offset int, value int8) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 1)
 		int8Ptr := (*int8)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*int8Ptr = value
 	}
@@ -106,6 +125,7 @@ func CSetInt8(p *CPointerValue, offset int, value int8) {
 // CGetInt8 reads an int8 at an offset in a buffer
 func CGetInt8(p *CPointerValue, offset int) int8 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 1)
 		int8Ptr := (*int8)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *int8Ptr
 	}
@@ -115,6 +135,7 @@ func CGetInt8(p *CPointerValue, offset int) int8 {
 // CSetUint16 writes a uint16 at an offset in a buffer
 func CSetUint16(p *CPointerValue, offset int, value uint16) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 2)
 		uint16Ptr := (*uint16)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*uint16Ptr = value
 	}
@@ -123,6 +144,7 @@ func CSetUint16(p *CPointerValue, offset int, value uint16) {
 // CSetInt16 writes an int16 at an offset in a buffer
 func CSetInt16(p *CPointerValue, offset int, value int16) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 2)
 		int16Ptr := (*int16)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*int16Ptr = value
 	}
@@ -131,6 +153,7 @@ func CSetInt16(p *CPointerValue, offset int, value int16) {
 // CSetUint32 writes a uint32 at an offset in a buffer
 func CSetUint32(p *CPointerValue, offset int, value uint32) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 4)
 		uint32Ptr := (*uint32)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*uint32Ptr = value
 	}
@@ -139,6 +162,7 @@ func CSetUint32(p *CPointerValue, offset int, value uint32) {
 // CSetInt32 writes an int32 at an offset in a buffer
 func CSetInt32(p *CPointerValue, offset int, value int32) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 4)
 		int32Ptr := (*int32)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*int32Ptr = value
 	}
@@ -147,6 +171,7 @@ func CSetInt32(p *CPointerValue, offset int, value int32) {
 // CSetUint64 writes a uint64 at an offset in a buffer
 func CSetUint64(p *CPointerValue, offset int, value uint64) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 8)
 		uint64Ptr := (*uint64)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*uint64Ptr = value
 	}
@@ -155,6 +180,7 @@ func CSetUint64(p *CPointerValue, offset int, value uint64) {
 // CSetInt64 writes an int64 at an offset in a buffer
 func CSetInt64(p *CPointerValue, offset int, value int64) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 8)
 		int64Ptr := (*int64)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*int64Ptr = value
 	}
@@ -163,6 +189,7 @@ func CSetInt64(p *CPointerValue, offset int, value int64) {
 // CGetByte reads a byte at an offset in a buffer
 func CGetByte(p *CPointerValue, offset int) byte {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 1)
 		bytePtr := (*byte)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *bytePtr
 	}
@@ -172,6 +199,7 @@ func CGetByte(p *CPointerValue, offset int) byte {
 // CGetUint16 reads a uint16 at an offset in a buffer
 func CGetUint16(p *CPointerValue, offset int) uint16 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 2)
 		uint16Ptr := (*uint16)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *uint16Ptr
 	}
@@ -181,6 +209,7 @@ func CGetUint16(p *CPointerValue, offset int) uint16 {
 // CGetUint32 reads a uint32 at an offset in a buffer
 func CGetUint32(p *CPointerValue, offset int) uint32 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 4)
 		uint32Ptr := (*uint32)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *uint32Ptr
 	}
@@ -190,6 +219,7 @@ func CGetUint32(p *CPointerValue, offset int) uint32 {
 // CGetInt16 reads an int16 at an offset in a buffer
 func CGetInt16(p *CPointerValue, offset int) int16 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 2)
 		int16Ptr := (*int16)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *int16Ptr
 	}
@@ -199,6 +229,7 @@ func CGetInt16(p *CPointerValue, offset int) int16 {
 // CGetInt32 reads an int32 at an offset in a buffer
 func CGetInt32(p *CPointerValue, offset int) int32 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 4)
 		int32Ptr := (*int32)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *int32Ptr
 	}
@@ -208,6 +239,7 @@ func CGetInt32(p *CPointerValue, offset int) int32 {
 // CGetUint64 reads a uint64 at an offset in a buffer
 func CGetUint64(p *CPointerValue, offset int) uint64 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 8)
 		uint64Ptr := (*uint64)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *uint64Ptr
 	}
@@ -217,6 +249,7 @@ func CGetUint64(p *CPointerValue, offset int) uint64 {
 // CGetInt64 reads an int64 at an offset in a buffer
 func CGetInt64(p *CPointerValue, offset int) int64 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 8)
 		int64Ptr := (*int64)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *int64Ptr
 	}
@@ -346,6 +379,7 @@ func CSetInt64AtAddr(addr int64, offset int, value int64) {
 // CGetFloat reads a float32 at an offset in a buffer and returns as float64
 func CGetFloat(p *CPointerValue, offset int) float64 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 4)
 		floatPtr := (*float32)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return float64(*floatPtr)
 	}
@@ -355,6 +389,7 @@ func CGetFloat(p *CPointerValue, offset int) float64 {
 // CSetFloat writes a float64 as float32 at an offset in a buffer
 func CSetFloat(p *CPointerValue, offset int, value float64) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 4)
 		floatPtr := (*float32)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*floatPtr = float32(value)
 	}
@@ -363,6 +398,7 @@ func CSetFloat(p *CPointerValue, offset int, value float64) {
 // CGetFloat32 reads a float32 at an offset in a buffer and returns as float32
 func CGetFloat32(p *CPointerValue, offset int) float32 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 4)
 		floatPtr := (*float32)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *floatPtr
 	}
@@ -372,6 +408,7 @@ func CGetFloat32(p *CPointerValue, offset int) float32 {
 // CSetFloat32 writes a float32 at an offset in a buffer
 func CSetFloat32(p *CPointerValue, offset int, value float32) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 4)
 		floatPtr := (*float32)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*floatPtr = value
 	}
@@ -397,6 +434,7 @@ func CSetFloat32AtAddr(addr int64, offset int, value float32) {
 // CGetDouble reads a float64 at an offset in a buffer
 func CGetDouble(p *CPointerValue, offset int) float64 {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 8)
 		doublePtr := (*float64)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		return *doublePtr
 	}
@@ -406,6 +444,7 @@ func CGetDouble(p *CPointerValue, offset int) float64 {
 // CSetDouble writes a float64 at an offset in a buffer
 func CSetDouble(p *CPointerValue, offset int, value float64) {
 	if p != nil && p.Ptr != nil {
+		cCheckBounds(p, offset, 8)
 		doublePtr := (*float64)(unsafe.Pointer(uintptr(p.Ptr) + uintptr(offset)))
 		*doublePtr = value
 	}
@@ -450,6 +489,9 @@ func CSetString(ptr *CPointerValue, s string) error {
 	if ptr == nil || ptr.Ptr == nil {
 		return fmt.Errorf("c_set_string: pointer is null")
 	}
+	if ptr.Owned && len(s)+1 > ptr.AllocSize {
+		return fmt.Errorf("c_set_string: buffer too small (%d bytes needed, allocation is %d)", len(s)+1, ptr.AllocSize)
+	}
 	cstr := C.CString(s)
 	defer C.free(unsafe.Pointer(cstr))
 	C.memcpy(ptr.Ptr, unsafe.Pointer(cstr), C.size_t(len(s)+1))
@@ -462,7 +504,7 @@ func CNewString(s string) *CPointerValue {
 	if cstr == nil {
 		return NullPointer()
 	}
-	return NewCPointer(unsafe.Pointer(cstr), "char*")
+	return newOwnedCPointer(unsafe.Pointer(cstr), "char*", len(s)+1)
 }
 
 // CPtrToString converts a C string pointer to a Za string

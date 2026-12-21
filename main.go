@@ -1042,6 +1042,7 @@ func main() {
 	// max co-proc command timeout
 	if *a_time_out != 0 {
 		MAX_TIO = time.Duration(*a_time_out)
+		_, _ = setTimeoutMs(timeoutCommand, int64(*a_time_out))
 	}
 
 	if *a_mark_time {
