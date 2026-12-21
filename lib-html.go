@@ -65,7 +65,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) == 2 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -81,7 +84,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -97,7 +103,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -113,7 +122,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -129,7 +141,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -154,7 +169,7 @@ func buildHtmlLib() {
 
     slhelp["wlink"] = LibHelp{in: "content[,options]", out: "string", action: "Create a HTML hyper-link tag."}
     stdlib["wlink"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("wlink", args, 1, "1", "any", "0"); !ok {
+        if ok, err := expect_args("wlink", args, 1, "1", "any"); !ok {
             return nil, err
         }
         var o string
@@ -187,7 +202,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -203,7 +221,10 @@ func buildHtmlLib() {
         if ok, err := expect_args("wthead", args, 3, "2", "string", "any", "1", "string", "0"); !ok {
             return nil, err
         }
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -219,7 +240,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -235,7 +259,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -251,7 +278,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -267,7 +297,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -283,7 +316,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -299,7 +335,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -315,7 +354,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -331,7 +373,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -347,7 +392,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -363,7 +411,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -379,7 +430,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }
@@ -395,7 +449,10 @@ func buildHtmlLib() {
             return nil, err
         }
         var content, o string
-        content = sf("%v", args[0])
+        content = "<nil>"
+        if len(args) > 0 {
+            content = sf("%v", args[0])
+        }
         if len(args) > 1 {
             o, err = parseHtmlArgs(args[1])
         }

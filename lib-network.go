@@ -463,7 +463,7 @@ func buildNetworkLib() {
         action: "Sends data over TCP connection.",
     }
     stdlib["tcp_send"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("tcp_send", args, 2, "2", "string", "string"); !ok {
+        if ok, err := expect_args("tcp_send", args, 1, "2", "string", "string"); !ok {
             return false, err
         }
 
@@ -755,7 +755,7 @@ func buildNetworkLib() {
         action: "Performs TCP connect to host:port. Returns map with latency, success, and error fields.",
     }
     stdlib["tcp_ping"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("tcp_ping", args, 3,
+        if ok, err := expect_args("tcp_ping", args, 2,
             "2", "string", "int",
             "3", "string", "int", "int"); !ok {
             return nil, err
@@ -871,7 +871,7 @@ func buildNetworkLib() {
         action: "Performs a TCP-based traceroute to host:port. Returns slice of hop info.",
     }
     stdlib["tcp_traceroute"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("tcp_traceroute", args, 4,
+        if ok, err := expect_args("tcp_traceroute", args, 3,
             "2", "string", "int",
             "3", "string", "int", "int",
             "4", "string", "int", "int", "int"); !ok {
@@ -1139,7 +1139,7 @@ func buildNetworkLib() {
         action: "Scans ports on host. Returns map of port to open/closed.",
     }
     stdlib["port_scan"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("port_scan", args, 3,
+        if ok, err := expect_args("port_scan", args, 2,
             "2", "string", "[]any",
             "3", "string", "[]any", "int"); !ok {
             return nil, err
@@ -1297,7 +1297,7 @@ func buildNetworkLib() {
         action: "Benchmarks HTTP requests to URL. Returns performance statistics with error breakdown.",
     }
     stdlib["http_benchmark"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("http_benchmark", args, 5,
+        if ok, err := expect_args("http_benchmark", args, 4,
             "2", "string", "int",
             "3", "string", "int", "int",
             "4", "string", "int", "int", "bool",
@@ -1528,7 +1528,7 @@ func buildNetworkLib() {
         action: "Returns all network connections across all available protocols.",
     }
     stdlib["netstat"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("netstat", args, 0, "0"); !ok {
+        if ok, err := expect_args("netstat", args, 0); !ok {
             return nil, err
         }
 
@@ -1546,7 +1546,7 @@ func buildNetworkLib() {
         action: "Returns list of available protocols for network monitoring.",
     }
     stdlib["netstat_protocols"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("netstat_protocols", args, 0, "0"); !ok {
+        if ok, err := expect_args("netstat_protocols", args, 0); !ok {
             return nil, err
         }
 
@@ -1559,7 +1559,7 @@ func buildNetworkLib() {
         action: "Returns detailed information about available protocols and their capabilities.",
     }
     stdlib["netstat_protocol_info"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("netstat_protocol_info", args, 0, "0"); !ok {
+        if ok, err := expect_args("netstat_protocol_info", args, 0); !ok {
             return nil, err
         }
 
@@ -1598,7 +1598,7 @@ func buildNetworkLib() {
         action: "Returns network connections in LISTEN state.",
     }
     stdlib["netstat_listen"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("netstat_listen", args, 0, "0"); !ok {
+        if ok, err := expect_args("netstat_listen", args, 0); !ok {
             return nil, err
         }
 
@@ -1611,7 +1611,7 @@ func buildNetworkLib() {
         action: "Returns network connections in ESTABLISHED state.",
     }
     stdlib["netstat_established"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("netstat_established", args, 0, "0"); !ok {
+        if ok, err := expect_args("netstat_established", args, 0); !ok {
             return nil, err
         }
 
@@ -1652,7 +1652,7 @@ func buildNetworkLib() {
         action: "Returns file descriptors and network connections (lsof equivalent).",
     }
     stdlib["open_files"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("open_files", args, 0, "0"); !ok {
+        if ok, err := expect_args("open_files", args, 0); !ok {
             return nil, err
         }
 
@@ -1680,7 +1680,7 @@ func buildNetworkLib() {
 
 // Internal helper function for simple TCP traceroute (no raw sockets required)
 func simple_tcp_traceroute(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-    if ok, err := expect_args("simple_tcp_traceroute", args, 4,
+    if ok, err := expect_args("simple_tcp_traceroute", args, 3,
         "2", "string", "int",
         "3", "string", "int", "int",
         "4", "string", "int", "int", "int"); !ok {

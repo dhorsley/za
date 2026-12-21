@@ -398,14 +398,6 @@ func numericToFloat64(v any) (float64, bool) {
 	return f, !invalid
 }
 
-func float64ValueOfBigFloat(bf *big.Float) float64 {
-	if bf == nil {
-		return math.NaN()
-	}
-	f, _ := bf.Float64()
-	return f
-}
-
 func integerToInt64(v any) (int64, bool) {
 	switch x := v.(type) {
 	case int:

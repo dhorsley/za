@@ -408,7 +408,7 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 	rs := make(chan struct{})
 	baseCtx := withProfilerContext(context.Background())
 	taskCtx, taskCancel := context.WithCancel(baseCtx)
-	cancelState := newTaskCancelState(taskCtx, taskCancel)
+	cancelState := newTaskCancelState(taskCancel)
 	taskCtx = context.WithValue(taskCtx, taskCancelStateKey, cancelState)
 	var taskTimer *time.Timer
 	if taskTimeoutMs, _ := getTimeoutMs(timeoutTask); taskTimeoutMs > 0 {
@@ -1658,6 +1658,54 @@ func rebindPhraseToFS(phrase *Phrase, fs uint32) {
 
 // defined function entry point
 // everything about what is to be executed is contained in calltable[csloc]
+func taskCancelledException(parser *leparser, function string, ifs, sourceBase uint32, inbound *Phrase, handleTry bool) (*exceptionInfo, bool) {
+	line := parser.line + 1
+	stackLine := parser.line
+	if inbound != nil {
+		line = inbound.SourceLine + 1
+		stackLine = inbound.SourceLine
+	}
+	excInfo := &exceptionInfo{
+		category:   "cancelled",
+		message:    "task cancelled",
+		line:       int(line),
+		function:   function,
+		fs:         ifs,
+		stackTrace: generateStackTrace(function, ifs, stackLine),
+		source:     "throw",
+	}
+	atomic.AddInt64(&exceptionThrowCount, 1)
+	if enableMetrics {
+		metrics.GetOrCreateCounter(`za_exceptions_thrown_total`).Inc()
+	}
+	atomic.StorePointer(&calltable[ifs].activeException, unsafe.Pointer(excInfo))
+	atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
+
+	if handleTry && inbound != nil {
+		endtryFound, endtryDistance, endtryErr := lookahead(sourceBase, parser.pc+1, 1, 0, C_Endtry, []int64{C_Try}, []int64{C_Endtry})
+		if endtryFound && !endtryErr {
+			catchFound, catchDistance, catchErr := lookahead(sourceBase, parser.pc+1, 1, 1, C_Catch, []int64{C_Try}, []int64{C_Endtry})
+			if catchFound && !catchErr {
+				parser.pc += catchDistance
+			} else {
+				thenFound, thenDistance, thenErr := lookahead(sourceBase, parser.pc+1, 1, 1, C_Then, []int64{C_Try}, []int64{C_Endtry})
+				if thenFound && !thenErr {
+					parser.pc += thenDistance
+				} else {
+					parser.pc += endtryDistance
+				}
+			}
+			parser.taskState.MarkDelivered()
+			return nil, true
+		}
+	}
+	return excInfo, false
+}
+
+func taskCancelledResult(excInfo *exceptionInfo) []any {
+	return []any{EXCEPTION_THROWN, "cancelled", "task cancelled", excInfo}
+}
+
 func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, registrant uint8, method bool, method_value any, kind_override string, arg_names []string, captured_vars []any, va ...any) (retval_count uint8, endFunc bool, method_result any, captured_result []any, callErr error) {
 
 	ctx, staticState := newStaticContext(ctx)
@@ -2080,13 +2128,13 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 	// initialise the loop positions: FOR, FOREACH, WHILE
 
 	// active CASE..ENDCASE statement meta info
-	var wc = make([]caseCarton, CASE_CAP)
+	var wc = make([]caseCarton, CASE_CAP+1)
 
 	// count of active CASE..ENDCASE statements
 	var wccount int
 
 	// counters per loop type
-	var loops = make([]s_loop, MAX_LOOPS)
+	var loops = make([]s_loop, MAX_LOOPS+1)
 
 	// assign self from calling object
 	if method {
@@ -2191,60 +2239,13 @@ tco_reentry:
 	typeInvalid := false // used during struct building for indicating type validity.
 	statement := Error
 
-	// Cooperative async-task cancellation: raise the existing catchable
-	// "cancelled" exception category at checked execution boundaries.
-	markTaskCancelled := func(handleTry bool) bool {
-		line := parser.line + 1
-		stackLine := parser.line
-		if inbound != nil {
-			line = inbound.SourceLine + 1
-			stackLine = inbound.SourceLine
-		}
-		excInfo := &exceptionInfo{
-			category:   "cancelled",
-			message:    "task cancelled",
-			line:       int(line),
-			function:   fs,
-			fs:         ifs,
-			stackTrace: generateStackTrace(fs, ifs, stackLine),
-			source:     "throw",
-		}
-		atomic.AddInt64(&exceptionThrowCount, 1)
-		if enableMetrics {
-			metrics.GetOrCreateCounter(`za_exceptions_thrown_total`).Inc()
-		}
-		atomic.StorePointer(&calltable[ifs].activeException, unsafe.Pointer(excInfo))
-		atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
-
-		if handleTry && inbound != nil {
-			endtryFound, endtryDistance, endtryErr := lookahead(source_base, parser.pc+1, 1, 0, C_Endtry, []int64{C_Try}, []int64{C_Endtry})
-			if endtryFound && !endtryErr {
-				catchFound, catchDistance, catchErr := lookahead(source_base, parser.pc+1, 1, 1, C_Catch, []int64{C_Try}, []int64{C_Endtry})
-				if catchFound && !catchErr {
-					parser.pc += catchDistance
-				} else {
-					thenFound, thenDistance, thenErr := lookahead(source_base, parser.pc+1, 1, 1, C_Then, []int64{C_Try}, []int64{C_Endtry})
-					if thenFound && !thenErr {
-						parser.pc += thenDistance
-					} else {
-						parser.pc += endtryDistance
-					}
-				}
-				parser.taskState.MarkDelivered()
-				return false
-			}
-		}
-
-		retvalues = []any{EXCEPTION_THROWN, "cancelled", "task cancelled", excInfo}
-		retval_count = 4
-		endFunc = true
-		return true
-	}
-
 	// Check once per function entry so recurse-cancel and pre-cancelled tasks
 	// stop before running the body.
 	if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
-		markTaskCancelled(false)
+		excInfo, _ := taskCancelledException(parser, fs, ifs, source_base, inbound, false)
+		retvalues = taskCancelledResult(excInfo)
+		retval_count = 4
+		endFunc = true
 	}
 
 	// debug mode stuff:
@@ -3246,6 +3247,11 @@ tco_reentry:
 
 			if isBool(res) && res {
 				// while cond is true, stack, then continue loop
+				if depth >= MAX_LOOPS {
+					parser.report(inbound.SourceLine, sf("maximum loop nesting reached (%d)", MAX_LOOPS))
+					finish(false, ERR_SYNTAX)
+					break
+				}
 				depth += 1
 				loops[depth] = s_loop{repeatFrom: parser.pc, whileContinueAt: parser.pc + enddistance, repeatCond: etoks, loopType: LT_WHILE, repeatCondBC: condBC}
 				lastConstruct = append(lastConstruct, C_While)
@@ -3258,7 +3264,12 @@ tco_reentry:
 		case C_Endwhile:
 
 			if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
-				markTaskCancelled(true)
+				excInfo, handled := taskCancelledException(parser, fs, ifs, source_base, inbound, true)
+				if !handled {
+					retvalues = taskCancelledResult(excInfo)
+					retval_count = 4
+					endFunc = true
+				}
 				break
 			}
 
@@ -3279,7 +3290,7 @@ tco_reentry:
 				breakIn = Error
 				forceEnd = false
 				break_count -= 1
-				if break_count > 0 {
+				if break_count > 0 && depth > 0 && len(lastConstruct) >= depth {
 					switch lastConstruct[depth-1] {
 					case C_For, C_Foreach, C_While, C_Case:
 						breakIn = lastConstruct[depth-1]
@@ -4130,6 +4141,11 @@ case []uint:
 					}
 				}
 
+				if depth >= MAX_LOOPS {
+					parser.report(inbound.SourceLine, sf("maximum loop nesting reached (%d)", MAX_LOOPS))
+					finish(false, ERR_SYNTAX)
+					break
+				}
 				depth += 1
 				lastConstruct = append(lastConstruct, C_Foreach)
 
@@ -4209,6 +4225,11 @@ case []uint:
 					}
 				}
 
+				if depth >= MAX_LOOPS {
+					parser.report(inbound.SourceLine, sf("maximum loop nesting reached (%d)", MAX_LOOPS))
+					finish(false, ERR_SYNTAX)
+					break
+				}
 				depth += 1
 				loops[depth] = s_loop{
 					optNoUse: Opt_LoopStart,
@@ -4329,6 +4350,11 @@ case []uint:
 				// prepare loop counter binding
 				bin := inbound.Tokens[1].bindpos
 
+				if depth >= MAX_LOOPS {
+					parser.report(inbound.SourceLine, sf("maximum loop nesting reached (%d)", MAX_LOOPS))
+					finish(false, ERR_SYNTAX)
+					break
+				}
 				depth += 1
 				loops[depth] = s_loop{
 					loopVar:        fid,
@@ -4364,7 +4390,12 @@ case []uint:
 		case C_Endfor: // terminate a FOR or FOREACH block
 
 			if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
-				markTaskCancelled(true)
+				excInfo, handled := taskCancelledException(parser, fs, ifs, source_base, inbound, true)
+				if !handled {
+					retvalues = taskCancelledResult(excInfo)
+					retval_count = 4
+					endFunc = true
+				}
 				break
 			}
 
@@ -4372,10 +4403,14 @@ case []uint:
 			thisLoop = &loops[depth]
 
 			if (*thisLoop).optNoUse == Opt_LoopStart {
-				if !forceEnd && lastConstruct[depth-1] != C_Foreach && lastConstruct[depth-1] != C_For {
+				if depth <= 0 || depth >= len(loops) || len(lastConstruct) < depth ||
+					(!forceEnd && lastConstruct[depth-1] != C_Foreach && lastConstruct[depth-1] != C_For) {
 					parser.report(inbound.SourceLine, "ENDFOR without a FOR or FOREACH")
 					finish(false, ERR_SYNTAX)
 					break
+				}
+				if (*thisLoop).repeatCustom {
+					(*thisLoop).optNoUse = Opt_LoopSet
 				}
 			}
 
@@ -4664,7 +4699,7 @@ case []uint:
 				forceEnd = false
 				if break_count > 0 {
 					break_count -= 1
-					if break_count > 0 {
+					if break_count > 0 && depth > 0 && len(lastConstruct) >= depth {
 						switch lastConstruct[depth-1] {
 						case C_For, C_Foreach, C_While, C_Case:
 							breakIn = lastConstruct[depth-1]
@@ -4742,6 +4777,12 @@ case []uint:
 			}
 
 		case C_Break:
+
+			if depth <= 0 || depth >= len(loops) || len(lastConstruct) < depth {
+				parser.report(inbound.SourceLine, "Attempting to BREAK without a valid surrounding construct.")
+				finish(false, ERR_SYNTAX)
+				break
+			}
 
 			// Break should work with either FOR, FOREACH, WHILE or CASE.
 
@@ -4866,6 +4907,12 @@ case []uint:
 						finish(false, ERR_EVAL)
 						break
 					}
+				}
+
+				if break_count > depth {
+					parser.report(inbound.SourceLine, sf("BREAK depth %d exceeds surrounding construct depth %d", break_count, depth))
+					finish(false, ERR_SYNTAX)
+					break
 				}
 
 				if forceEnd { // IF clause cannot trigger this:
@@ -5234,7 +5281,12 @@ case []uint:
 				break
 			}
 			if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
-				markTaskCancelled(true)
+				excInfo, handled := taskCancelledException(parser, fs, ifs, source_base, inbound, true)
+				if !handled {
+					retvalues = taskCancelledResult(excInfo)
+					retval_count = 4
+					endFunc = true
+				}
 				break
 			}
 			parked := inbound.Tokens[0].tokType == C_Yield
@@ -5259,7 +5311,12 @@ case []uint:
 				tc.stream <- streamItemVal
 			}
 			if streamCancelled {
-				markTaskCancelled(true)
+				excInfo, handled := taskCancelledException(parser, fs, ifs, source_base, inbound, true)
+				if !handled {
+					retvalues = taskCancelledResult(excInfo)
+					retval_count = 4
+					endFunc = true
+				}
 				break
 			}
 			if enableMetrics {
@@ -5278,7 +5335,12 @@ case []uint:
 					<-tc.resume
 				}
 				if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
-					markTaskCancelled(true)
+					excInfo, handled := taskCancelledException(parser, fs, ifs, source_base, inbound, true)
+					if !handled {
+						retvalues = taskCancelledResult(excInfo)
+						retval_count = 4
+						endFunc = true
+					}
 					break
 				}
 			}
@@ -5317,7 +5379,12 @@ case []uint:
 					case <-timer.C:
 					case <-parser.taskState.Done():
 						timer.Stop()
-						markTaskCancelled(true)
+						excInfo, handled := taskCancelledException(parser, fs, ifs, source_base, inbound, true)
+						if !handled {
+							retvalues = taskCancelledResult(excInfo)
+							retval_count = 4
+							endFunc = true
+						}
 						break
 					}
 				} else {
@@ -5518,9 +5585,14 @@ case []uint:
 				if doAt == -1 {
 					parser.report(inbound.SourceLine, "DO not found in ON")
 					finish(false, ERR_SYNTAX)
+					break
+				} else if inbound.TokenCount <= doAt+1 {
+					parser.report(inbound.SourceLine, "ON missing action after DO.")
+					finish(false, ERR_SYNTAX)
+					break
 				} else {
 					// more tokens after the DO to form a command with?
-					if inbound.TokenCount >= doAt {
+					if inbound.TokenCount > doAt+1 {
 
 						we = parser.wrappedEval(ifs, ident, ifs, ident, inbound.Tokens[1:doAt])
 						if we.evalError {
@@ -6223,7 +6295,12 @@ case []uint:
 		case C_Return:
 
 			if taskCancelFlag != nil && atomic.LoadInt32(taskCancelFlag) != 0 {
-				markTaskCancelled(true)
+				excInfo, handled := taskCancelledException(parser, fs, ifs, source_base, inbound, true)
+				if !handled {
+					retvalues = taskCancelledResult(excInfo)
+					retval_count = 4
+					endFunc = true
+				}
 				break
 			}
 
@@ -7212,7 +7289,7 @@ case []uint:
 			// need to store the condition and result for the is/contains/has/or clauses
 			// endcase location should be calculated in advance for a direct jump to exit
 
-			if wccount == CASE_CAP {
+			if wccount >= CASE_CAP {
 				parser.report(inbound.SourceLine, sf("maximum CASE nesting reached (%d)", CASE_CAP))
 				finish(true, ERR_SYNTAX)
 				break
@@ -7282,7 +7359,7 @@ case []uint:
 
 		case C_Is, C_Has, C_Contains, C_Or:
 
-			if lastConstruct[len(lastConstruct)-1] != C_Case {
+			if len(lastConstruct) == 0 || lastConstruct[len(lastConstruct)-1] != C_Case || wccount <= 0 {
 				parser.report(inbound.SourceLine, "Not currently in a CASE block.")
 				finish(false, ERR_SYNTAX)
 				break
@@ -7470,7 +7547,7 @@ case []uint:
 		case C_Endcase:
 
 			// if forceEnd { pf("ENDCASE force flag\n") }
-			if !forceEnd && lastConstruct[len(lastConstruct)-1] != C_Case {
+			if depth <= 0 || len(lastConstruct) == 0 || wccount <= 0 || (!forceEnd && lastConstruct[len(lastConstruct)-1] != C_Case) {
 				parser.report(inbound.SourceLine, "Not currently in a CASE block.")
 				finish(false, ERR_SYNTAX)
 				break
@@ -7515,7 +7592,7 @@ case []uint:
 
 			if break_count > 0 {
 				break_count -= 1
-				if break_count > 0 {
+				if break_count > 0 && depth > 0 && len(lastConstruct) >= depth {
 					switch lastConstruct[depth-1] {
 					case C_For, C_Foreach, C_While, C_Case:
 						breakIn = lastConstruct[depth-1]
@@ -8564,6 +8641,12 @@ case []uint:
 			}
 
 		case C_Else:
+
+			if ifDepth <= 0 {
+				parser.report(inbound.SourceLine, "Not currently in an IF block.")
+				finish(false, ERR_SYNTAX)
+				break
+			}
 
 			// --- NEW: else-if support ---
 			if inbound.TokenCount > 1 && inbound.Tokens[1].tokType == C_If {

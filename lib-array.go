@@ -68,7 +68,7 @@ func buildArrayLib() {
     // reshape() - Change array dimensions
     slhelp["reshape"] = LibHelp{in: "array,new_dims", out: "array", action: "Reshape array to new dimensions. Total elements must remain constant."}
     stdlib["reshape"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("reshape", args, 2, "2", "any", "any"); !ok {
+        if ok, err := expect_args("reshape", args, 1, "2", "any", "any"); !ok {
             return nil, err
         }
 
@@ -640,8 +640,8 @@ func buildArrayLib() {
     // where() - Conditional selection using condition strings
     slhelp["where"] = LibHelp{in: "input_array,condition[,true_values][,false_values]", out: "array", action: "Select elements from array based on condition. Supports chaining and scalar broadcasting."}
     stdlib["where"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("where", args, 4,
-            "4", "any", "string", "any", "any", "any",
+        if ok, err := expect_args("where", args, 3,
+            "4", "any", "string", "any", "any",
             "3", "any", "string", "any",
             "2", "any", "string"); !ok {
             return nil, err

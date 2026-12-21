@@ -113,12 +113,6 @@ func registerModuleRootFS(fs uint32) {
 	moduleScopesMu.Unlock()
 }
 
-func unregisterModuleRootFS(fs uint32) {
-	moduleScopesMu.Lock()
-	delete(moduleRootFS, fs)
-	moduleScopesMu.Unlock()
-}
-
 func isModuleRootFS(fs uint32) bool {
 	moduleScopesMu.RLock()
 	ok := moduleRootFS[fs]

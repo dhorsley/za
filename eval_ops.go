@@ -380,14 +380,6 @@ func ev_add(val1 any, val2 any) (r any) {
         bf2 = true
     }
 
-    if intInOne && intInTwo {
-        return val1.(int) + val2.(int)
-    }
-
-    if i641 && i642 {
-        return val1.(int64) + val2.(int64)
-    }
-
     if bf1 && bf2 {
         var r big.Float
         return r.Add(val1.(*big.Float), val2.(*big.Float))
@@ -414,34 +406,6 @@ func ev_add(val1 any, val2 any) (r any) {
         return r.Add(GetAsBigInt(val1), val2.(*big.Int))
     }
 
-    // float32 handling (before float64 to preserve float32 + int → float32)
-    f32_1, f32_1OK := val1.(float32)
-    f32_2, f32_2OK := val2.(float32)
-
-    if f32_1OK && f32_2OK {
-        return f32_1 + f32_2
-    }
-    if f32_1OK {
-        switch v2 := val2.(type) {
-        case float64:
-            return float64(f32_1) + v2
-        case int:
-            return f32_1 + float32(v2)
-        case int64:
-            return f32_1 + float32(v2)
-        }
-    }
-    if f32_2OK {
-        switch v1 := val1.(type) {
-        case float64:
-            return v1 + float64(f32_2)
-        case int:
-            return float32(v1) + f32_2
-        case int64:
-            return float32(v1) + f32_2
-        }
-    }
-
     float1, float1OK := val1.(float64)
     float2, float2OK := val2.(float64)
 
@@ -461,10 +425,6 @@ func ev_add(val1 any, val2 any) (r any) {
     if i642 {
         float2 = float64(val2.(int64))
         float2OK = true
-    }
-
-    if float1OK && float2OK {
-        return float1 + float2
     }
 
     // zero nils
@@ -632,49 +592,19 @@ func ev_sub(val1 any, val2 any) any {
         return res
     }
 
-    var intInOne, intInTwo, uintInOne, uintInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
+    var bint1, bint2, bf1, bf2 bool
 
     switch val1.(type) {
-    case int:
-        intInOne = true
-    case uint64:
-        uintInOne = true
-    case uint:
-        val1 = uint64(val1.(uint))
-        uintInOne = true
-    case int64:
-        i641 = true
     case *big.Int:
         bint1 = true
     case *big.Float:
         bf1 = true
     }
     switch val2.(type) {
-    case int:
-        intInTwo = true
-    case uint64:
-        uintInTwo = true
-    case uint:
-        val2 = uint64(val2.(uint))
-        uintInTwo = true
-    case int64:
-        i642 = true
     case *big.Int:
         bint2 = true
     case *big.Float:
         bf2 = true
-    }
-
-    if intInOne && intInTwo {
-        return val1.(int) - val2.(int)
-    }
-
-    if i641 && i642 {
-        return val1.(int64) - val2.(int64)
-    }
-
-    if uintInOne && uintInTwo {
-        return val1.(uint64) - val2.(uint64)
     }
 
     if bf1 && bf2 {
@@ -695,59 +625,6 @@ func ev_sub(val1 any, val2 any) any {
     if bint1 || bint2 {
         var r big.Int
         return r.Sub(GetAsBigInt(val1), GetAsBigInt(val2))
-    }
-
-    // float32 handling (before float64 to preserve float32 - int → float32)
-    f32_1, f32_1OK := val1.(float32)
-    f32_2, f32_2OK := val2.(float32)
-
-    if f32_1OK && f32_2OK {
-        return f32_1 - f32_2
-    }
-    if f32_1OK {
-        switch v2 := val2.(type) {
-        case float64:
-            return float64(f32_1) - v2
-        case int:
-            return f32_1 - float32(v2)
-        case int64:
-            return f32_1 - float32(v2)
-        }
-    }
-    if f32_2OK {
-        switch v1 := val1.(type) {
-        case float64:
-            return v1 - float64(f32_2)
-        case int:
-            return float32(v1) - f32_2
-        case int64:
-            return float32(v1) - f32_2
-        }
-    }
-
-    float1, float1OK := val1.(float64)
-    float2, float2OK := val2.(float64)
-
-    if intInOne {
-        float1 = float64(val1.(int))
-        float1OK = true
-    }
-    if intInTwo {
-        float2 = float64(val2.(int))
-        float2OK = true
-    }
-
-    if i641 {
-        float1 = float64(val1.(int64))
-        float1OK = true
-    }
-    if i642 {
-        float2 = float64(val2.(int64))
-        float2OK = true
-    }
-
-    if float1OK && float2OK {
-        return float1 - float2
     }
 
     // float|int - []number = subtract from each element and vice versa
@@ -844,13 +721,11 @@ func ev_mul(val1 any, val2 any) any {
         return res
     }
 
-    var intInOne, intInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
+    var intInOne, intInTwo, bint1, bint2, bf1, bf2 bool
 
     switch val1.(type) {
     case int:
         intInOne = true
-    case int64:
-        i641 = true
     case *big.Int:
         bint1 = true
     case *big.Float:
@@ -859,20 +734,10 @@ func ev_mul(val1 any, val2 any) any {
     switch val2.(type) {
     case int:
         intInTwo = true
-    case int64:
-        i642 = true
     case *big.Int:
         bint2 = true
     case *big.Float:
         bf2 = true
-    }
-
-    if intInOne && intInTwo {
-        return val1.(int) * val2.(int)
-    }
-
-    if i641 && i642 {
-        return val1.(int64) * val2.(int64)
     }
 
     if bint1 && bint2 {
@@ -893,58 +758,6 @@ func ev_mul(val1 any, val2 any) any {
     if bint1 || bint2 {
         var r big.Int
         return r.Mul(GetAsBigInt(val1), GetAsBigInt(val2))
-    }
-
-    // float32 handling (before float64 to preserve float32 * int → float32)
-    f32_1, f32_1OK := val1.(float32)
-    f32_2, f32_2OK := val2.(float32)
-
-    if f32_1OK && f32_2OK {
-        return f32_1 * f32_2
-    }
-    if f32_1OK {
-        switch v2 := val2.(type) {
-        case float64:
-            return float64(f32_1) * v2
-        case int:
-            return f32_1 * float32(v2)
-        case int64:
-            return f32_1 * float32(v2)
-        }
-    }
-    if f32_2OK {
-        switch v1 := val1.(type) {
-        case float64:
-            return v1 * float64(f32_2)
-        case int:
-            return float32(v1) * f32_2
-        case int64:
-            return float32(v1) * f32_2
-        }
-    }
-
-    float1, float1OK := val1.(float64)
-    float2, float2OK := val2.(float64)
-
-    if intInOne {
-        float1 = float64(val1.(int))
-        float1OK = true
-    }
-    if intInTwo {
-        float2 = float64(val2.(int))
-        float2OK = true
-    }
-    if i641 {
-        float1 = float64(val1.(int64))
-        float1OK = true
-    }
-    if i642 {
-        float2 = float64(val2.(int64))
-        float2OK = true
-    }
-
-    if float1OK && float2OK {
-        return float1 * float2
     }
 
     // int * string = repeat
@@ -1068,41 +881,19 @@ func ev_div(val1 any, val2 any) any {
         return res
     }
 
-    var intInOne, intInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
+    var bint1, bint2, bf1, bf2 bool
 
     switch val1.(type) {
-    case int:
-        intInOne = true
-    case int64:
-        i641 = true
     case *big.Int:
         bint1 = true
     case *big.Float:
         bf1 = true
     }
     switch val2.(type) {
-    case int:
-        intInTwo = true
-    case int64:
-        i642 = true
     case *big.Int:
         bint2 = true
     case *big.Float:
         bf2 = true
-    }
-
-    if intInOne && intInTwo {
-        if val2.(int) == 0 {
-            panic(fmt.Errorf("eval error: divide by zero"))
-        }
-        return val1.(int) / val2.(int)
-    }
-
-    if i641 && i642 {
-        if val2.(int64) == 0 {
-            panic(fmt.Errorf("eval error: divide by zero"))
-        }
-        return val1.(int64) / val2.(int64)
     }
 
     if bf2 && val2.(*big.Float).Sign() == 0 {
@@ -1134,82 +925,6 @@ func ev_div(val1 any, val2 any) any {
             panic(fmt.Errorf("eval error: divide by zero"))
         }
         return r.Div(GetAsBigInt(val1), b)
-    }
-
-    // float32 handling (before float64 to preserve float32 / int → float32)
-    f32_1, f32_1OK := val1.(float32)
-    f32_2, f32_2OK := val2.(float32)
-
-    if f32_1OK && f32_2OK {
-        if f32_2 == 0 {
-            panic(fmt.Errorf("eval error: divide by zero"))
-        }
-        return f32_1 / f32_2
-    }
-    if f32_1OK {
-        switch v2 := val2.(type) {
-        case float64:
-            if v2 == 0 {
-                panic(fmt.Errorf("eval error: divide by zero"))
-            }
-            return float64(f32_1) / v2
-        case int:
-            if v2 == 0 {
-                panic(fmt.Errorf("eval error: divide by zero"))
-            }
-            return f32_1 / float32(v2)
-        case int64:
-            if v2 == 0 {
-                panic(fmt.Errorf("eval error: divide by zero"))
-            }
-            return f32_1 / float32(v2)
-        }
-    }
-    if f32_2OK {
-        switch v1 := val1.(type) {
-        case float64:
-            if float64(f32_2) == 0 {
-                panic(fmt.Errorf("eval error: divide by zero"))
-            }
-            return v1 / float64(f32_2)
-        case int:
-            if float32(v1) == 0 {
-                panic(fmt.Errorf("eval error: divide by zero"))
-            }
-            return float32(v1) / f32_2
-        case int64:
-            if float32(v1) == 0 {
-                panic(fmt.Errorf("eval error: divide by zero"))
-            }
-            return float32(v1) / f32_2
-        }
-    }
-
-    float1, float1OK := val1.(float64)
-    float2, float2OK := val2.(float64)
-
-    if intInOne {
-        float1 = float64(val1.(int))
-        float1OK = true
-    }
-    if intInTwo {
-        float2 = float64(val2.(int))
-        float2OK = true
-    }
-    if i641 {
-        float1 = float64(val1.(int64))
-        float1OK = true
-    }
-    if i642 {
-        float2 = float64(val2.(int64))
-        float2OK = true
-    }
-
-    if float1OK && float2OK {
-        if float2 == 0 {
-            panic(fmt.Errorf("eval error: divide by zero"))
-        }
-        return float1 / float2
     }
 
     // float|int / []number = divide by/into each element
@@ -1319,40 +1034,19 @@ func ev_mod(val1 any, val2 any) any {
         return res
     }
 
-    var intInOne, intInTwo, i641, i642, bint1, bint2, bf1, bf2 bool
+    var bint1, bint2, bf1, bf2 bool
 
     switch val1.(type) {
-    case int:
-        intInOne = true
-    case int64:
-        i641 = true
     case *big.Int:
         bint1 = true
     case *big.Float:
         bf1 = true
     }
     switch val2.(type) {
-    case int:
-        intInTwo = true
-    case int64:
-        i642 = true
     case *big.Int:
         bint2 = true
     case *big.Float:
         bf2 = true
-    }
-
-    if intInOne && intInTwo {
-        if val2.(int) == 0 {
-            panic(fmt.Errorf("divide by zero"))
-        }
-        return val1.(int) % val2.(int)
-    }
-    if i641 && i642 {
-        if val2.(int64) == 0 {
-            panic(fmt.Errorf("divide by zero"))
-        }
-        return val1.(int64) % val2.(int64)
     }
 
     if bint1 || bint2 {
@@ -1364,78 +1058,6 @@ func ev_mod(val1 any, val2 any) any {
         return bigFloatModulo(GetAsBigFloat(val1), GetAsBigFloat(val2))
     }
 
-    // float32 handling (before float64 to preserve float32 % int → float32)
-    f32_1, f32_1OK := val1.(float32)
-    f32_2, f32_2OK := val2.(float32)
-
-    if f32_1OK && f32_2OK {
-        if f32_2 == 0 {
-            panic(fmt.Errorf("divide by zero"))
-        }
-        return float32(math.Mod(float64(f32_1), float64(f32_2)))
-    }
-    if f32_1OK {
-        switch v2 := val2.(type) {
-        case float64:
-            if v2 == 0 {
-                panic(fmt.Errorf("divide by zero"))
-            }
-            return math.Mod(float64(f32_1), v2)
-        case int:
-            if v2 == 0 {
-                panic(fmt.Errorf("divide by zero"))
-            }
-            return float32(math.Mod(float64(f32_1), float64(v2)))
-        case int64:
-            if v2 == 0 {
-                panic(fmt.Errorf("divide by zero"))
-            }
-            return float32(math.Mod(float64(f32_1), float64(v2)))
-        }
-    }
-    if f32_2OK {
-        switch v1 := val1.(type) {
-        case float64:
-            if float64(f32_2) == 0 {
-                panic(fmt.Errorf("divide by zero"))
-            }
-            return math.Mod(v1, float64(f32_2))
-        case int:
-            if v1 == 0 {
-                panic(fmt.Errorf("divide by zero"))
-            }
-            return float32(math.Mod(float64(v1), float64(f32_2)))
-        case int64:
-            if v1 == 0 {
-                panic(fmt.Errorf("divide by zero"))
-            }
-            return float32(math.Mod(float64(v1), float64(f32_2)))
-        }
-    }
-
-    float1, float1OK := val1.(float64)
-    float2, float2OK := val2.(float64)
-
-    if intInOne {
-        float1 = float64(val1.(int))
-        float1OK = true
-    }
-    if intInTwo {
-        float2 = float64(val2.(int))
-        float2OK = true
-    }
-    if i641 {
-        float1 = float64(val1.(int64))
-        float1OK = true
-    }
-    if i642 {
-        float1 = float64(val2.(int64))
-        float2OK = true
-    }
-
-    if float1OK && float2OK {
-        return math.Mod(float1, float2)
-    }
     panic(fmt.Errorf("type error: cannot perform modulo on type %s and %s", typeOf(val1), typeOf(val2)))
 }
 
@@ -1468,37 +1090,19 @@ func ev_pow(val1 any, val2 any) any {
         return res
     }
 
-    var intInOne, intInTwo, bf1, bf2, bint1, bint2 bool
-    var int1 int
-    var int2 int
+    var bf1, bf2, bint1, bint2 bool
 
-    switch i := val1.(type) {
-    case int:
-        int1 = i
-        intInOne = true
+    switch val1.(type) {
     case *big.Int:
         bint1 = true
     case *big.Float:
         bf1 = true
     }
-    switch i := val2.(type) {
-    case int:
-        int2 = i
-        intInTwo = true
+    switch val2.(type) {
     case *big.Int:
         bint2 = true
     case *big.Float:
         bf2 = true
-    }
-
-    if intInOne && intInTwo {
-        if int2 < 0 {
-            return math.Pow(float64(int1), float64(int2))
-        }
-        if result, overflow := intPow(int1, int2); !overflow {
-            return result
-        }
-        return math.Pow(float64(int1), float64(int2))
     }
 
     if bint1 || bint2 {
@@ -1519,21 +1123,6 @@ func ev_pow(val1 any, val2 any) any {
         panic(fmt.Errorf("type error: cannot perform power operation on type %s and %s", typeOf(val1), typeOf(val2)))
     }
 
-    float1, float1OK := val1.(float64)
-    float2, float2OK := val2.(float64)
-
-    if intInOne {
-        float1 = float64(int1)
-        float1OK = true
-    }
-    if intInTwo {
-        float2 = float64(int2)
-        float2OK = true
-    }
-
-    if float1OK && float2OK {
-        return math.Pow(float1, float2)
-    }
     panic(fmt.Errorf("type error: cannot perform exponentiation on type %s and %s", typeOf(val1), typeOf(val2)))
 }
 
@@ -1864,257 +1453,6 @@ func deepEqual(val1 any, val2 any) bool {
         }
         return true
 
-    case int:
-        // Handle int comparisons with other numeric types
-        switch v2 := val2.(type) {
-        case int:
-            return typ1 == v2
-        case int64:
-            return int64(typ1) == v2
-        case uint8:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == uint64(v2)
-        case uint16:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == uint64(v2)
-        case uint32:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == uint64(v2)
-        case uint64:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == v2
-        case uint:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == uint64(v2)
-        case float64:
-            return float64(typ1) == v2
-        }
-        return false
-
-    case uint64:
-        // Handle uint64 comparisons with other numeric types
-        switch v2 := val2.(type) {
-        case uint64:
-            return typ1 == v2
-        case uint8:
-            return typ1 == uint64(v2)
-        case uint16:
-            return typ1 == uint64(v2)
-        case uint32:
-            return typ1 == uint64(v2)
-        case uint:
-            return typ1 == uint64(v2)
-        case int:
-            if v2 < 0 {
-                return false
-            }
-            return typ1 == uint64(v2)
-        case int64:
-            if v2 < 0 {
-                return false
-            }
-            return typ1 == uint64(v2)
-        case float64:
-            return float64(typ1) == v2
-        }
-        return false
-
-    case uint8:
-        // Handle uint8 comparisons with other numeric types
-        val1_u64 := uint64(typ1)
-        switch v2 := val2.(type) {
-        case uint8:
-            return typ1 == v2
-        case uint16:
-            return val1_u64 == uint64(v2)
-        case uint32:
-            return val1_u64 == uint64(v2)
-        case uint64:
-            return val1_u64 == v2
-        case uint:
-            return val1_u64 == uint64(v2)
-        case int:
-            if v2 < 0 {
-                return false
-            }
-            return val1_u64 == uint64(v2)
-        case int64:
-            if v2 < 0 {
-                return false
-            }
-            return val1_u64 == uint64(v2)
-        case float64:
-            return float64(typ1) == v2
-        }
-        return false
-
-    case uint16:
-        // Handle uint16 comparisons with other numeric types
-        val1_u64 := uint64(typ1)
-        switch v2 := val2.(type) {
-        case uint8:
-            return val1_u64 == uint64(v2)
-        case uint16:
-            return typ1 == v2
-        case uint32:
-            return val1_u64 == uint64(v2)
-        case uint64:
-            return val1_u64 == v2
-        case uint:
-            return val1_u64 == uint64(v2)
-        case int:
-            if v2 < 0 {
-                return false
-            }
-            return val1_u64 == uint64(v2)
-        case int64:
-            if v2 < 0 {
-                return false
-            }
-            return val1_u64 == uint64(v2)
-        case float64:
-            return float64(typ1) == v2
-        }
-        return false
-
-    case uint32:
-        // Handle uint32 comparisons with other numeric types
-        val1_u64 := uint64(typ1)
-        switch v2 := val2.(type) {
-        case uint8:
-            return val1_u64 == uint64(v2)
-        case uint16:
-            return val1_u64 == uint64(v2)
-        case uint32:
-            return typ1 == v2
-        case uint64:
-            return val1_u64 == v2
-        case uint:
-            return val1_u64 == uint64(v2)
-        case int:
-            if v2 < 0 {
-                return false
-            }
-            return val1_u64 == uint64(v2)
-        case int64:
-            if v2 < 0 {
-                return false
-            }
-            return val1_u64 == uint64(v2)
-        case float64:
-            return float64(typ1) == v2
-        }
-        return false
-
-    case uint:
-        // Handle uint comparisons with other numeric types
-        val1_u64 := uint64(typ1)
-        switch v2 := val2.(type) {
-        case uint8:
-            return val1_u64 == uint64(v2)
-        case uint16:
-            return val1_u64 == uint64(v2)
-        case uint32:
-            return val1_u64 == uint64(v2)
-        case uint64:
-            return val1_u64 == v2
-        case uint:
-            return typ1 == v2
-        case int:
-            if v2 < 0 {
-                return false
-            }
-            return val1_u64 == uint64(v2)
-        case int64:
-            if v2 < 0 {
-                return false
-            }
-            return val1_u64 == uint64(v2)
-        case float64:
-            return float64(typ1) == v2
-        }
-        return false
-
-    case int64:
-        // Handle int64 comparisons with other numeric types
-        switch v2 := val2.(type) {
-        case int64:
-            return typ1 == v2
-        case int:
-            return typ1 == int64(v2)
-        case uint8:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == uint64(v2)
-        case uint16:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == uint64(v2)
-        case uint32:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == uint64(v2)
-        case uint64:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == v2
-        case uint:
-            if typ1 < 0 {
-                return false
-            }
-            return uint64(typ1) == uint64(v2)
-        case float64:
-            return float64(typ1) == v2
-        }
-        return false
-
-    case float32:
-        switch v2 := val2.(type) {
-        case float32:
-            return float64(typ1) == float64(v2)
-        case float64:
-            return float64(typ1) == v2
-        case int:
-            return float64(typ1) == float64(v2)
-        case int64:
-            return float64(typ1) == float64(v2)
-        case uint:
-            return float64(typ1) == float64(v2)
-        case uint8:
-            return float64(typ1) == float64(v2)
-        case uint16:
-            return float64(typ1) == float64(v2)
-        case uint32:
-            return float64(typ1) == float64(v2)
-        case uint64:
-            return float64(typ1) == float64(v2)
-        }
-        return false
-
-    case float64:
-        float2, ok := val2.(float64)
-        if ok {
-            return typ1 == float2
-        }
-        int2, ok := val2.(int)
-        if ok {
-            return typ1 == float64(int2)
-        }
-        return false
     }
     // pf("D.E. default compare of (%v) against (%v)\n",val1,val2)
     return val1 == val2
@@ -2157,140 +1495,6 @@ func compare(val1 any, val2 any, operation int64) any {
         v1 := GetAsBigInt(val1)
         v2 := GetAsBigInt(val2)
         return compareBigInt(v1, v2, operation)
-    }
-
-    int1, int1OK := val1.(int)
-    int2, int2OK := val2.(int)
-
-    float1, float1OK := val1.(float64)
-    float2, float2OK := val2.(float64)
-
-    // Promote float32 to float64 for comparison logic
-    if f32_1, ok := val1.(float32); ok {
-        float1 = float64(f32_1)
-        float1OK = true
-    }
-    if f32_2, ok := val2.(float32); ok {
-        float2 = float64(f32_2)
-        float2OK = true
-    }
-
-    // Check for uint types and int64
-    var uint1, uint2, int64_1, int64_2 bool
-    switch val1.(type) {
-    case uint, uint8, uint16, uint32, uint64:
-        uint1 = true
-    case int64:
-        int64_1 = true
-    }
-    switch val2.(type) {
-    case uint, uint8, uint16, uint32, uint64:
-        uint2 = true
-    case int64:
-        int64_2 = true
-    }
-
-    // If both are plain int and no uint types or int64, use fast path
-    if int1OK && int2OK && !uint1 && !uint2 && !int64_1 && !int64_2 {
-        return compareInt(int1, int2, operation)
-    }
-
-    // If any integer type mixing (int/int64 with uint), coerce to uint64
-    // This includes: int vs uint, int64 vs uint64, uint8 vs int, etc.
-    if (int1OK || uint1 || int64_1) && (int2OK || uint2 || int64_2) {
-        // Convert both to uint64 for comparison
-        var u1, u2 uint64
-        var err1, err2 bool
-
-        // Convert val1
-        switch v := val1.(type) {
-        case int:
-            if v < 0 {
-                err1 = true
-            } else {
-                u1 = uint64(v)
-            }
-        case int64:
-            if v < 0 {
-                err1 = true
-            } else {
-                u1 = uint64(v)
-            }
-        case uint:
-            u1 = uint64(v)
-        case uint8:
-            u1 = uint64(v)
-        case uint16:
-            u1 = uint64(v)
-        case uint32:
-            u1 = uint64(v)
-        case uint64:
-            u1 = v
-        default:
-            err1 = true
-        }
-
-        // Convert val2
-        switch v := val2.(type) {
-        case int:
-            if v < 0 {
-                err2 = true
-            } else {
-                u2 = uint64(v)
-            }
-        case int64:
-            if v < 0 {
-                err2 = true
-            } else {
-                u2 = uint64(v)
-            }
-        case uint:
-            u2 = uint64(v)
-        case uint8:
-            u2 = uint64(v)
-        case uint16:
-            u2 = uint64(v)
-        case uint32:
-            u2 = uint64(v)
-        case uint64:
-            u2 = v
-        default:
-            err2 = true
-        }
-
-        if err1 || err2 {
-            return false
-        }
-
-        // Compare as uint64
-        switch operation {
-        case SYM_LT:
-            return u1 < u2
-        case SYM_LE:
-            return u1 <= u2
-        case SYM_GT:
-            return u1 > u2
-        case SYM_GE:
-            return u1 >= u2
-        case SYM_EQ:
-            return u1 == u2
-        case SYM_NE:
-            return u1 != u2
-        }
-    }
-
-    // Handle float coercion
-    if int1OK {
-        float1 = float64(int1)
-        float1OK = true
-    }
-    if int2OK {
-        float2 = float64(int2)
-        float2OK = true
-    }
-
-    if float1OK && float2OK {
-        return compareFloat(float1, float2, operation)
     }
 
     // big num equality check

@@ -465,7 +465,7 @@ func buildSystemLib() {
 
     slhelp["iodiff"] = LibHelp{in: "snapshot1,snapshot2,duration", out: "map", action: "Calculates throughput rates between two snapshots."}
     stdlib["iodiff"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("iodiff", args, 3, "3", "ResourceSnapshot", "ResourceSnapshot", "time.Duration"); !ok {
+        if ok, err := expect_args("iodiff", args, 1, "3", "ResourceSnapshot", "ResourceSnapshot", "time.Duration"); !ok {
             return nil, err
         }
         snapshot1 := args[0].(ResourceSnapshot)

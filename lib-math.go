@@ -13,6 +13,10 @@ import (
     "time"
 )
 
+func mathNumberToFloat(v any) (float64, bool) {
+    return numericToFloat64(v)
+}
+
 func buildMathLib() {
 
     features["math"] = Feature{version: 1, category: "math"}
@@ -48,398 +52,330 @@ func buildMathLib() {
 
     slhelp["numcomma"] = LibHelp{in: "number[,precision]", out: "string", action: "Returns formatted number. This does not work with big ints or floats."}
     stdlib["numcomma"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("numcomma", args, 6,
-            "2", "float64", "number",
-            "2", "int64", "number",
-            "2", "int", "number",
-            "1", "float64",
-            "1", "int64",
-            "1", "int"); !ok {
+        if ok, err := expect_args("numcomma", args, 2,
+            "2", "number", "number",
+            "1", "number"); !ok {
             return nil, err
         }
-
-        var precString string
-        switch len(args) {
-        case 1:
-            precString = ".######"
-        case 2:
+        precString := ".######"
+        if len(args) == 2 {
             precString = "."
-            if gai, er := GetAsInt(args[1]); !er {
-                for e := gai; e > 0; e-- {
-                    precString = precString + "#"
-                }
-            } else {
+            p, invalid := GetAsInt(args[1])
+            if invalid {
                 return nil, errors.New("Invalid precision parameter in numcomma()")
             }
-        }
-
-        switch args[0].(type) {
-        case float64:
-            return RenderFloat("#,###"+precString, args[0].(float64)), nil
-        case float32:
-            return RenderFloat("#,###"+precString, float64(args[0].(float32))), nil
-        case int:
-        case int64:
-        default:
-            return math.NaN, errors.New(sf("type '%T' is not supported by numcomma", args[0]))
+            for e := p; e > 0; e-- {
+                precString += "#"
+            }
         }
         r, invalid := GetAsFloat(args[0])
         if invalid {
-            return math.NaN, errors.New(sf("could not evaluate numcomma(%v)", args[0]))
+            return math.NaN(), errors.New(sf("could not evaluate numcomma(%v)", args[0]))
         }
         return RenderFloat("#,###"+precString, r), nil
     }
 
     slhelp["ln"] = LibHelp{in: "number", out: "float", action: "Calculate natural logarithm of [#i1]number[#i0]."}
     stdlib["ln"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("ln", args, 1, "1", "number"); !ok {
+        if ok, err := expect_args("ln", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-
-        var n float64
-        switch args[0].(type) {
-        case float64, int, int64, float32:
-            n, _ = GetAsFloat(args[0])
-            n = math.Log(n)
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("ln() requires a number")
         }
-        return n, nil
+        return math.Log(f), nil
     }
 
     slhelp["log10"] = LibHelp{in: "number", out: "float", action: "Calculate logarithm (base 10) of [#i1]number[#i0]."}
     stdlib["log10"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("log10", args, 3, "1", "number"); !ok {
+        if ok, err := expect_args("log10", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        var n float64
-        switch args[0].(type) {
-        case float64, int, int64, float32:
-            n, _ = GetAsFloat(args[0])
-            n = math.Log10(n)
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("log10() requires a number")
         }
-        return n, nil
+        return math.Log10(f), nil
     }
 
     slhelp["log2"] = LibHelp{in: "number", out: "float", action: "Calculate logarithm (base 2) of [#i1]number[#i0]."}
     stdlib["log2"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("log2", args, 3, "1", "number"); !ok {
+        if ok, err := expect_args("log2", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        var n float64
-        switch args[0].(type) {
-        case float64, int, int64, float32:
-            n, _ = GetAsFloat(args[0])
-            n = math.Log2(n)
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("log2() requires a number")
         }
-        return n, nil
+        return math.Log2(f), nil
     }
 
     slhelp["logn"] = LibHelp{in: "number,base", out: "float", action: "Calculate logarithm (base [#i1]base[#i0]) of [#i1]number[#i0]. FP results may be fuzzy. logn(0,x) is reported as 0f."}
     stdlib["logn"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("logn", args, 3,
-            "2", "float64", "number",
-            "2", "int64", "number",
-            "2", "int", "number"); !ok {
+        if ok, err := expect_args("logn", args, 1, "2", "numeric", "numeric"); !ok {
             return nil, err
         }
-
-        var n, b float64
-        switch args[0].(type) {
-        case float64, int, int64, float32:
-            n, _ = GetAsFloat(args[0])
-        }
-        switch args[1].(type) {
-        case float64, int, int64, float32:
-            b, _ = GetAsFloat(args[1])
-            if b <= 0 {
-                return 0, errors.New("Base must be positive in log()")
-            }
-        default:
+        n, ok1 := mathNumberToFloat(args[0])
+        b, ok2 := mathNumberToFloat(args[1])
+        if !ok1 || !ok2 {
             return 0, errors.New("Data type not supported.")
         }
-        n = math.Log(n) / math.Log(b)
-        if math.IsInf(n, 0) {
-            n = 0
+        if b <= 0 {
+            return 0, errors.New("Base must be positive in log()")
         }
-        return n, nil
+        r := math.Log(n) / math.Log(b)
+        if math.IsInf(r, 0) {
+            r = 0
+        }
+        return r, nil
     }
 
     slhelp["deg2rad"] = LibHelp{in: "number", out: "float", action: "Convert degrees to radians."}
     stdlib["deg2rad"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("deg2rad", args, 1, "1", "number"); !ok {
+        if ok, err := expect_args("deg2rad", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        var radians float64
-        switch args[0].(type) {
-        case float64, int, int64, float32:
-            deg, _ := GetAsFloat(args[0])
-            radians = deg * (math.Pi / 180)
-        default:
-            return 0, errors.New("Data type not supported.")
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("deg2rad() requires a number")
         }
-        return radians, nil
+        return (f * (math.Pi / 180)), nil
     }
 
     slhelp["rad2deg"] = LibHelp{in: "number", out: "float", action: "Convert radians to degrees."}
     stdlib["rad2deg"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("rad2deg", args, 1, "1", "number"); !ok {
+        if ok, err := expect_args("rad2deg", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        var degrees float64
-        switch args[0].(type) {
-        case float64, int, int64, float32:
-            rad, _ := GetAsFloat(args[0])
-            degrees = rad * (180 / math.Pi)
-        default:
-            return 0, errors.New("Data type not supported.")
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("rad2deg() requires a number")
         }
-        return degrees, nil
+        return (f * (180 / math.Pi)), nil
     }
 
     slhelp["asin"] = LibHelp{in: "number", out: "float", action: "Calculate arc sine of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["asin"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("asin", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("asin", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Asin(float64(v))), err
-        case float64:
-            return math.Asin(v), err
-        case float32:
-            return float32(math.Asin(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("asin() requires a number")
         }
-        return nil, err
+        r := math.Asin(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["acos"] = LibHelp{in: "number", out: "float", action: "Calculate arc cosine of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["acos"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("acos", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("acos", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Acos(float64(v))), err
-        case float64:
-            return math.Acos(v), err
-        case float32:
-            return float32(math.Acos(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("acos() requires a number")
         }
-        return nil, err
+        r := math.Acos(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["atan"] = LibHelp{in: "number", out: "float", action: "Calculate arc tangent of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["atan"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("atan", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("atan", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Atan(float64(v))), err
-        case float64:
-            return math.Atan(v), err
-        case float32:
-            return float32(math.Atan(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("atan() requires a number")
         }
-        return nil, err
+        r := math.Atan(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["atan2"] = LibHelp{in: "number,number", out: "float", action: "Calculate arc tangent of [#i1]y[#i0]/[#i1]x[#i0], using the signs of both to determine the quadrant of the return value, in radians. float32 inputs return float32."}
     stdlib["atan2"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("atan2", args, 9,
-            "2", "int", "int",
-            "2", "int", "float64",
-            "2", "int", "float32",
-            "2", "float64", "float64",
-            "2", "float64", "float32",
-            "2", "float32", "float32",
-            "2", "float32", "float64",
-            "2", "float64", "int",
-            "2", "float32", "int"); !ok {
+        if ok, err := expect_args("atan2", args, 1, "2", "numeric", "numeric"); !ok {
             return nil, err
         }
-
-        y, _ := GetAsFloat(args[0])
-        x, _ := GetAsFloat(args[1])
-        _, yIsFloat32 := args[0].(float32)
-        _, xIsFloat32 := args[1].(float32)
-        if yIsFloat32 && xIsFloat32 {
-            return float32(math.Atan2(y, x)), err
+        y, ok1 := mathNumberToFloat(args[0])
+        x, ok2 := mathNumberToFloat(args[1])
+        if !ok1 || !ok2 {
+            return nil, errors.New("atan2() arguments must be numbers")
         }
-        return math.Atan2(y, x), err
+        _, yIs32 := args[0].(float32)
+        _, xIs32 := args[1].(float32)
+        if yIs32 && xIs32 {
+            return float32(math.Atan2(y, x)), nil
+        }
+        return math.Atan2(y, x), nil
     }
 
     slhelp["sinh"] = LibHelp{in: "number", out: "float", action: "Calculate hyberbolic sine of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["sinh"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("sinh", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("sinh", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Sinh(float64(v))), err
-        case float64:
-            return math.Sinh(v), err
-        case float32:
-            return float32(math.Sinh(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("sinh() requires a number")
         }
-        return nil, err
+        r := math.Sinh(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["asinh"] = LibHelp{in: "number", out: "float", action: "Calculate hyberbolic arc sine of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["asinh"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("asinh", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("asinh", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Asinh(float64(v))), err
-        case float64:
-            return math.Asinh(v), err
-        case float32:
-            return float32(math.Asinh(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("asinh() requires a number")
         }
-        return nil, err
+        r := math.Asinh(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["cosh"] = LibHelp{in: "number", out: "float", action: "Calculate hyberbolic cosine of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["cosh"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("cosh", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("cosh", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Cosh(float64(v))), err
-        case float64:
-            return math.Cosh(v), err
-        case float32:
-            return float32(math.Cosh(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("cosh() requires a number")
         }
-        return nil, err
+        r := math.Cosh(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["acosh"] = LibHelp{in: "number", out: "float", action: "Calculate hyberbolic arc cosine of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["acosh"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("acosh", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("acosh", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Acosh(float64(v))), err
-        case float64:
-            return math.Acosh(v), err
-        case float32:
-            return float32(math.Acosh(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("acosh() requires a number")
         }
-        return nil, err
+        r := math.Acosh(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["tanh"] = LibHelp{in: "number", out: "float", action: "Calculate hyberbolic tangent of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["tanh"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("tanh", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("tanh", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Tanh(float64(v))), err
-        case float64:
-            return math.Tanh(v), err
-        case float32:
-            return float32(math.Tanh(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("tanh() requires a number")
         }
-        return nil, err
+        r := math.Tanh(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["atanh"] = LibHelp{in: "number", out: "float", action: "Calculate hyberbolic arc tangent of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["atanh"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("atanh", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("atanh", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Atanh(float64(v))), err
-        case float64:
-            return math.Atanh(v), err
-        case float32:
-            return float32(math.Atanh(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("atanh() requires a number")
         }
-        return nil, err
+        r := math.Atanh(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["sin"] = LibHelp{in: "number", out: "float", action: "Calculate sine of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["sin"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("sin", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("sin", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Sin(float64(v))), err
-        case float64:
-            return math.Sin(v), err
-        case float32:
-            return float32(math.Sin(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("sin() requires a number")
         }
-        return nil, err
+        r := math.Sin(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["cos"] = LibHelp{in: "number", out: "float", action: "Calculate cosine of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["cos"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("cos", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("cos", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Cos(float64(v))), err
-        case float64:
-            return math.Cos(v), err
-        case float32:
-            return float32(math.Cos(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("cos() requires a number")
         }
-        return nil, err
+        r := math.Cos(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["tan"] = LibHelp{in: "number", out: "float", action: "Calculate tangent of [#i1]number[#i0]. float32 inputs return float32."}
     stdlib["tan"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("tan", args, 3, "1", "int", "1", "float64", "1", "float32"); !ok {
+        if ok, err := expect_args("tan", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch v := args[0].(type) {
-        case int:
-            return float64(math.Tan(float64(v))), err
-        case float64:
-            return math.Tan(v), err
-        case float32:
-            return float32(math.Tan(float64(v))), err
+        f, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return nil, errors.New("tan() requires a number")
         }
-        return nil, err
+        r := math.Tan(f)
+        if _, is32 := args[0].(float32); is32 {
+            return float32(r), nil
+        }
+        return r, nil
     }
 
     slhelp["pow"] = LibHelp{in: "number,n", out: "float", action: "Calculate [#i1]number[#i0] raised to the power [#i1]n[#i0]."}
     stdlib["pow"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("pow", args, 4,
-            "2", "int", "int",
-            "2", "int", "float64",
-            "2", "float64", "int",
-            "2", "float64", "float64"); !ok {
+        if ok, err := expect_args("pow", args, 1, "2", "numeric", "numeric"); !ok {
             return nil, err
         }
-
-        var p1, p2 float64
-        switch args[0].(type) {
-        case int:
-            p1 = float64(args[0].(int))
-        case float64:
-            p1 = args[0].(float64)
-        case float32:
-            p1 = float64(args[0].(float32))
+        p1, ok1 := mathNumberToFloat(args[0])
+        p2, ok2 := mathNumberToFloat(args[1])
+        if !ok1 || !ok2 {
+            return nil, errors.New("pow() arguments must be numbers")
         }
-        switch args[1].(type) {
-        case int:
-            p2 = float64(args[1].(int))
-        case float64:
-            p2 = args[1].(float64)
-        case float32:
-            p2 = float64(args[1].(float32))
-        }
-        return math.Pow(p1, p2), err
+        return math.Pow(p1, p2), nil
     }
 
     slhelp["prec"] = LibHelp{in: "bigfloat,prec", out: "bigfloat", action: "Returns a big float with a set precision ([#i1]prec[#i0] bits)."}
@@ -466,85 +402,67 @@ func buildMathLib() {
 
     slhelp["abs"] = LibHelp{in: "number", out: "positive_number", action: "Calculate absolute value of [#i1]number[#i0]."}
     stdlib["abs"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("abs", args, 2,
-            "1", "bignumber",
-            "1", "number"); !ok {
+        if ok, err := expect_args("abs", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch args[0].(type) {
+        switch v := args[0].(type) {
         case *big.Int:
-            n := big.NewInt(0)
-            n.Abs(args[0].(*big.Int))
-            return n, nil
+            return new(big.Int).Abs(v), nil
         case *big.Float:
-            n := big.NewFloat(0)
-            n.Abs(args[0].(*big.Float))
-            return n, nil
+            return new(big.Float).Abs(v), nil
         case int:
-            n := args[0].(int)
-            y := n >> 63
-            return (n ^ y) - y, nil
+            y := v >> 63
+            return (v ^ y) - y, nil
+        case int8:
+            if v < 0 {
+                return -v, nil
+            }
+            return v, nil
+        case int16:
+            if v < 0 {
+                return -v, nil
+            }
+            return v, nil
+        case int32:
+            if v < 0 {
+                return -v, nil
+            }
+            return v, nil
         case int64:
-            n := args[0].(int64)
-            y := n >> 63
-            return (n ^ y) - y, nil
-        case float64:
-            return math.Abs(args[0].(float64)), nil
+            y := v >> 63
+            return (v ^ y) - y, nil
+        case uint, uint8, uint16, uint32, uint64:
+            return v, nil
         case float32:
-            return math.Abs(float64(args[0].(float32))), nil
-        default:
-            return -1, errors.New("argument to abs() must be a number.")
+            return float32(math.Abs(float64(v))), nil
+        case float64:
+            return math.Abs(v), nil
         }
+        return nil, errors.New("argument to abs() must be a number.")
     }
 
     slhelp["round"] = LibHelp{in: "float", out: "float", action: "Round float to nearest integer."}
     stdlib["round"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("round", args, 2, "1", "float64", "1", "int"); !ok {
+        if ok, err := expect_args("round", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch args[0].(type) {
-        case float64:
-            switch len(args) {
-            case 1:
-                return math.Round(args[0].(float64)), nil
-            }
-        case float32:
-            switch len(args) {
-            case 1:
-                return math.Round(float64(args[0].(float32))), nil
-            }
-        case int:
-            switch len(args) {
-            case 1:
-                return math.Round(float64(args[0].(int))), nil
-            }
+        v, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return math.NaN(), errors.New("round() requires a number")
         }
-        return math.NaN(), err
+        return math.Round(v), nil
     }
 
     slhelp["floor"] = LibHelp{in: "float", out: "float", action: "Round float down to nearest integer."}
     stdlib["floor"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("floor", args, 2, "1", "float64", "1", "int"); !ok {
+        if ok, err := expect_args("floor", args, 1, "1", "numeric"); !ok {
             return nil, err
         }
-        switch args[0].(type) {
-        case float64:
-            switch len(args) {
-            case 1:
-                return math.Floor(args[0].(float64)), nil
-            }
-        case float32:
-            switch len(args) {
-            case 1:
-                return math.Floor(float64(args[0].(float32))), nil
-            }
-        case int:
-            switch len(args) {
-            case 1:
-                return math.Floor(float64(args[0].(int))), nil
-            }
+        v, ok := mathNumberToFloat(args[0])
+        if !ok {
+            return math.NaN(), errors.New("floor() requires a number")
         }
-        return math.NaN(), err
+        return math.Floor(v), nil
     }
 
     slhelp["ubin8"] = LibHelp{in: "unsigned_binary_string", out: "int", action: "unsigned binary to decimal. (8-bit)"}
@@ -606,25 +524,11 @@ func buildMathLib() {
 
     slhelp["randf"] = LibHelp{in: "?number", out: "float", action: "Generate a random float. With no argument, returns a float between 0 and 1. With a number argument, returns a float between 0 and that value."}
     stdlib["randf"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("randf", args, 2,
-            "1", "number",
-            "0"); !ok {
+        if ok, err := expect_args("randf", args, 2, "1", "number", "0"); !ok {
             return nil, err
         }
         if len(args) == 1 {
-            var scale float64
-            switch v := args[0].(type) {
-            case int:
-                scale = float64(v)
-            case int64:
-                scale = float64(v)
-            case uint:
-                scale = float64(v)
-            case uint64:
-                scale = float64(v)
-            case float64:
-                scale = v
-            }
+            scale, _ := GetAsFloat(args[0])
             return rand.Float64() * scale, nil
         }
         return rand.Float64(), nil
@@ -632,28 +536,12 @@ func buildMathLib() {
 
     slhelp["randf32"] = LibHelp{in: "?number", out: "float32", action: "Generate a random float32. With no argument, returns a float32 between 0 and 1. With a number argument, returns a float32 between 0 and that value."}
     stdlib["randf32"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("randf32", args, 2,
-            "1", "number",
-            "0"); !ok {
+        if ok, err := expect_args("randf32", args, 2, "1", "number", "0"); !ok {
             return nil, err
         }
         if len(args) == 1 {
-            var scale float32
-            switch v := args[0].(type) {
-            case int:
-                scale = float32(v)
-            case int64:
-                scale = float32(v)
-            case uint:
-                scale = float32(v)
-            case uint64:
-                scale = float32(v)
-            case float32:
-                scale = v
-            case float64:
-                scale = float32(v)
-            }
-            return rand.Float32() * scale, nil
+            scale, _ := GetAsFloat(args[0])
+            return rand.Float32() * float32(scale), nil
         }
         return rand.Float32(), nil
     }
@@ -680,7 +568,7 @@ func buildMathLib() {
     // Matrix and tensor operations
     slhelp["matmul"] = LibHelp{in: "matrix_a, matrix_b", out: "matrix", action: "Perform classic matrix multiplication on two 2‑D arrays."}
     stdlib["matmul"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("matmul", args, 2, "2", "any", "any"); !ok {
+        if ok, err := expect_args("matmul", args, 1, "2", "any", "any"); !ok {
             return nil, err
         }
 
@@ -768,7 +656,7 @@ func buildMathLib() {
 
     slhelp["dot"] = LibHelp{in: "a, b", out: "scalar_or_vector", action: "Compute inner product (dot product) of vectors or matrices."}
     stdlib["dot"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("dot", args, 2, "2", "any", "any"); !ok {
+        if ok, err := expect_args("dot", args, 1, "2", "any", "any"); !ok {
             return nil, err
         }
 
@@ -930,7 +818,6 @@ func buildMathLib() {
         return result, nil
     }
 
-    installNumericMathOverrides()
 }
 
 func num_min(a any, b any) any {

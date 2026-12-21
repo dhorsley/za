@@ -781,55 +781,6 @@ func buildInternalLib() {
         return nil, nil
     }
 
-    // Map operations
-    slhelp["merge"] = LibHelp{
-        in:     "map1, map2",
-        out:    "map",
-        action: "Deep merge two maps (same as | operator)",
-    }
-    stdlib["merge"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("merge", args, 1, "2", "map", "map"); !ok {
-            return nil, err
-        }
-        return deepMergeMaps(args[0].(map[string]any), args[1].(map[string]any)), nil
-    }
-
-    slhelp["intersect"] = LibHelp{
-        in:     "map1, map2",
-        out:    "map",
-        action: "Keep only keys present in both maps (same as & operator)",
-    }
-    stdlib["intersect"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("intersect", args, 1, "2", "map", "map"); !ok {
-            return nil, err
-        }
-        return intersectMaps(args[0].(map[string]any), args[1].(map[string]any)), nil
-    }
-
-    slhelp["difference"] = LibHelp{
-        in:     "map1, map2",
-        out:    "map",
-        action: "Keep keys from first map that are not in second map (same as - operator)",
-    }
-    stdlib["difference"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("difference", args, 1, "2", "map", "map"); !ok {
-            return nil, err
-        }
-        return differenceMaps(args[0].(map[string]any), args[1].(map[string]any)), nil
-    }
-
-    slhelp["symmetric_difference"] = LibHelp{
-        in:     "map1, map2",
-        out:    "map",
-        action: "Keep keys that exist in exactly one map (same as ^ operator)",
-    }
-    stdlib["symmetric_difference"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("symmetric_difference", args, 1, "2", "map", "map"); !ok {
-            return nil, err
-        }
-        return symmetricDifferenceMaps(args[0].(map[string]any), args[1].(map[string]any)), nil
-    }
-
     // Set predicate functions
     slhelp["is_subset"] = LibHelp{
         in:     "map1, map2",

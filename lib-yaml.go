@@ -42,7 +42,7 @@ func buildYamlLib() {
 
     slhelp["yaml_get"] = LibHelp{in: "data, path", out: "any", action: "Get value from YAML data using dot notation path (e.g., 'spec.containers[0].image')."}
     stdlib["yaml_get"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("yaml_get", args, 2, "2", "any", "string"); !ok {
+        if ok, err := expect_args("yaml_get", args, 1, "2", "any", "string"); !ok {
             return nil, err
         }
         data := args[0]
@@ -56,7 +56,7 @@ func buildYamlLib() {
 
     slhelp["yaml_set"] = LibHelp{in: "data, path, value", out: "any", action: "Set value in YAML data using dot notation path. Returns modified data."}
     stdlib["yaml_set"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("yaml_set", args, 3, "3", "any", "string", "any"); !ok {
+        if ok, err := expect_args("yaml_set", args, 1, "3", "any", "string", "any"); !ok {
             return nil, err
         }
         data := args[0]
@@ -71,7 +71,7 @@ func buildYamlLib() {
 
     slhelp["yaml_delete"] = LibHelp{in: "data, path", out: "any", action: "Delete value from YAML data using dot notation path. Returns modified data."}
     stdlib["yaml_delete"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("yaml_delete", args, 2, "2", "any", "string"); !ok {
+        if ok, err := expect_args("yaml_delete", args, 1, "2", "any", "string"); !ok {
             return nil, err
         }
         data := args[0]

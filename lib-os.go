@@ -740,7 +740,7 @@ func buildOsLib() {
 
     slhelp["user_add"] = LibHelp{in: "username[,options]", out: "bool", action: "Add a system user. Options: uid, gid, home, shell, groups, create_home."}
     stdlib["user_add"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("user_add", args, 3,
+        if ok, err := expect_args("user_add", args, 2,
             "2", "string", "map",
             "1", "string"); !ok {
             return nil, err
@@ -784,7 +784,7 @@ func buildOsLib() {
 
     slhelp["user_del"] = LibHelp{in: "username[,options]", out: "bool", action: "Remove a system user. Options: remove_home."}
     stdlib["user_del"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("user_del", args, 3,
+        if ok, err := expect_args("user_del", args, 2,
             "2", "string", "map",
             "1", "string"); !ok {
             return nil, err
@@ -823,7 +823,7 @@ func buildOsLib() {
 
     slhelp["group_add"] = LibHelp{in: "groupname[,options]", out: "bool", action: "Add a system group. Options: gid (auto-allocated if not provided)."}
     stdlib["group_add"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("group_add", args, 3,
+        if ok, err := expect_args("group_add", args, 2,
             "2", "string", "map",
             "1", "string"); !ok {
             return nil, err

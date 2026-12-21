@@ -154,4 +154,126 @@ catch err
     println "✗ wul with options failed:", err
 endtry
 
+# Test zero-argument legacy output for all HTML wrappers that support "0" variant
+println "\n--- Testing zero-argument HTML wrappers ---"
+
+try
+    result = wpage()
+    if result ~ "<HTML " and result ~ "</HTML>" and result ~ "<nil>"
+        println "✓ wpage() returns legacy zero-argument wrapper"
+    else
+        println "✗ wpage() returned:", result
+    endif
+    result = wbody()
+    if result ~ "<BODY " and result ~ "</BODY>" and result ~ "<nil>"
+        println "✓ wbody() returns legacy zero-argument wrapper"
+    else
+        println "✗ wbody() returned:", result
+    endif
+    result = whead()
+    if result ~ "<HEAD " and result ~ "</HEAD>" and result ~ "<nil>"
+        println "✓ whead() returns legacy zero-argument wrapper"
+    else
+        println "✗ whead() returned:", result
+    endif
+    result = wdiv()
+    if result ~ "<div " and result ~ "</div>" and result ~ "<nil>"
+        println "✓ wdiv() returns legacy zero-argument wrapper"
+    else
+        println "✗ wdiv() returned:", result
+    endif
+    result = wp()
+    if result ~ "<p " and result ~ "</p>" and result ~ "<nil>"
+        println "✓ wp() returns legacy zero-argument wrapper"
+    else
+        println "✗ wp() returned:", result
+    endif
+    result = wtable()
+    if result ~ "<table " and result ~ "</table>" and result ~ "<nil>"
+        println "✓ wtable() returns legacy zero-argument wrapper"
+    else
+        println "✗ wtable() returned:", result
+    endif
+    result = wthead()
+    if result ~ "<thead " and result ~ "</thead>" and result ~ "<nil>"
+        println "✓ wthead() returns legacy zero-argument wrapper"
+    else
+        println "✗ wthead() returned:", result
+    endif
+    result = wtbody()
+    if result ~ "<tbody " and result ~ "</tbody>" and result ~ "<nil>"
+        println "✓ wtbody() returns legacy zero-argument wrapper"
+    else
+        println "✗ wtbody() returned:", result
+    endif
+    result = wtr()
+    if result ~ "<tr " and result ~ "</tr>" and result ~ "<nil>"
+        println "✓ wtr() returns legacy zero-argument wrapper"
+    else
+        println "✗ wtr() returned:", result
+    endif
+    result = wth()
+    if result ~ "<th " and result ~ "</th>" and result ~ "<nil>"
+        println "✓ wth() returns legacy zero-argument wrapper"
+    else
+        println "✗ wth() returned:", result
+    endif
+    result = wtd()
+    if result ~ "<td " and result ~ "</td>" and result ~ "<nil>"
+        println "✓ wtd() returns legacy zero-argument wrapper"
+    else
+        println "✗ wtd() returned:", result
+    endif
+    result = wh1()
+    if result ~ "<h1 " and result ~ "</h1>" and result ~ "<nil>"
+        println "✓ wh1() returns legacy zero-argument wrapper"
+    else
+        println "✗ wh1() returned:", result
+    endif
+    result = wh2()
+    if result ~ "<h2 " and result ~ "</h2>" and result ~ "<nil>"
+        println "✓ wh2() returns legacy zero-argument wrapper"
+    else
+        println "✗ wh2() returned:", result
+    endif
+    result = wh3()
+    if result ~ "<h3 " and result ~ "</h3>" and result ~ "<nil>"
+        println "✓ wh3() returns legacy zero-argument wrapper"
+    else
+        println "✗ wh3() returned:", result
+    endif
+    result = wh4()
+    if result ~ "<h4 " and result ~ "</h4>" and result ~ "<nil>"
+        println "✓ wh4() returns legacy zero-argument wrapper"
+    else
+        println "✗ wh4() returned:", result
+    endif
+    result = wh5()
+    if result ~ "<h5 " and result ~ "</h5>" and result ~ "<nil>"
+        println "✓ wh5() returns legacy zero-argument wrapper"
+    else
+        println "✗ wh5() returned:", result
+    endif
+    result = wol()
+    if result ~ "<ol " and result ~ "</ol>" and result ~ "<nil>"
+        println "✓ wol() returns legacy zero-argument wrapper"
+    else
+        println "✗ wol() returned:", result
+    endif
+    result = wul()
+    if result ~ "<ul " and result ~ "</ul>" and result ~ "<nil>"
+        println "✓ wul() returns legacy zero-argument wrapper"
+    else
+        println "✗ wul() returned:", result
+    endif
+    result = wli()
+    if result ~ "<li " and result ~ "</li>" and result ~ "<nil>"
+        println "✓ wli() returns legacy zero-argument wrapper"
+    else
+        println "✗ wli() returned:", result
+    endif
+catch err
+    println "✗ zero-argument HTML wrapper test failed:", err
+endtry
+
 println "\n=== HTML Element Builder Tests Complete ==="

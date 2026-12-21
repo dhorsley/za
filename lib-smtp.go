@@ -340,7 +340,7 @@ func buildSmtpLib() {
 
     slhelp["email_process_template"] = LibHelp{in: "template, variables", out: "string", action: "Process email template by replacing placeholders with variable values."}
     stdlib["email_process_template"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("email_process_template", args, 2, "2", "string", "map"); !ok {
+        if ok, err := expect_args("email_process_template", args, 1, "2", "string", "map"); !ok {
             return nil, err
         }
 
@@ -360,7 +360,7 @@ func buildSmtpLib() {
 
     slhelp["email_add_header"] = LibHelp{in: "email_content, header_name, header_value", out: "string", action: "Add a new header to email content before the body."}
     stdlib["email_add_header"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("email_add_header", args, 3, "3", "string", "string", "string"); !ok {
+        if ok, err := expect_args("email_add_header", args, 1, "3", "string", "string", "string"); !ok {
             return nil, err
         }
 
@@ -412,7 +412,7 @@ func buildSmtpLib() {
 
     slhelp["email_remove_header"] = LibHelp{in: "email_content, header_name", out: "string", action: "Remove a specific header from email content."}
     stdlib["email_remove_header"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("email_remove_header", args, 2, "2", "string", "string"); !ok {
+        if ok, err := expect_args("email_remove_header", args, 1, "2", "string", "string"); !ok {
             return nil, err
         }
 

@@ -1967,10 +1967,6 @@ func buildWebLib() {
 
 }
 
-func post(loc string, valueMap any) ([]byte, bool) {
-	return postWithTimeout(loc, valueMap, webNoTimeoutOverride)
-}
-
 func postWithTimeout(loc string, valueMap any, timeoutMs int64) ([]byte, bool) {
 	var s []byte
 	vlist := url.Values{}
@@ -2004,10 +2000,6 @@ func postWithTimeout(loc string, valueMap any, timeoutMs int64) ([]byte, bool) {
 		return s, true
 	}
 	return []byte{}, false
-}
-
-func rawSend(method, url string, headers map[string]any, body string) ([]any, error) {
-	return rawSendWithTimeout(method, url, headers, body, webNoTimeoutOverride)
 }
 
 func rawSendWithTimeout(method, url string, headers map[string]any, body string, timeoutMs int64) ([]any, error) {

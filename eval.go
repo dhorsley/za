@@ -2681,11 +2681,13 @@ func vset(tok *Token, fs uint32, ident *[]Variable, name string, value any) {
     }
 
     if (*ident)[bin].ITyped {
-        if converted, convertOK := coerceTypedNumeric(value, (*ident)[bin].IKind); convertOK {
-            value = converted
+        kind := (*ident)[bin].IKind
+        if converted, convertOK := coerceTypedNumeric(value, kind); convertOK {
+            (*ident)[bin].IValue = converted
+            return
         }
         var ok bool
-        switch (*ident)[bin].IKind {
+        switch kind {
         case kdynamic:
             // Dynamic multi-dimensional type - use reflection for type checking
             if (*ident)[bin].IValue != nil {
@@ -2701,67 +2703,6 @@ func vset(tok *Token, fs uint32, ident *[]Variable, name string, value any) {
             if ok {
                 (*ident)[bin].IValue = value
             }
-        case kint:
-            _, ok = value.(int)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kint8:
-            _, ok = value.(int8)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kint16:
-            _, ok = value.(int16)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kint32:
-            _, ok = value.(int32)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kint64:
-            _, ok = value.(int64)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kuint:
-            _, ok = value.(uint)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kuint16:
-            _, ok = value.(uint16)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kuint32:
-            _, ok = value.(uint32)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kuint64:
-            _, ok = value.(uint64)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kbyte:
-            _, ok = value.(uint8)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kfloat:
-            _, ok = value.(float64)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-        case kfloat32:
-            _, ok = value.(float32)
-            if ok {
-                (*ident)[bin].IValue = value
-            }
-
         case kbigi:
             switch value.(type) {
             case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:

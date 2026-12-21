@@ -120,6 +120,21 @@ language changes
         `float32`, and `as_uint()` returns `uint`. Coverage:
         tests/numeric_types_test.go, za_tests/test_numeric_types.za.
 
+  * Hardened stdlib argument validation and Call() statement bounds handling.
+    - Consolidated all 26 numeric math handlers back into their original
+      `lib-math.go` definitions; removed the runtime override redirection and
+      duplicate registrations; its helper moved into `lib-math.go`.
+    - Corrected malformed `expect_args` recipe declarations across stdlib and
+      the TCP traceroute helper; `expect_args.go` runtime path unchanged.
+    - Added explicit zero-argument guards to HTML wrappers, preserving the
+      legacy default-build output instead of performing out-of-range reads.
+    - Guarded Call()/statement depth, construct-stack and capacity accesses
+      (`break`/`continue`, `endfor`/`endwhile`/`endcase`, `else`,
+      `case`/`is`/`has`/`contains`/`or`, loop/CASE nesting limits) and rejected
+      empty `ON ... DO` actions.
+    - test coverage: tests/expect_args_test.go recipe consistency audit and
+      za_tests/test_web_elements.za zero-argument wrapper checks.
+
 
 tooling changes
 ---------------

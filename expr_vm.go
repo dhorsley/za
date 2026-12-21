@@ -675,26 +675,14 @@ func (vm *ExprVM) storeLocal(bin uint64, name string, val any) {
 	}
 
 	if target.ITyped {
+		var ok bool
 		if converted, convertOK := coerceTypedNumeric(val, target.IKind); convertOK {
 			val = converted
+			ok = true
 		}
-		var ok bool
-		switch target.IKind {
-		case kint:
-			_, ok = val.(int)
-		case kint8:
-			_, ok = val.(int8)
-		case kint16:
-			_, ok = val.(int16)
-		case kint32:
-			_, ok = val.(int32)
-		case kint64:
-			_, ok = val.(int64)
-		case kfloat:
-			_, ok = val.(float64)
-		case kfloat32:
-			_, ok = val.(float32)
-		case kbool:
+		if !ok {
+			switch target.IKind {
+			case kbool:
 			_, ok = val.(bool)
 		case kuint:
 			_, ok = val.(uint)
@@ -769,8 +757,8 @@ func (vm *ExprVM) storeLocal(bin uint64, name string, val any) {
 					ok = true
 				}
 			}
+			}
 		}
-
 		if !ok {
 			panic(fmt.Errorf("invalid assignation : to type [%T] of [%T]", target.IValue, val))
 		}

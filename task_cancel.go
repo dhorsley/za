@@ -9,7 +9,6 @@ import (
 // taskCancelState is shared by an async task's goroutine, nested calls, and
 // cancel() callers. Cancellation is cooperative and idempotent.
 type taskCancelState struct {
-	ctx       context.Context
 	cancel    context.CancelFunc
 	mu        sync.Mutex
 	requested int32
@@ -17,8 +16,8 @@ type taskCancelState struct {
 	wake      chan struct{}
 }
 
-func newTaskCancelState(ctx context.Context, cancel context.CancelFunc) *taskCancelState {
-	return &taskCancelState{ctx: ctx, cancel: cancel, wake: make(chan struct{})}
+func newTaskCancelState(cancel context.CancelFunc) *taskCancelState {
+	return &taskCancelState{cancel: cancel, wake: make(chan struct{})}
 }
 
 func (s *taskCancelState) Request() bool {
@@ -40,10 +39,6 @@ func (s *taskCancelState) Request() bool {
 		s.cancel()
 	}
 	return true
-}
-
-func (s *taskCancelState) IsCancelled() bool {
-	return s != nil && atomic.LoadInt32(&s.canceled) == 1
 }
 
 func (s *taskCancelState) Done() <-chan struct{} {
