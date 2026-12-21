@@ -124,15 +124,9 @@ language changes
 tooling changes
 ---------------
 
-  * Build flags: default bounds checking retained (`-B` removed)
-    - Removed `-B` (disable bounds checking) from `build` `GCFLAGS`.
-    - Benchmarks against `-gcflags='-l=4'` vs `-gcflags='-B -l=4'` on
-      `eg/long_loop`, `eg/addition_loop`, a `while` loop, and a C-like `for`
-      loop showed no significant `-B` speedup (range roughly -3% to +1.4%;
-      `long_loop` was slower with `-B`).
-    - Added safe bundle archive extraction: path containment validation,
-      rejection of traversal/absolute paths and unsupported tar entry types,
-      clean EOF vs corrupt archive handling, and main-script path validation.
+  * Added safe bundle archive extraction: path containment validation,
+    rejection of traversal/absolute paths and unsupported tar entry types,
+    clean EOF vs corrupt archive handling, and main-script path validation.
     - test coverage: tests/bundle_extract_test.go
 
   * Added `-PP` evented profiling output.
