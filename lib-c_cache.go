@@ -372,6 +372,9 @@ func populateGlobalMapsFromCache(data *FFICacheData, alias string, fs uint32) er
     // enum_s has unexported fields, so we store EnumData and reconstruct using reflection
     if data.EnumsData != nil {
         for name, enumData := range data.EnumsData {
+            if isNativeStdEnumKey(name) {
+                continue
+            }
             reconstructed, err := reconstructEnum(enumData)
             if err != nil {
                 continue
@@ -383,6 +386,9 @@ func populateGlobalMapsFromCache(data *FFICacheData, alias string, fs uint32) er
     // Copy FFI structs
     if data.FFIStructs != nil {
         for name, structDef := range data.FFIStructs {
+            if isNativeStdStructKey(name) {
+                continue
+            }
             // Re-register restored structs as typed Za structs. registerStructInZa
             // only runs during a fresh parse, so without this a cache-loaded
             // module would lose struct-literal construction (uc_match_struct
@@ -461,6 +467,9 @@ func saveFFICache(cacheKey FFICacheKey, alias string) error {
     // Extract enum data using reflection (enum_s has unexported fields)
     enumsData := make(map[string]EnumData)
     for name, e := range enum {
+        if isNativeStdEnumKey(name) {
+            continue
+        }
         if e != nil {
             enumData, err := extractEnumData(e)
             if err != nil {

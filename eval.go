@@ -310,9 +310,18 @@ func (p *leparser) dparse(prec int8, skip bool) (left any, err error) {
         left = interpolate(p.namespace, p.fs, p.ident, (*ct).tokText)
     case Identifier:
         // std:: namespace bypass: if this identifier is "std" and next token is ::,
-        // don't try to resolve "std" as a variable. Let the :: handler build the full name.
+        // don't try to resolve "std" as a variable. Native constants, native enum
+        // members and unresolved qualified names are handled in this dedicated
+        // path so generic namespace/dot/function resolution stays unchanged.
         if ct.tokText == "std" && p.peek().tokType == SYM_DoubleColon {
-            left = ct.tokText
+            cur := int(p.pos)
+            if cur+3 < int(p.len) && p.tokens[cur+3].tokType == LParen {
+                left = ct.tokText
+            } else if val, handled := p.tryHandleStdQualified(); handled {
+                left = val
+            } else {
+                left = ct.tokText
+            }
         } else {
             left, err = p.identifier(ct)
             if err != nil {
@@ -400,17 +409,24 @@ binloop1:
             // pf("  (eval) namespacing, next token %v at %d\n",token.tokText,p.pos)
             if p.pos == p.namespace_pos+1 {
                 p.namespacing = false
-                left = p.prev2.tokText + "::" + token.tokText
+                sourceNS := p.prev2.tokText
+                left = sourceNS + "::" + token.tokText
+                canonicalNS, nsOK := canonicalNamespaceForSourceFrom(sourceNS, p.namespace)
+                if !nsOK {
+                    panic(fmt.Errorf("'%s' is uninitialised.", left))
+                }
+                // Keep the source spelling in left for diagnostics/function-call
+                // resolution; use canonicalNS only for internal key lookups.
                 // pf("  (eval) completed namespace -> %#v at pos %d\n",left,p.pos)
 
-				if v, ok := lookupStaticInNamespace(p.prev2.tokText, token.tokText, p.staticState); ok {
+				if v, ok := lookupStaticInNamespace(canonicalNS, token.tokText, p.staticState); ok {
 					left = v.IValue
 					continue
 				}
 
                 // Check if this is a module constant
                 moduleConstantsLock.RLock()
-                if constMap, exists := moduleConstants[p.prev2.tokText]; exists {
+                if constMap, exists := moduleConstants[canonicalNS]; exists {
                     if val, found := constMap[token.tokText]; found {
                         moduleConstantsLock.RUnlock()
                         left = val
@@ -418,6 +434,17 @@ binloop1:
                     }
                 }
                 moduleConstantsLock.RUnlock()
+
+                // A qualified name is only an intermediate value when followed
+                // by a function call or member access. Otherwise it must have
+                // resolved to a static/module constant above.
+                nextTok := EOF
+                if p.pos+1 < p.len {
+                    nextTok = p.tokens[p.pos+1].tokType
+                }
+                if nextTok != LParen && nextTok != SYM_DOT {
+                    panic(fmt.Errorf("'%s' is uninitialised.", left))
+                }
 
                 continue
             }
@@ -1347,22 +1374,47 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
 
     name := left.(string)
     isStruct := false
+    var stdFn ExpressionFunction
+    categoryActive := false
+    categoryFnFound := false
 
     // Special handling for C library namespaces: check if it's a C function first
     // This prevents struct constructors from shadowing C functions (e.g., c::stat)
     isCLibFunction := false
     if str.Contains(name, "::") {
         parts := str.SplitN(name, "::", 2)
-        if len(parts) == 2 && isCFunction(parts[0], parts[1]) {
-            isCLibFunction = true
+        if len(parts) == 2 {
+            if parts[0] == "std" {
+                // Resolve standard-library calls once through the existing
+                // qualified-name path, avoiding struct/user/C lookups below.
+                if fn, ok := stdlib[parts[1]]; ok {
+                    stdFn = fn
+                }
+            } else if canonical, ok := moduleAliasCanonical(parts[0]); ok {
+                if canonical != parts[0] {
+                    name = canonical + "::" + parts[1]
+                    parts[0] = canonical
+                }
+            } else if isReleasedModuleCanonical(parts[0]) && p.namespace != parts[0] {
+                panic(fmt.Errorf("'%s' is uninitialised.", parts[0]))
+            } else if cat := activeStdCategory(parts[0]); cat != nil {
+                categoryActive = true
+                if canonical, ok := cat.structs[parts[1]]; ok {
+                    name = canonical
+                } else if _, ok := cat.functions[parts[1]]; ok {
+                    categoryFnFound = true
+                }
+            } else if isCFunction(parts[0], parts[1]) {
+                isCLibFunction = true
+            }
         }
     }
 
     // filter for enabling struct type names here:
-    // But skip struct check if this is a C library function
+    // But skip struct check if this is a C library function or std:: call
     structvalues := []any{}
     found := false
-    if !isCLibFunction {
+    if !isCLibFunction && stdFn == nil && !categoryFnFound {
         // Resolve struct name through use_chain
         resolvedName := uc_match_struct(name)
         lookupName := name
@@ -1375,14 +1427,14 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
             // Fallback to exact lookup
             structvalues, found = structmaps[name]
         }
+        structmapslock.RUnlock()
         if found || name == "anon" {
             isStruct = true
         }
-        structmapslock.RUnlock()
     }
     // end-struct-filter
 
-    if !isStruct {
+    if !isStruct && stdFn == nil {
         // filter for functions here
         var isFunc bool
         bareName := name
@@ -1409,18 +1461,26 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
         // Check user-defined functions first (allow shadowing stdlib)
         isFunc = fnlookup.lmexists(name)
 
-        // Fallback to stdlib using the bare name (stdlib functions have no prefix)
-        // Note: for std:: prefixed names, keep the prefix so callFunctionExt
-        // can bypass use chain shadowing via the std:: guard.
         if !isFunc {
-            _, isFunc = stdlib[bareName]
-            if isFunc && !str.HasPrefix(name, "std::") {
-                name = bareName
+            if categoryActive {
+                if categoryFnFound {
+                    isFunc = true
+                } else {
+                    panic(fmt.Errorf("'%v' is not a function", name))
+                }
+            } else {
+                // Fallback to stdlib using the bare name (stdlib functions have no prefix)
+                // Note: for std:: prefixed names, keep the prefix so callFunctionExt
+                // can bypass use chain shadowing via the std:: guard.
+                _, isFunc = stdlib[bareName]
+                if isFunc && !str.HasPrefix(name, "std::") {
+                    name = bareName
+                }
             }
         }
 
         // Check for C functions as fallback (before panic)
-        if !isFunc {
+        if !isFunc && !categoryActive {
             if namespace := FindCFunction(name); namespace != "" {
                 isFunc = true
             }
@@ -1466,8 +1526,11 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
     if isStruct {
 
         var t Variable
-
+        var nativeType reflect.Type
         if len(arg_names) > 0 {
+            if len(name) >= 5 && name[0] == 's' && name[1] == 't' && name[2] == 'd' && name[3] == ':' && name[4] == ':' {
+                nativeType, _ = lookupStdNativeStructType(name)
+            }
 
             // enforce initial case
             for i, an := range arg_names {
@@ -1522,8 +1585,12 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
                         for j := 0; j < len(structvalues); j += 4 {
                             if structvalues[j].(string) == arg_names[i] {
                                 fieldType := structvalues[j+1].(string)
-                                // Skip type check for "any" and "mixed" types - they accept any value
-                                if fieldType != "any" && fieldType != "mixed" {
+                                if nativeType != nil {
+                                    if err := validateNativeStructNamedField(nativeType, name, arg_names[i], fieldType, iargs[i]); err != nil {
+                                        panic(err)
+                                    }
+                                } else if fieldType != "any" && fieldType != "mixed" {
+                                    // Skip type check for "any" and "mixed" types - they accept any value
                                     if Typemap[fieldType] != reflect.TypeOf(iargs[i]) {
                                         panic(fmt.Errorf("type mismatch in named field '%s', should be %v", arg_names[i], structvalues[j+1]))
                                     }
@@ -1551,7 +1618,7 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
             }
         }
 
-        err := fillStruct(&t, structvalues, Typemap, false, arg_names)
+        err := fillStructForName(&t, structvalues, name, false, arg_names)
         if err != nil {
             panic(err)
         }
@@ -1589,6 +1656,15 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
         }
     }
 
+    if stdFn != nil {
+        p.std_call = true
+        res, err := stdFn(p.namespace, p.fs, p.ident, iargs...)
+        if err != nil {
+            panic(fmt.Errorf("%+v\n", err))
+        }
+        return res, nil
+    }
+
     // pf("entering cfe with %s args:%#v arg_names:%#v\n",name,iargs,arg_names)
     res, _, _, err := p.callFunctionExt(p.fs, p.ident, name, false, nil, "", arg_names, iargs)
     if err != nil {
@@ -1615,6 +1691,15 @@ func (p *leparser) reference(mut bool) any {
 
     // Get the correct binding index for the full name
     bin := bind_int(p.fs, fullName)
+
+    if mut && str.HasPrefix(fullName, "std::") {
+        if _, ok := lookupStdNativeConstant(fullName[5:]); ok {
+            panic(fmt.Errorf("cannot pass const binding '%s' as mut", fullName))
+        }
+        if err := nativeStdEnumWriteError("std", fullName[5:]); err != nil {
+            panic(fmt.Errorf("cannot pass native standard-library enum '%s' as mut", fullName))
+        }
+    }
 
     if mut {
         // First check if variable exists in local scope
@@ -2312,6 +2397,119 @@ func (p *leparser) command() string {
 
 }
 
+func (p *leparser) tryHandleStdCategoryQualified(category string) (any, bool) {
+	cur := int(p.pos)
+	if cur+2 >= int(p.len) || p.tokens[cur+2].tokType != Identifier {
+		return nil, false
+	}
+	name := p.tokens[cur+2].tokText
+	afterPos := cur + 3
+	var afterType int64 = EOF
+	if afterPos < int(p.len) {
+		afterType = p.tokens[afterPos].tokType
+	}
+	if afterType == LParen {
+		return nil, false
+	}
+	cat := activeStdCategory(category)
+	if cat == nil {
+		return nil, false
+	}
+	if afterType == SYM_DOT {
+		fullName, exists := cat.enums[name]
+		if !exists {
+			panic(fmt.Errorf("'%s::%s' is uninitialised.", category, name))
+		}
+		globlock.RLock()
+		enumDef, exists := enum[fullName]
+		memberPos := afterPos + 1
+		memberName := ""
+		if exists && memberPos < int(p.len) && p.tokens[memberPos].tokType == Identifier {
+			memberName = p.tokens[memberPos].tokText
+		}
+		var val any
+		foundMember := false
+		if exists && memberName != "" {
+			val, foundMember = enumDef.members[memberName]
+		}
+		globlock.RUnlock()
+		if !exists || memberName == "" {
+			return nil, false
+		}
+		for p.pos < int16(memberPos) {
+			p.next()
+		}
+		if !foundMember {
+			return nil, true
+		}
+		return val, true
+	}
+	if val, ok := cat.constants[name]; ok {
+		for p.pos < int16(cur+2) {
+			p.next()
+		}
+		return val, true
+	}
+	panic(fmt.Errorf("'%s::%s' is uninitialised.", category, name))
+}
+
+func (p *leparser) tryHandleStdQualified() (any, bool) {
+	cur := int(p.pos)
+	if cur+2 >= int(p.len) || p.tokens[cur+2].tokType != Identifier {
+		return nil, false
+	}
+	name := p.tokens[cur+2].tokText
+	afterPos := cur + 3
+	var afterType int64 = EOF
+	if afterPos < int(p.len) {
+		afterType = p.tokens[afterPos].tokType
+	}
+
+	// Function calls keep the existing generic qualified-call path.
+	if afterType == LParen {
+		return nil, false
+	}
+
+	// Native std::Enum.member: consume the complete qualified member expression.
+	if afterType == SYM_DOT {
+		fullName := "std::" + name
+		globlock.RLock()
+		enumDef, exists := enum[fullName]
+		memberPos := afterPos + 1
+		memberName := ""
+		if exists && memberPos < int(p.len) && p.tokens[memberPos].tokType == Identifier {
+			memberName = p.tokens[memberPos].tokText
+		}
+		var val any
+		foundMember := false
+		if exists && memberName != "" {
+			val, foundMember = enumDef.members[memberName]
+		}
+		globlock.RUnlock()
+		if !exists || memberName == "" {
+			// Preserve existing qualified dot handling (e.g. std::ex fallback).
+			return nil, false
+		}
+		for p.pos < int16(memberPos) {
+			p.next()
+		}
+		if !foundMember {
+			return nil, true
+		}
+		return val, true
+	}
+
+	// Any other non-call/non-member std::name must resolve to a native
+	// constant; otherwise it is an unresolved qualified identifier.
+	if val, ok := lookupStdNativeConstant(name); ok {
+		for p.pos < int16(cur+2) {
+			p.next()
+		}
+		return val, true
+	}
+	panic(fmt.Errorf("'std::%s' is uninitialised.", name))
+}
+
 func (p *leparser) identifier(token *Token) (any, error) {
 
     // pf("(identifier) got token -> %#v)\n", token)
@@ -2331,10 +2529,25 @@ func (p *leparser) identifier(token *Token) (any, error) {
     case subtypeUser,subtypeCUser:
         return token.tokText, nil
     }
+    nextTokType := int64(EOF)
+    if p.pos+1 < p.len {
+        nextTokType = p.tokens[p.pos+1].tokType
+    }
+    if nextTokType == SYM_DoubleColon {
+        if activeStdCategory(token.tokText) != nil {
+            if int(p.pos)+3 < int(p.len) && p.tokens[p.pos+3].tokType == LParen {
+                return token.tokText, nil
+            }
+            if val, handled := p.tryHandleStdCategoryQualified(token.tokText); handled {
+                return val, nil
+            }
+            return token.tokText, nil
+        }
+    }
     // pf("(identifier) reached past subtype check.\n")
 
     // filter for functions here. this also sets the subtype for funcs defined late.
-    if p.pos+1 != p.len && p.tokens[p.pos+1].tokType == LParen {
+    if nextTokType == LParen {
         if _, isFunc := stdlib[token.tokText]; !isFunc {
             // pf("(identifier) inside isFunc? check. not a standard library function '%s'\n", token.tokText)
             var useName string
@@ -2395,6 +2608,11 @@ func (p *leparser) identifier(token *Token) (any, error) {
         // The namespace is in p.tokens[p.pos-2].tokText
         if p.pos >= 2 {
             namespaceName := p.tokens[p.pos-2].tokText
+			canonicalNS, nsOK := canonicalNamespaceForSourceFrom(namespaceName, p.namespace)
+			if !nsOK {
+				panic(fmt.Errorf("'%s::%s' is uninitialised.", namespaceName, token.tokText))
+			}
+			namespaceName = canonicalNS
 			if v, ok := lookupStaticInNamespace(namespaceName, token.tokText, p.staticState); ok {
 				return v.IValue, nil
 			}
@@ -2468,8 +2686,8 @@ func (p *leparser) identifier(token *Token) (any, error) {
         return val, nil
     }
 
-    // permit module names
-    if modlist[token.tokText] == true {
+    // permit module names (including active public module aliases)
+    if isPublicModuleOrLegacyNamespace(token.tokText) || (p.namespace == token.tokText && isManagedNamespaceCanonical(token.tokText)) {
         // pf("(eval) permitting mod name %s\n",token.tokText)
         return nil, nil
     }
@@ -2525,6 +2743,9 @@ func (p *leparser) identifier(token *Token) (any, error) {
                 }
             }
         }
+    }
+    if canonical, ok := canonicalStdCategoryStructName(sname); ok {
+        sname = canonical
     }
     // Resolve struct name through use_chain
     resolvedName := uc_match_struct(sname)
@@ -3877,6 +4098,10 @@ func (p *leparser) wrappedEval(lfs uint32, lident *[]Variable, fs uint32, rident
     hasComma := false
     var newEval []Token
     var err error
+    var exceptionBefore uintptr
+    if fs < uint32(len(calltable)) {
+        exceptionBefore = uintptr(atomic.LoadPointer(&calltable[fs].activeException))
+    }
 
     if len(tks) == 2 {
         switch tks[1].tokType {
@@ -3998,6 +4223,14 @@ floop1:
     }
 
     if expr.assign {
+        if fs < uint32(len(calltable)) {
+            exceptionNow := uintptr(atomic.LoadPointer(&calltable[fs].activeException))
+            if exceptionNow != 0 && exceptionNow != exceptionBefore {
+                expr.assign = false
+                expr.result = nil
+                return expr
+            }
+        }
         // pf("[#4]Assigning : lfs %d rfs %d toks->%+v[#-]\n",lfs,fs,tks)
         // pf("[#5]This expression box result address -> %v\n",&expr.result)
         p.doAssign(lfs, lident, fs, rident, tks, &expr, eqPos, hasComma)

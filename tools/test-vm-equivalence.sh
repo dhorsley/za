@@ -19,6 +19,9 @@ else
         "$ROOT/za_tests/test_locks.za"
         "$ROOT/za_tests/test_cancel.za"
         "$ROOT/za_tests/test_ffi_bounds.za"
+        "$ROOT/za_tests/test_std_namespace.za"
+        "$ROOT/za_tests/test_category_collision.za"
+        "$ROOT/za_tests/test_namespace_reassign.za"
     )
 fi
 TIMEOUT_SECS="${ZA_EQUIV_TIMEOUT:-60}"
@@ -37,8 +40,8 @@ trap 'rm -rf "$tmp"' EXIT
 failed=0
 for f in "${files[@]}"; do
     name=$(basename "$f")
-    timeout --kill-after=5 "$TIMEOUT_SECS" env -u ZA_BYTECODE "$ZA" "$f" >"$tmp/$name.vm" 2>&1; rc_vm=$?
-    timeout --kill-after=5 "$TIMEOUT_SECS" env ZA_BYTECODE=0 "$ZA" "$f" >"$tmp/$name.interp" 2>&1; rc_int=$?
+    timeout --kill-after=5 "$TIMEOUT_SECS" env -u ZA_BYTECODE "$ZA" -a "$f" >"$tmp/$name.vm" 2>&1; rc_vm=$?
+    timeout --kill-after=5 "$TIMEOUT_SECS" env ZA_BYTECODE=0 "$ZA" -a "$f" >"$tmp/$name.interp" 2>&1; rc_int=$?
     # Drop ANSI escapes so colour/formatting differences do not create noise.
     sed -E 's/\x1B\[[0-9;?]*[ -\/]*[@-~]//g' "$tmp/$name.vm" >"$tmp/$name.vm.clean"
     sed -E 's/\x1B\[[0-9;?]*[ -\/]*[@-~]//g' "$tmp/$name.interp" >"$tmp/$name.interp.clean"

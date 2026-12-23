@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"io/ioutil"
 	"math/rand"
@@ -1346,19 +1345,6 @@ func buildWebLib() {
 	// listenandserve always fires off a server we don't fully control. The Serve() part returns a non-nil
 	// error under all circumstances. We'll have track handles against ip/port here.
 
-	slhelp["net_interfaces"] = LibHelp{in: "", out: "device_string", action: "newline separated list of device names."}
-	stdlib["net_interfaces"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("net_interfaces", args, 0); !ok {
-			return nil, err
-		}
-		i, _ := net.Interfaces()
-		a := ""
-		for _, v := range i {
-			a = a + v.Name + "\n"
-		}
-		return a[:len(a)-1], nil
-	}
-
 	slhelp["web_display"] = LibHelp{in: "", out: "", action: "Show configured request routing."}
 	stdlib["web_display"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("web_display", args, 0); !ok {
@@ -1572,22 +1558,6 @@ func buildWebLib() {
 		delete(web_handles, uid)
 		weblock.Unlock()
 		return true, nil
-	}
-
-	slhelp["html_escape"] = LibHelp{in: "string", out: "string", action: "Converts HTML special characters to ampersand values."}
-	stdlib["html_escape"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("html_escape", args, 1, "1", "string"); !ok {
-			return nil, err
-		}
-		return html.EscapeString(args[0].(string)), nil
-	}
-
-	slhelp["html_unescape"] = LibHelp{in: "string", out: "string", action: "Converts a string containing ampersand values to include HTML special characters."}
-	stdlib["html_unescape"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("html_unescape", args, 1, "1", "string"); !ok {
-			return nil, err
-		}
-		return html.UnescapeString(args[0].(string)), nil
 	}
 
 	slhelp["web_serve_up"] = LibHelp{in: "handle", out: "bool", action: "Checks if a web server is still running."}

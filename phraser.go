@@ -3,6 +3,7 @@ package main
 import (
     "context"
     "fmt"
+    "os"
     str "strings"
     "sync"
     "time"
@@ -10,6 +11,131 @@ import (
 
 // func space to source file name mappings
 var fileMap sync.Map
+
+// Diagnostic -L support: report source uses of canonical long standard-library
+// function names that have shorter category-local aliases.
+var aliasLintEnabled bool
+var legacyAliasCollector *[]string
+var legacyAliasScanAliases map[string]string
+var legacyAliasScanModules map[string]struct{}
+var legacyAliasWarned map[string]struct{}
+
+func initLegacyAliasScanner() {
+    snap := currentUseSnapshot()
+    legacyAliasScanAliases = make(map[string]string, len(snap.categoryAliases))
+    for public, canonical := range snap.categoryAliases {
+        legacyAliasScanAliases[public] = canonical
+    }
+    legacyAliasScanModules = make(map[string]struct{}, len(snap.moduleAliases)+len(modlist))
+    for public := range snap.moduleAliases {
+        legacyAliasScanModules[public] = struct{}{}
+    }
+    for alias := range modlist {
+        legacyAliasScanModules[alias] = struct{}{}
+    }
+    legacyAliasWarned = make(map[string]struct{})
+}
+
+func legacyAliasCategoryForToken(name string) string {
+    if legacyAliasScanAliases == nil {
+        return ""
+    }
+    snap := currentUseSnapshot()
+    if _, shadowed := snap.moduleAliases[name]; shadowed {
+        return ""
+    }
+    if _, shadowed := legacyAliasScanModules[name]; shadowed {
+        return ""
+    }
+    if modlist[name] {
+        return ""
+    }
+    return legacyAliasScanAliases[name]
+}
+
+func warnLegacyAlias(file string, line int, oldForm, replacement string) {
+    key := fmt.Sprintf("%s:%d:%s->%s", file, line, oldForm, replacement)
+    if _, seen := legacyAliasWarned[key]; seen {
+        return
+    }
+    legacyAliasWarned[key] = struct{}{}
+    if legacyAliasCollector != nil {
+        *legacyAliasCollector = append(*legacyAliasCollector, fmt.Sprintf("line %d: warning: legacy long name '%s' will eventually be deprecated; use '%s' instead.", line, oldForm, replacement))
+        return
+    }
+    fmt.Fprintf(os.Stderr, "%s:%d: warning: legacy long name '%s' will eventually be deprecated; use '%s' instead.\n", file, line, oldForm, replacement)
+}
+
+func lintLegacyAliasPhrase(tokens []Token, lmv uint32, line int) {
+    if len(tokens) == 0 {
+        return
+    }
+    // Track source-local category alias reassignments so usages after
+    // `namespace old as new` suggest the new public alias.
+    if tokens[0].tokType == C_Lib || tokens[0].tokType == C_Define {
+        return
+    }
+    if tokens[0].tokType == C_Module {
+        for i := 1; i+1 < len(tokens); i++ {
+            if tokens[i].tokType == C_As && tokens[i+1].tokType == Identifier {
+                legacyAliasScanModules[tokens[i+1].tokText] = struct{}{}
+                break
+            }
+        }
+        return
+    }
+    if len(tokens) >= 4 && tokens[0].tokType == C_Namespace && tokens[2].tokType == C_As {
+        oldName := tokens[1].tokText
+        newName := tokens[3].tokText
+        canonical := legacyAliasCategoryForToken(oldName)
+        if canonical == "" {
+            if _, isCategory := stdCategories[oldName]; isCategory {
+                canonical = oldName
+            }
+        }
+        if canonical != "" && newName != "" {
+            for public, c := range legacyAliasScanAliases {
+                if c == canonical {
+                    delete(legacyAliasScanAliases, public)
+                }
+            }
+            legacyAliasScanAliases[newName] = canonical
+        }
+        return
+    }
+
+    file := "<input>"
+    if v, ok := fileMap.Load(lmv); ok {
+        if s, ok := v.(string); ok && s != "" {
+            file = s
+        }
+    }
+    for i := 0; i < len(tokens); i++ {
+        tok := tokens[i]
+        if i+2 < len(tokens) && tokens[i+1].tokType == SYM_DoubleColon && tokens[i+2].tokType == Identifier {
+            if spec, ok := stdCategoryAliasTargets[tokens[i+2].tokText]; ok {
+                ns := tok.tokText
+                if ns == "std" {
+                    warnLegacyAlias(file, line, "std::"+spec.target, spec.category+"::"+spec.alias)
+                    i += 2
+                    continue
+                }
+                if canonical := legacyAliasCategoryForToken(ns); canonical == spec.category {
+                    warnLegacyAlias(file, line, ns+"::"+spec.target, ns+"::"+spec.alias)
+                    i += 2
+                    continue
+                }
+            }
+        }
+        if tok.tokType == Identifier && i+1 < len(tokens) && tokens[i+1].tokType == LParen {
+            if spec, ok := stdCategoryAliasTargets[tok.tokText]; ok {
+                if i == 0 || (tokens[i-1].tokType != SYM_DoubleColon && tokens[i-1].tokType != SYM_DOT && tokens[i-1].tokType != C_Define && tokens[i-1].tokType != C_Lib) {
+                    warnLegacyAlias(file, line, tok.tokText, spec.category+"::"+spec.alias)
+                }
+            }
+        }
+    }
+}
 
 // global binding list - populated during phrasing
 var bindings = make([]map[string]uint64, SPACE_CAP)
@@ -446,6 +572,9 @@ func phraseParse(ctx context.Context, fs string, input string, start int, lineOf
             }
 
             phrase.SourceLine = curLine
+            if (aliasLintEnabled || legacyAliasCollector != nil) && phrase.TokenCount > 0 {
+                lintLegacyAliasPhrase(phrase.Tokens, lmv, int(curLine)+1)
+            }
             lstart = pos
 
             if tokenType == EOL {

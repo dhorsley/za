@@ -8,6 +8,132 @@ CHANGE LOG
 language changes
 ----------------
 
+  * Native standard-library constants and enums in `std::`
+    - Added production native scalar constants under the reserved `std::`
+      namespace: `math::PI`, `math::E`, `math::TAU`, `math::PHI`, `math::LN2`,
+      `math::LN10`, `math::SQRT2`, `date::MS_PER_SECOND`,
+      `date::MS_PER_MINUTE`, `date::MS_PER_HOUR`, `date::MS_PER_DAY`,
+      `date::NS_PER_MILLISECOND`, and `date::NS_PER_SECOND`.
+    - Added production native enums `file::FileMode` (string modes),
+      `file::FileLock`, `web::HttpMethod`, and `sum::S3SumError` (integer
+      checksum error codes). Constants are immutable (assignment, compound
+      assignment, `unset`, and `mut` are rejected). Native enums reuse existing
+      enum storage, ordering, `enum_names`/`enum_all`, member access, and
+      exhaustive `CASE` behavior.
+    - Added registration-time validation for names, scalar values, duplicates,
+      stdlib function collisions, and enum overwrite/cache protections.
+    - Unresolved qualified names that are not followed by a call or member
+      access now raise `'name' is uninitialised` instead of evaluating to a
+      literal string.
+    - Removed the initial validation-only symbols (`TEST_INT`, `TEST_STRING`,
+      `TEST_BOOL`, `TestEnum`) and their category aliases.
+    - Native library enum mutation targets are rejected cleanly for direct and
+      compound assignment, `unset`, and `mut`.
+    - Existing help/completion/LSP surfaces remain unchanged and do not
+      enumerate native `std::` symbols (documented tooling limitation).
+    - test coverage: `tests/static_const_test.go`,
+      `za_tests/test_std_namespace.za`, and interpreter/VM equivalence for the
+      `std::` namespace test.
+
+  * Native Go structs in the `std::` namespace
+    - Registered `std::UserInfo`, `std::GroupInfo`, and the `s3sum()` result
+      `std::S3SumResult` (`sum::S3SumResult`) using the existing Za struct
+      metadata and reflection mechanisms while preserving native Go type
+      identity during construction and manipulation.
+    - Native fields are mapped explicitly rather than by Go export visibility
+      (Za has no private/public distinction); `std::S3SumResult` exposes the
+      documented `.sum`, `.err`, and `.headers` fields.
+    - Supports positional and named-field construction, field read/write,
+      whole-struct copying, typed declarations and parameters, collection
+      storage/mutation, `s2m`/`m2s`, and existing `kind()` reporting.
+    - Added `map[string]string` as a supported native struct field type,
+      including conversion from Za map literals.
+    - Registration validates field types and rejects collisions, and prevents C
+      FFI/cache registration from overwriting native struct entries.
+    - test coverage: `za_tests/test_std_namespace.za`,
+      `tests/static_const_test.go`.
+
+  * Standard-library category namespaces
+    - Existing standard-library categories are callable as namespaces, e.g.
+      `math::abs`, `string::upper`, `math::pi()`, `db::db_query`.
+    - Preserves unqualified and `std::` access and existing function aliases.
+    - Category namespaces are independent scopes; duplicate function names are
+      tracked per category and rejected within the same category.
+    - Native constants, enums and structs are exposed through owning categories
+      (`math::PI`, `sum::S3SumError`, `os::UserInfo`, `sum::S3SumResult`)
+      without duplicating canonical `std::` identity.
+    - Category/source corrections: `html_escape`/`html_unescape` belong to
+      `html` and `net_interfaces` belongs to `network`; old `web::` qualified
+      paths remain available as compatibility entries. `error_source_line_numbers`
+      and `error_style` are included in `error`.
+    - Documentation, syntax highlighter classification, and
+      `tools/funpages/**` template headers were updated for the moved members.
+    - Existing module/C namespace aliases take precedence over category names.
+    - Category tooling metadata remains unchanged (help/completion/LSP do not
+      separately enumerate category aliases).
+    - test coverage: `za_tests/test_std_namespace.za`,
+      `za_tests/test_category_collision.za`, `tests/static_const_test.go`.
+
+  * Namespace alias reassignment
+    - Added `namespace old as new` during top-level initialization for loaded Za
+      module namespaces and standard-library category namespaces.
+    - Reassignment changes only the single public alias; canonical namespace
+      identity, functions, static scopes, constants, enums, structs, and current
+      execution namespace are preserved. The old alias is released.
+    - Existing USE-chain entries are updated to the new alias, and category
+      alias enum access is kept in sync.
+    - Validation rejects reserved, duplicate, unknown, self, and C/FFI alias
+      targets; C/FFI namespace reassignment is explicitly unsupported.
+    - test coverage: `za_tests/test_namespace_reassign.za`,
+      `tests/static_const_test.go`.
+
+  * Explicit category-local standard-library function aliases
+    - Added 181 explicit shortened aliases across db, cron, date, error, file,
+      gzip, html, image, ini, metrics, network, pcre, smtp, sum, tui, uuid,
+      web, yaml, and zip. Existing aliases (`db::query`, `tui::box`,
+      `tui::screen`, `tui::menu`, `tui::progress`, `gzip::compress`,
+      `gzip::decompress`, `smtp::send`) remain included.
+    - Aliases are category-local and registered directly to canonical handlers;
+      canonical names, unqualified access, and `std::` access remain unchanged.
+      All mappings are explicit static entries; no automatic prefix stripping
+      is performed.
+    - Validation rejects category/function, native-symbol, reserved-name,
+      duplicate, and alias-chain collisions. Ten explicitly approved aliases
+      (`html::head`, `html::table`, `html::tr`, `pcre::match`, `pcre::filter`,
+      `pcre::replace`, `tui::table`, `web::head`, `yaml::delete`, `zip::remove`)
+      may share spelling with unqualified flat functions while remaining
+      separate through category qualification.
+    - Categories with no redundant naming (array, auth, conversion, internal,
+      list, map, math, notify, os, package, string, system, ffi) remain
+      unchanged; `file` only shortens mode/size/read/write and `email_*` remains
+      in `smtp`.
+    - test coverage: `za_tests/test_std_namespace.za`,
+      `tests/static_const_test.go`, and documentation/highlighter metadata.
+
+  * `-L` legacy long-name diagnostics
+    - Added `za -L` to scan the main script and loaded modules for uses of
+      canonical standard-library long names that have shorter category-local
+      aliases.
+    - `-L` writes immediate stderr diagnostics with file and line.
+    - `-zz` automatically includes line-numbered legacy long-name warnings in
+      each parsed file/module JSON entry's `warnings` array.
+    - Warnings note eventual deprecation and suggest the shorter alias; bare,
+      `std::`, category-qualified, and reassigned-category forms are handled.
+
+  * Assertion, try/catch and namespace-resolution fixes
+    - `-a` assertion parsing now respects nested `()`, `[]` and `{}` delimiters,
+      so commas inside list/map literals no longer split conditions/messages.
+    - Failed expression assignments inside `try` blocks no longer write a
+      partial value to the target in interpreter or VM mode.
+    - Fixed category-vs-C namespace precedence when a loaded C module alias
+      shares a category name.
+    - Reduced VM assignment hot-path overhead by reporting exception conversion
+      directly from `runExprVM` instead of loading `activeException` atomics
+      before/after every assignment; added a fast path in `scopeForNamespace`
+      for namespaces without module aliases.
+    - test coverage: assertion-enabled VM/interpreter parity and Stage 1–5
+      script tests with `-a`.
+
   * Removed `uses` clause from try blocks.
     - Try blocks now execute in the parent variable scope transparently.
     - all reads and writes operate on the parent ident directly. This eliminates

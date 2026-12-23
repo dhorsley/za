@@ -49,7 +49,7 @@ func showIdent(ident *[]Variable) {
 // Returns (result, error). Used for IF conditions.
 func evalExprOrVM(bc *phraseBytecode, tokens []Token, parser *leparser, ifs uint32, ident *[]Variable, sourceLine int16, label string) (any, error) {
 	if bc != nil && bc.compiled && !bc.isAssign {
-		result, err := runExprVM(bc.code, bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
+		result, err, _ := runExprVM(bc.code, bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d %s error: %v\n", ifs, sourceLine, label, err)
@@ -66,7 +66,7 @@ func evalExprOrVM(bc *phraseBytecode, tokens []Token, parser *leparser, ifs uint
 // Returns (result bool, ok bool, condBC *phraseBytecode).
 func evalWhileCond(inbound *Phrase, etoks []Token, parser *leparser, ifs uint32, ident *[]Variable) (bool, bool, *phraseBytecode) {
 	if inbound.bc != nil && inbound.bc.compiled && !inbound.bc.isAssign {
-		result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
+		result, err, _ := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d while-condition error: %v\n", ifs, inbound.SourceLine, err)
@@ -96,7 +96,7 @@ func evalWhileCond(inbound *Phrase, etoks []Token, parser *leparser, ifs uint32,
 // Returns (result bool, ok bool).
 func evalEndwhileCond(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, sourceLine int16) (bool, bool) {
 	if cond.repeatCondBC != nil && cond.repeatCondBC.compiled && !cond.repeatCondBC.isAssign {
-		result, err := runExprVM(cond.repeatCondBC.code, cond.repeatCondBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
+		result, err, _ := runExprVM(cond.repeatCondBC.code, cond.repeatCondBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d endwhile-condition error: %v\n", ifs, sourceLine, err)
@@ -126,7 +126,7 @@ func evalEndwhileCond(cond s_loop, parser *leparser, ifs uint32, ident *[]Variab
 // Returns true on success, false on error.
 func evalForAmend(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, sourceLine int16) bool {
 	if cond.repeatAmendmentBC != nil && cond.repeatAmendmentBC.compiled && !cond.repeatAmendmentBC.isAssign {
-		_, err := runExprVM(cond.repeatAmendmentBC.code, cond.repeatAmendmentBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
+		_, err, _ := runExprVM(cond.repeatAmendmentBC.code, cond.repeatAmendmentBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d for-amendment error: %v\n", ifs, sourceLine, err)
@@ -144,7 +144,7 @@ func evalForAmend(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, 
 // Returns (result bool, ok bool).
 func evalForCond(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, sourceLine int16) (bool, bool) {
 	if cond.repeatCondBC != nil && cond.repeatCondBC.compiled && !cond.repeatCondBC.isAssign {
-		result, err := runExprVM(cond.repeatCondBC.code, cond.repeatCondBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
+		result, err, _ := runExprVM(cond.repeatCondBC.code, cond.repeatCondBC.pool, ifs, ident, parser.mident, parser.with_enum_name, int(sourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		if bcDebugExec {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d for-condition error: %v\n", ifs, sourceLine, err)
@@ -174,7 +174,7 @@ func evalForCond(cond s_loop, parser *leparser, ifs uint32, ident *[]Variable, s
 func evalDefaultCase(inbound *Phrase, parser *leparser, ifs uint32, ident *[]Variable) ExpressionCarton {
 	if inbound.bc != nil && inbound.bc.compiled {
 		if inbound.bc.vmAssigned {
-			_, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
+			_, err, _ := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 			we := ExpressionCarton{}
 			if err != nil {
 				we.evalError = true
@@ -193,7 +193,7 @@ func evalDefaultCase(inbound *Phrase, parser *leparser, ifs uint32, ident *[]Var
 			return we
 		}
 		if inbound.bc.isAssign {
-			result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
+			result, err, threwException := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 			we := ExpressionCarton{}
 			if err != nil {
 				we.evalError = true
@@ -211,12 +211,12 @@ func evalDefaultCase(inbound *Phrase, parser *leparser, ifs uint32, ident *[]Var
 					fmt.Fprintf(os.Stderr, "[BC-EXEC] fs=%d line=%d assign-RHS result: %v\n", ifs, inbound.SourceLine, result)
 				}
 			}
-			if !we.evalError && we.assign {
+			if !we.evalError && we.assign && !threwException {
 				parser.doAssign(ifs, ident, ifs, ident, inbound.Tokens, &we, we.assignPos, false)
 			}
 			return we
 		}
-		result, err := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
+		result, err, _ := runExprVM(inbound.bc.code, inbound.bc.pool, ifs, ident, parser.mident, parser.with_enum_name, int(inbound.SourceLine), parser.ifDepth, parser.onDoAction, parser.sourceBase, parser.ctx, parser.namespace)
 		we := ExpressionCarton{}
 		if err != nil {
 			we.evalError = true
@@ -857,9 +857,9 @@ func GetAsInt(expr any) (int, bool) {
 			return int(i.Int64()), false
 		}
 		return int(i.Uint64()), false
-    case float32:
+	case float32:
 		return int(i), false
-    case float64:
+	case float64:
 		return int(i), false
 	case bool:
 		if !i {
@@ -1147,10 +1147,10 @@ func GetNextFnSpace(do_lock bool, requiredName string, cs call_s) (uint32, strin
 }
 
 // setup mutex locks
-var calllock = &sync.RWMutex{}       // function call related
-var lastlock = &sync.RWMutex{}       // cached globals
-var farglock = &sync.RWMutex{}       // function args manipulation
-var fspacelock = &sync.RWMutex{}     // token storage related
+var calllock = &sync.RWMutex{}   // function call related
+var lastlock = &sync.RWMutex{}   // cached globals
+var farglock = &sync.RWMutex{}   // function args manipulation
+var fspacelock = &sync.RWMutex{} // token storage related
 var tryParentFS sync.Map
 var globlock = &sync.RWMutex{}       // enum access lock
 var sglock = &sync.RWMutex{}         // setglob lock
@@ -1703,6 +1703,16 @@ func taskCancelledException(parser *leparser, function string, ifs, sourceBase u
 
 func taskCancelledResult(excInfo *exceptionInfo) []any {
 	return []any{EXCEPTION_THROWN, "cancelled", "task cancelled", excInfo}
+}
+
+func namespaceReassignAllowed(parser *leparser, ifs uint32) bool {
+	if parser.atModuleTop {
+		return true
+	}
+	calllock.RLock()
+	fsName := calltable[ifs].fs
+	calllock.RUnlock()
+	return fsName == "main"
 }
 
 func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, registrant uint8, method bool, method_value any, kind_override string, arg_names []string, captured_vars []any, va ...any) (retval_count uint8, endFunc bool, method_result any, captured_result []any, callErr error) {
@@ -3067,6 +3077,9 @@ tco_reentry:
 
 					// structmap has list of field_name,field_type,... for each struct
 					// structvalues: [0] name [1] type [2] boolhasdefault [3] default_value
+					if canonical, ok := canonicalStdCategoryStructName(sname); ok {
+						sname = canonical
+					}
 
 					// First try to resolve through use_chain
 					resolvedName := uc_match_struct(sname)
@@ -3094,7 +3107,6 @@ tco_reentry:
 						}
 					}
 					structmapslock.RUnlock()
-
 					// For C library types, check ffiStructDefinitions as fallback
 					// In VAR context, we want to use struct types even if a function shares the name
 					// (e.g., c::stat is both a function and a struct in libc)
@@ -3123,7 +3135,7 @@ tco_reentry:
 
 					if isStruct {
 						t := (*targetIdent)[sid]
-						err = fillStruct(&t, structvalues, Typemap, hasAry, []string{})
+						err = fillStructForName(&t, structvalues, sname, hasAry, []string{})
 						if err != nil {
 							parser.report(inbound.SourceLine, err.Error())
 							finish(false, ERR_EVAL)
@@ -3204,8 +3216,23 @@ tco_reentry:
 				parser.moduleScope = scopeForNamespace(ns)
 				interparse.moduleScope = parser.moduleScope
 				currentModule = ns
+			case 4:
+				if inbound.Tokens[1].tokText == "" || inbound.Tokens[2].tokType != C_As || inbound.Tokens[3].tokType != Identifier {
+					parser.report(inbound.SourceLine, "invalid namespace alias reassignment; use 'namespace old as new'.")
+					finish(false, ERR_SYNTAX)
+					break
+				}
+				if !namespaceReassignAllowed(parser, ifs) {
+					parser.report(inbound.SourceLine, "namespace alias reassignment is only allowed during top-level initialization.")
+					finish(false, ERR_SYNTAX)
+					break
+				}
+				if err := reassignNamespaceAlias(inbound.Tokens[1].tokText, inbound.Tokens[3].tokText); err != nil {
+					parser.report(inbound.SourceLine, err.Error())
+					finish(false, ERR_SYNTAX)
+				}
 			default:
-				parser.report(inbound.SourceLine, sf("NAMESPACE needs a single argument."))
+				parser.report(inbound.SourceLine, sf("NAMESPACE needs a namespace name or 'namespace old as new'."))
 				finish(false, ERR_SYNTAX)
 			}
 
@@ -3372,6 +3399,9 @@ tco_reentry:
 				}
 
 				found := false
+				if canonical, ok := canonicalStdCategoryStructName(it_type); ok {
+					it_type = canonical
+				}
 				if _, found = structmaps[it_type]; !found {
 					_, found = Typemap[otype]
 				}
@@ -3440,28 +3470,28 @@ tco_reentry:
 					l = len(lv)
 				case []string:
 					l = len(lv)
-case []uint:
-				l = len(lv)
-			case []uint8:
-				l = len(lv)
-			case []uint16:
-				l = len(lv)
-			case []uint32:
-				l = len(lv)
-			case []uint64:
-				l = len(lv)
-			case []int:
-				l = len(lv)
-			case []int8:
-				l = len(lv)
-			case []int16:
-				l = len(lv)
-			case []int32:
-				l = len(lv)
-			case []int64:
-				l = len(lv)
-			case []float64:
-				l = len(lv)
+				case []uint:
+					l = len(lv)
+				case []uint8:
+					l = len(lv)
+				case []uint16:
+					l = len(lv)
+				case []uint32:
+					l = len(lv)
+				case []uint64:
+					l = len(lv)
+				case []int:
+					l = len(lv)
+				case []int8:
+					l = len(lv)
+				case []int16:
+					l = len(lv)
+				case []int32:
+					l = len(lv)
+				case []int64:
+					l = len(lv)
+				case []float64:
+					l = len(lv)
 				case []float32:
 					l = len(lv)
 				case []bool:
@@ -4976,8 +5006,13 @@ case []uint:
 			resu := parser.splitCommaArray(inbound.Tokens[3 : inbound.TokenCount-1])
 			bumpSymbolGeneration()
 
-			globlock.Lock()
 			enum_name := parser.namespace + "::" + inbound.Tokens[1].tokText
+			if isNativeStdEnumKey(enum_name) {
+				parser.report(inbound.SourceLine, sf("Cannot redefine native standard-library enum '%s'.", enum_name))
+				finish(false, ERR_SYNTAX)
+				break
+			}
+			globlock.Lock()
 			enum[enum_name] = &enum_s{}
 			enum[enum_name].members = make(map[string]any)
 			enum[enum_name].namespace = parser.namespace
@@ -5070,10 +5105,18 @@ case []uint:
 						}
 					} else if len(resu[e]) == 3 && resu[e][0].tokType == Identifier &&
 						resu[e][1].tokType == SYM_DoubleColon && resu[e][2].tokType == Identifier {
-						if sc := scopeForNamespace(resu[e][0].tokText); sc != nil && sc.has(resu[e][2].tokText) {
-							if err := sc.unset(resu[e][2].tokText, parser.staticState); err != nil {
-								panic(err)
+						if ns, ok := canonicalNamespaceForSourceFrom(resu[e][0].tokText, parser.namespace); ok {
+							if sc := scopeForNamespace(ns); sc != nil && sc.has(resu[e][2].tokText) {
+								if err := sc.unset(resu[e][2].tokText, parser.staticState); err != nil {
+									panic(err)
+								}
+								continue
 							}
+						}
+						if err := nativeStdConstantWriteError(resu[e][0].tokText, resu[e][2].tokText); err != nil {
+							panic(err)
+						} else if err := nativeStdEnumWriteError(resu[e][0].tokText, resu[e][2].tokText); err != nil {
+							panic(err)
 						}
 					} else {
 						parser.report(inbound.SourceLine, sf("Invalid variable specification '%v' in UNSET.", resu[e]))
@@ -7102,6 +7145,7 @@ case []uint:
 					modcs.fs = modRealAlias
 					calltable[loc] = modcs
 					calllock.Unlock()
+					registerModuleNamespaceAlias(modRealAlias)
 
 					var modident = make([]Variable, identInitialSize)
 
@@ -7386,9 +7430,11 @@ case []uint:
 						detectedEnum = parser.namespace + "::" + parser.with_enum_name
 					}
 				} else {
-					// Outside WITH: IS clause has EnumName.member pattern
-					// Look for pattern: IS Identifier DOT Identifier
-					if inbound.TokenCount >= 4 && inbound.Tokens[2].tokType == SYM_DOT {
+					// Outside WITH: IS clause has EnumName.member or std::EnumName.member pattern
+					if inbound.TokenCount >= 6 && inbound.Tokens[2].tokType == SYM_DoubleColon && inbound.Tokens[4].tokType == SYM_DOT {
+						detectedEnum = inbound.Tokens[1].tokText + "::" + inbound.Tokens[3].tokText
+						memberName = inbound.Tokens[5].tokText
+					} else if inbound.TokenCount >= 4 && inbound.Tokens[2].tokType == SYM_DOT {
 						detectedEnum = parser.namespace + "::" + inbound.Tokens[1].tokText
 						memberName = inbound.Tokens[3].tokText
 					}
@@ -7639,6 +7685,10 @@ case []uint:
 			if !structMode {
 				parser.report(inbound.SourceLine, "ENDSTRUCT without STRUCT.")
 				finish(false, ERR_SYNTAX)
+				break
+			}
+
+			if nativeStdStructRedefineBlocked(parser, inbound.SourceLine, structName) {
 				break
 			}
 
@@ -9970,15 +10020,23 @@ func ShowDef(fn string) bool {
 
 // / search token list for a given delimiter string
 func findDelim(tokens []Token, delim int64, start int16) (pos int16) {
-	n := 0
+	paren, square, curly := 0, 0, 0
 	for p := start; p < int16(len(tokens)); p += 1 {
-		if tokens[p].tokType == LParen {
-			n += 1
+		switch tokens[p].tokType {
+		case LParen:
+			paren++
+		case RParen:
+			paren--
+		case LeftSBrace:
+			square++
+		case RightSBrace:
+			square--
+		case LeftCBrace:
+			curly++
+		case RightCBrace:
+			curly--
 		}
-		if tokens[p].tokType == RParen {
-			n -= 1
-		}
-		if n == 0 && tokens[p].tokType == delim {
+		if paren == 0 && square == 0 && curly == 0 && tokens[p].tokType == delim {
 			return p
 		}
 	}
@@ -10519,6 +10577,9 @@ func setupTypedParameter(fs uint32, ident *[]Variable, name string, typeStr stri
 	if !str.Contains(typeStr, "::") {
 		sname = namespace + "::" + typeStr
 	}
+	if canonical, ok := canonicalStdCategoryStructName(sname); ok {
+		sname = canonical
+	}
 
 	// Resolve struct name through use_chain
 	resolvedName := uc_match_struct(sname)
@@ -10707,6 +10768,9 @@ func isCompatibleType(value any, expectedType string, namespace string) bool {
 	if !str.Contains(expectedType, "::") {
 		sname = namespace + "::" + expectedType
 	}
+	if canonical, ok := canonicalStdCategoryStructName(sname); ok {
+		sname = canonical
+	}
 
 	// Resolve struct name through use_chain
 	resolvedName := uc_match_struct(sname)
@@ -10732,9 +10796,9 @@ func isCompatibleType(value any, expectedType string, namespace string) bool {
 	}
 
 	// Check for slice types. Element-type aware: []any (the universal list
-// literal type) is compatible with any typed list; a typed slice must match
-// its declared element type. No values are coerced.
-if str.HasPrefix(expectedType, "[]") {
+	// literal type) is compatible with any typed list; a typed slice must match
+	// its declared element type. No values are coerced.
+	if str.HasPrefix(expectedType, "[]") {
 		if value == nil {
 			return true // nil is valid for slice types
 		}

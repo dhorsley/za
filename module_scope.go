@@ -127,6 +127,23 @@ func scopeForNamespace(ns string) *moduleScope {
 	moduleScopesMu.RLock()
 	sc := moduleScopes[ns]
 	moduleScopesMu.RUnlock()
+	if sc != nil {
+		return sc
+	}
+	// Only module aliases can redirect to a module scope. Built-in category
+	// namespaces and "main" have no module static scope, so avoid snapshot/map
+	// work on the VM expression hot path when no module aliases are installed.
+	snap := currentUseSnapshot()
+	if len(snap.moduleAliases) == 0 {
+		return nil
+	}
+	canonical, ok := snap.moduleAliases[ns]
+	if !ok || canonical == ns {
+		return nil
+	}
+	moduleScopesMu.RLock()
+	sc = moduleScopes[canonical]
+	moduleScopesMu.RUnlock()
 	return sc
 }
 
@@ -354,7 +371,11 @@ func (p *leparser) staticTargetTokens(lhs []Token, ident *[]Variable) (*moduleSc
 		if len(lhs) < 3 || lhs[2].tokType != Identifier {
 			return nil, "", 0, false
 		}
-		sc := scopeForNamespace(lhs[0].tokText)
+		canonicalNS, ok := canonicalNamespaceForSourceFrom(lhs[0].tokText, p.namespace)
+		if !ok {
+			return nil, "", 0, false
+		}
+		sc := scopeForNamespace(canonicalNS)
 		if sc == nil {
 			return nil, "", 0, false
 		}

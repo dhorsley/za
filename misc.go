@@ -867,6 +867,7 @@ func help(ns string, hargs string) {
     [#4]-a[#-] : Enable assertions. default is false, unless -t specified.
     [#4]-T[#-] : Sets the [#i1]time-out[#i0] duration, in milliseconds, for calls to the co-process shell
     [#4]-W[#-] : Emit errors when addition contains strings mixed with other types
+    [#4]-L[#-] : Highlight uses of legacy long standard-library names (immediate stderr warnings)
     [#4]-V[#-] : find all references to a variable
     [#4]-I[#-] : Include additional files/directories in bundle (comma-separated)
     [#4]-x[#-] : Create a self-extracting, executable bundle file
@@ -880,7 +881,7 @@ func help(ns string, hargs string) {
     [#4]-PP[#-] : Write evented Speedscope profiling JSON to za-profile.json
     [#4]-Q[#-] : Show shell command options
     [#4]-z[#-] : Report project-source parse timing only (JSON output, no execution)
-    [#4]-zz[#-] : Report parse timing with diagnostics (syntax errors, missing modules, dynamic paths)
+    [#4]-zz[#-] : Report parse timing with diagnostics (syntax errors, missing modules, dynamic paths, legacy long names)
 
 
 `

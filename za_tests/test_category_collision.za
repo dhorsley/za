@@ -1,0 +1,8 @@
+#!/usr/bin/env za
+println "Testing category namespace collision with module alias"
+
+module "libc.so.6" as math
+lib math::strlen(s:string) -> int
+
+assert math::strlen("abc") == 3, "loaded module alias should shadow math category"
+println "category collision test passed"

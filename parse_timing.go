@@ -683,7 +683,11 @@ func runParseTiming(entryPath string, level int, clean bool) bool {
 		// Allocate function space
 		_, _ = GetNextFnSpace(true, item.name, call_s{prepared: false})
 
-		// Parse with suppressed output
+		// Parse with suppressed output. Also collect legacy long-name diagnostics
+		// automatically in parse timing/diagnostics mode (-zz).
+		collector := []string{}
+		legacyAliasCollector = &collector
+		initLegacyAliasScanner()
 		restore := suppressOutput()
 		lexSoftErrors = true
 		parseStart := time.Now()
@@ -691,6 +695,8 @@ func runParseTiming(entryPath string, level int, clean bool) bool {
 		parseElapsed := time.Since(parseStart)
 		lexSoftErrors = false
 		restore()
+		legacyAliasCollector = nil
+		fileResult.Warnings = append(fileResult.Warnings, collector...)
 
 		fileResult.ParseMs = parseElapsed.Milliseconds()
 

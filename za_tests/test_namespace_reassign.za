@@ -1,0 +1,55 @@
+#!/usr/bin/za
+println "Testing namespace alias reassignment"
+
+module "./test_namespace_reassign.mod" as oldmod
+use +oldmod
+
+assert oldmod::twice(3) == 6
+assert twice(4) == 8
+assert oldmod::get_counter() == 10
+
+namespace oldmod as newmod
+
+assert newmod::twice(5) == 10
+assert twice(6) == 12
+assert newmod::get_counter() == 10
+assert newmod::bump() == 11
+assert newmod::get_counter() == 11
+
+rejected = false
+try
+    r = oldmod::twice(7)
+catch err
+    rejected = true
+endtry
+assert rejected, "old module alias should be released"
+assert twice(8) == 16, "USE chain entry should follow reassignment"
+
+namespace math as m
+assert m::abs(-3) == 3, "category alias function failed"
+assert m::PI == std::PI, "category alias constant failed"
+rejected = false
+try
+    r = math::abs(-3)
+catch err
+    rejected = true
+endtry
+assert rejected, "old category alias should be released"
+
+namespace internal as intr
+assert intr::len("abc") == 3
+namespace sum as sm
+assert sm::S3SumError.file_error == 2
+assert enum_names(ref sm::S3SumError) == ["ok", "single_part_warning", "file_error", "checksum_error"]
+assert enum_all(ref sm::S3SumError) == [0, 1, 2, 3]
+
+namespace myns
+define marker()
+    return 7
+end
+namespace string as str
+assert str::upper("abc") == "ABC"
+assert marker() == 7, "reassignment must not change current namespace"
+assert upper("abc") == "ABC", "existing unqualified access changed"
+
+println "namespace alias reassignment passed"

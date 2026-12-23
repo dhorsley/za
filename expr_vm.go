@@ -27,7 +27,7 @@ type ExprVM struct {
 	onDoAction bool
 
 	// sourceBase holds the original functionspace index where the bytecode was parsed.
-	sourceBase uint32
+	sourceBase  uint32
 	ctx         context.Context
 	staticState *staticLockState
 	scope       *moduleScope
@@ -42,7 +42,7 @@ var vmPool = sync.Pool{
 	},
 }
 
-func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS uint32, withEnumName string, sourceLine int, ifDepth int32, onDoAction bool, sourceBase uint32, ctx context.Context, namespace string) (result any, retErr error) {
+func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS uint32, withEnumName string, sourceLine int, ifDepth int32, onDoAction bool, sourceBase uint32, ctx context.Context, namespace string) (result any, retErr error, threwException bool) {
 	ctx, staticState := newStaticContext(ctx)
 	vm := vmPool.Get().(*ExprVM)
 	vm.sp = 0
@@ -132,6 +132,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 				stackTrace: stackTraceCopy,
 			}
 			atomic.StorePointer(&calltable[fs].activeException, unsafe.Pointer(excInfo))
+			threwException = true
 			// Don't set retErr — let the statement loop detect activeException
 			// and route to catch blocks (matching dparse's behaviour at eval.go:206)
 		}
@@ -159,7 +160,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 				vm.push((*vm.ident)[bin].IValue)
 			} else {
 				vmPool.Put(vm)
-				return nil, fmt.Errorf("uninitialised local")
+				return nil, fmt.Errorf("uninitialised local"), false
 			}
 		case OpLoadGlobal:
 			bin := uint64(instr.Arg1)
@@ -167,7 +168,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 				vm.push(mident[bin].IValue)
 			} else {
 				vmPool.Put(vm)
-				return nil, fmt.Errorf("uninitialised global")
+				return nil, fmt.Errorf("uninitialised global"), false
 			}
 		case OpLoadIdent:
 			name := vm.pool[instr.Arg1].(string)
@@ -181,7 +182,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 			val, ok := vm.resolveIdent(name)
 			if !ok {
 				vmPool.Put(vm)
-				return nil, fmt.Errorf("'%s' is uninitialised", name)
+				return nil, fmt.Errorf("'%s' is uninitialised", name), false
 			}
 			vm.push(val)
 		case OpStoreLocal:
@@ -477,11 +478,11 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 		case OpCallStd:
 			// Not supported in v1
 			vmPool.Put(vm)
-			return nil, fmt.Errorf("CallStd not supported in bytecode v1")
+			return nil, fmt.Errorf("CallStd not supported in bytecode v1"), false
 		case OpCallUser:
 			// Not supported in v1
 			vmPool.Put(vm)
-			return nil, fmt.Errorf("CallUser not supported in bytecode v1")
+			return nil, fmt.Errorf("CallUser not supported in bytecode v1"), false
 		case OpJumpIfFalse:
 			cond := vm.pop()
 			if !asBool(cond) {
@@ -524,10 +525,10 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 				bcDumpExec(vm, pc, instr, result, nil)
 			}
 			vmPool.Put(vm)
-			return result, nil
+			return result, nil, false
 		default:
 			vmPool.Put(vm)
-			return nil, fmt.Errorf("unknown opcode %d", instr.Op)
+			return nil, fmt.Errorf("unknown opcode %d", instr.Op), false
 		}
 
 		if bcDebugExec {
@@ -536,7 +537,7 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 	}
 
 	vmPool.Put(vm)
-	return nil, fmt.Errorf("bytecode did not end with OpEnd")
+	return nil, fmt.Errorf("bytecode did not end with OpEnd"), false
 }
 
 func (vm *ExprVM) push(v any) {
@@ -683,80 +684,80 @@ func (vm *ExprVM) storeLocal(bin uint64, name string, val any) {
 		if !ok {
 			switch target.IKind {
 			case kbool:
-			_, ok = val.(bool)
-		case kuint:
-			_, ok = val.(uint)
-		case kuint16:
-			_, ok = val.(uint16)
-		case kuint32:
-			_, ok = val.(uint32)
-		case kuint64:
-			_, ok = val.(uint64)
-		case kbyte:
-			_, ok = val.(uint8)
-		case kstring:
-			_, ok = val.(string)
-        case kbigi:
-            switch val.(type) {
-            case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:
-                GetAsBigIntInto(target.IValue.(*big.Int), val)
-                ok = true
-            }
-        case kbigf:
-            switch val.(type) {
-            case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:
-                GetAsBigFloatInto(target.IValue.(*big.Float), val)
-                ok = true
-            }
-		case kmap:
-			_, ok = val.(map[string]any)
-		case kpointer:
-			_, ok = val.(*CPointerValue)
-			if !ok && val == nil {
-				ok = true
-			}
-		case ksint:
-			_, ok = val.([]int)
-		case ksint8:
-			_, ok = val.([]int8)
-		case ksint16:
-			_, ok = val.([]int16)
-		case ksint32:
-			_, ok = val.([]int32)
-		case ksint64:
-			_, ok = val.([]int64)
-		case ksuint:
-			_, ok = val.([]uint)
-		case ksuint64:
-			_, ok = val.([]uint64)
-		case ksuint16:
-			_, ok = val.([]uint16)
-		case ksuint32:
-			_, ok = val.([]uint32)
-		case ksfloat:
-			_, ok = val.([]float64)
-		case ksstring:
-			_, ok = val.([]string)
-		case ksbool:
-			_, ok = val.([]bool)
-		case ksbyte:
-			_, ok = val.([]uint8)
-		case ksbigi:
-			_, ok = val.([]*big.Int)
-		case ksbigf:
-			_, ok = val.([]*big.Float)
-		case kspointer:
-			_, ok = val.([]*CPointerValue)
-		case ksany:
-			_, ok = val.([]any)
-		case kdynamic:
-			if target.IValue != nil {
-				targetType := reflect.TypeOf(target.IValue)
-				valueType := reflect.TypeOf(val)
-				if valueType != nil && valueType.AssignableTo(targetType) {
+				_, ok = val.(bool)
+			case kuint:
+				_, ok = val.(uint)
+			case kuint16:
+				_, ok = val.(uint16)
+			case kuint32:
+				_, ok = val.(uint32)
+			case kuint64:
+				_, ok = val.(uint64)
+			case kbyte:
+				_, ok = val.(uint8)
+			case kstring:
+				_, ok = val.(string)
+			case kbigi:
+				switch val.(type) {
+				case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:
+					GetAsBigIntInto(target.IValue.(*big.Int), val)
 					ok = true
 				}
-			}
+			case kbigf:
+				switch val.(type) {
+				case uint, uint32, int, int8, int16, int32, int64, uint64, uint16, uint8, float64, float32, *big.Int, *big.Float, string:
+					GetAsBigFloatInto(target.IValue.(*big.Float), val)
+					ok = true
+				}
+			case kmap:
+				_, ok = val.(map[string]any)
+			case kpointer:
+				_, ok = val.(*CPointerValue)
+				if !ok && val == nil {
+					ok = true
+				}
+			case ksint:
+				_, ok = val.([]int)
+			case ksint8:
+				_, ok = val.([]int8)
+			case ksint16:
+				_, ok = val.([]int16)
+			case ksint32:
+				_, ok = val.([]int32)
+			case ksint64:
+				_, ok = val.([]int64)
+			case ksuint:
+				_, ok = val.([]uint)
+			case ksuint64:
+				_, ok = val.([]uint64)
+			case ksuint16:
+				_, ok = val.([]uint16)
+			case ksuint32:
+				_, ok = val.([]uint32)
+			case ksfloat:
+				_, ok = val.([]float64)
+			case ksstring:
+				_, ok = val.([]string)
+			case ksbool:
+				_, ok = val.([]bool)
+			case ksbyte:
+				_, ok = val.([]uint8)
+			case ksbigi:
+				_, ok = val.([]*big.Int)
+			case ksbigf:
+				_, ok = val.([]*big.Float)
+			case kspointer:
+				_, ok = val.([]*CPointerValue)
+			case ksany:
+				_, ok = val.([]any)
+			case kdynamic:
+				if target.IValue != nil {
+					targetType := reflect.TypeOf(target.IValue)
+					valueType := reflect.TypeOf(val)
+					if valueType != nil && valueType.AssignableTo(targetType) {
+						ok = true
+					}
+				}
 			}
 		}
 		if !ok {

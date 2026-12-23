@@ -1709,6 +1709,179 @@ The `std::` prefix works for functions, and also prevents matching for enums,
 structs, constants, and typedefs through the USE chain. It is effectively a
 reserved namespace that always resolves to the standard library.
 
+Production native constants are `math::PI`, `math::E`, `math::TAU`,
+`math::PHI`, `math::LN2`, `math::LN10`, `math::SQRT2`,
+`date::MS_PER_SECOND`, `date::MS_PER_MINUTE`, `date::MS_PER_HOUR`,
+`date::MS_PER_DAY`, `date::NS_PER_MILLISECOND`, and `date::NS_PER_SECOND`.
+Native enums are `file::FileMode`, `file::FileLock`, `web::HttpMethod`, and
+`sum::S3SumError` (string and integer member values are scalar and immutable).
+
+Native standard-library constants, enums, and Go structs are also available
+through `std::`, alongside stdlib functions:
+
+```za
+println std::PI              # native scalar constants
+println std::TAU
+println std::MS_PER_SECOND
+println std::FileMode.read   # native string-valued enum members
+println std::HttpMethod.post
+println enum_names(ref std::S3SumError)
+println enum_all(ref std::S3SumError)
+
+u = std::UserInfo("alice", 1001, 1002, "/home/alice", "/bin/sh", ["users"])
+println u.Username
+println u.Groups
+```
+
+Native `std::` constants are immutable: direct assignment, compound assignment,
+`unset`, and passing them as `mut` are rejected. Native enums reuse existing
+enum identity, ordering, member access, `CASE`, and `enum_names`/`enum_all`
+behavior. `with enum` is currently limited to unqualified enum names in the
+current namespace.
+
+Native `std::` constants and enums are registered during standard-library
+startup and are resolved at runtime. Existing help, REPL completion, and LSP
+surfaces are unchanged and do not enumerate these native symbols; tooling
+integration is deferred to a later stage.
+
+Native Go structs supported by the existing Za struct system can also be
+registered under `std::`. Their original named Go type is preserved during
+construction and field use. Registered production structs are
+`std::UserInfo`, `std::GroupInfo`, and `std::S3SumResult` (with category aliases
+`os::UserInfo`, `os::GroupInfo`, and `sum::S3SumResult`). Za has no
+private/public field distinction, so Go field export visibility does not
+exclude a returned struct or field from native registration; field lookup uses
+the explicit native field metadata and documented Za names. Supported native
+field types include scalars, slices, and `map[string]string`. `kind()` reports
+the registered `std::Name`; `type()` and `typeof()` retain their existing
+struct reflection output. `S3SumResult` exposes `.sum`, `.err`, and `.headers`;
+the `.err` field uses the `S3SumError` enum values (`ok`, `single_part_warning`,
+`file_error`, `checksum_error`).
+
+### Namespace alias reassignment
+
+Loaded Za module namespaces and standard-library category namespaces can have
+their public alias reassigned during top-level initialization:
+
+```za
+module "./mymod.mod" as oldmod
+namespace oldmod as newmod
+
+println newmod::my_function()
+```
+
+`namespace old as new` only changes the public alias. It does not change the
+active namespace, current module, module scope, or underlying function,
+constant, enum, struct, or static identities. The old alias is released. The
+statement is allowed only during top-level initialization; C/FFI module
+namespaces and ad-hoc `namespace` scopes cannot be reassigned in this stage.
+Existing `namespace x` statements continue to switch the active namespace.
+
+### Category namespaces
+
+Existing standard-library categories can also be used as namespaces while
+preserving existing unqualified and `std::` access:
+
+```za
+println math::abs(-3)
+println string::upper("abc")
+println math::PI              # category-native constant
+println sum::S3SumError.file_error
+u = os::UserInfo("alice", 1001, 1002, "/home/alice", "/bin/sh", ["users"])
+```
+
+Category namespaces are independent scopes and do not perform implicit searches
+across categories. If an application or native module has already registered a
+module alias with the same name, that existing module alias takes precedence
+over the category namespace. Native constants, enums, and structs are exposed
+through their owning categories without duplicating their canonical `std::`
+identity. Existing help, completion, and LSP surfaces do not list category
+aliases separately; tooling integration remains deferred.
+
+Explicit category-local shortened function aliases are registered directly to
+the same handler and do not change unqualified, `std::`, module, or C/FFI
+names. No automatic prefix stripping is used; all entries are static mappings.
+
+For example, `db::query()` resolves to the canonical `db::db_query()`
+handler, and `html::escape()` resolves to `html_escape()`:
+
+| Alias | Canonical function |
+|---|---|
+| `db::query()` | `db::db_query()` |
+| `html::escape()` | `html_escape()` |
+| `pcre::match()` | `reg_match()` |
+| `sum::md5()` | `md5sum()` |
+| `tui::box()` | `tui::tui_box()` |
+
+The complete shortened sets, with each short name mapping to the canonical
+function in the same category:
+
+- `cron`: `parse` → `cron_parse`, `from_quartz` → `quartz_to_cron`, `next` → `cron_next`, `validate` → `cron_validate`
+- `date`: `epoch` → `epoch_time`, `epoch_nano` → `epoch_nano_time`, `human` → `date_human`, `hour` → `time_hours`, `minute` → `time_minutes`, `second` → `time_seconds`, `nano` → `time_nanos`, `weekday` → `time_dow`, `day` → `time_dom`, `month` → `time_month`, `year` → `time_year`, `zone` → `time_zone`, `zone_offset` → `time_zone_offset`
+- `db`: `connect` → `db_init`, `query` → `db_query`, `close` → `db_close`, `begin` → `db_begin`, `commit` → `db_commit`, `rollback` → `db_rollback`
+- `error`: `message` → `error_message`, `source_location` → `error_source_location`, `source_context` → `error_source_context`, `source_line_numbers` → `error_source_line_numbers`, `call_chain` → `error_call_chain`, `call_stack` → `error_call_stack`, `local_variables` → `error_local_variables`, `global_variables` → `error_global_variables`, `default_handler` → `error_default_handler`, `extend` → `error_extend`, `emergency_exit` → `error_emergency_exit`, `filename` → `error_filename`, `style` → `error_style`
+- `file`: `mode` → `file_mode`, `size` → `file_size`, `read` → `read_file`, `write` → `write_file`
+- `gzip`: `compress` → `gzip_compress`, `decompress` → `gzip_decompress`, `compress_bytes` → `gzip_compress_bytes`, `decompress_bytes` → `gzip_decompress_bytes`
+- `html`: `page` → `wpage`, `body` → `wbody`, `div` → `wdiv`, `a` → `wa`, `img` → `wimg`, `head` → `whead`, `link` → `wlink`, `p` → `wp`, `table` → `wtable`, `thead` → `wthead`, `tbody` → `wtbody`, `tr` → `wtr`, `th` → `wth`, `td` → `wtd`, `h1` → `wh1`, `h2` → `wh2`, `h3` → `wh3`, `h4` → `wh4`, `h5` → `wh5`, `ol` → `wol`, `ul` → `wul`, `li` → `wli`, `escape` → `html_escape`, `unescape` → `html_unescape`
+- `image`: `start` → `svg_start`, `end` → `svg_end`, `title` → `svg_title`, `desc` → `svg_desc`, `plot` → `svg_plot`, `circle` → `svg_circle`, `ellipse` → `svg_ellipse`, `rect` → `svg_rect`, `roundrect` → `svg_roundrect`, `square` → `svg_square`, `line` → `svg_line`, `polyline` → `svg_polyline`, `polygon` → `svg_polygon`, `text` → `svg_text`, `grid` → `svg_grid`, `def` → `svg_def`, `def_end` → `svg_def_end`, `group` → `svg_group`, `group_end` → `svg_group_end`, `link` → `svg_link`, `link_end` → `svg_link_end`
+- `ini`: `read` → `ini_read`, `write` → `ini_write`, `meta_update` → `ini_meta_update`, `get_global` → `ini_get_global`, `set_global` → `ini_set_global`, `new_section` → `ini_new_section`, `insert_section` → `ini_insert_section`, `delete_section` → `ini_delete_section`, `add_key` → `ini_add_key`, `set_key` → `ini_set_key`, `delete_key` → `ini_delete_key`, `get_key` → `ini_get_key`, `has_key` → `ini_has_key`, `list_keys` → `ini_list_keys`, `get_section` → `ini_get_section`, `set_section` → `ini_set_section`, `add_key_with_comment` → `ini_add_key_with_comment`
+- `metrics`: `enabled` → `metric_enabled`, `register` → `metric_register`, `deregister` → `metric_deregister`, `inc` → `metric_inc`, `add` → `metric_add`, `set` → `metric_set`, `observe` → `metric_observe`
+- `network`: `stats` → `network_stats`, `interfaces` → `net_interfaces`, `interfaces_detailed` → `net_interfaces_detailed`
+- `pcre`: `match` → `reg_match`, `filter` → `reg_filter`, `replace` → `reg_replace`
+- `smtp`: `send` → `smtp_send`, `send_with_auth` → `smtp_send_with_auth`, `send_with_attachments` → `smtp_send_with_attachments`
+- `sum`: `md5` → `md5sum`, `sha1` → `sha1sum`, `sha224` → `sha224sum`, `sha256` → `sha256sum`, `s3` → `s3sum`
+- `tui`: `new` → `tui_new`, `style` → `tui_new_style`, `box` → `tui_box`, `screen` → `tui_screen`, `text` → `tui_text`, `pager` → `tui_pager`, `menu` → `tui_menu`, `progress` → `tui_progress`, `progress_reset` → `tui_progress_reset`, `clear` → `tui_clear`, `template` → `tui_template`, `table` → `tui_table`, `table_select` → `tui_table_select`, `radio` → `tui_radio`
+- `uuid`: `generate` → `uuid_generate`, `parse` → `uuid_parse`, `validate` → `uuid_validate`
+- `web`: `head` → `web_head`, `get` → `web_get`, `custom` → `web_custom`, `post` → `web_post`, `raw_send` → `web_raw_send`, `serve_start` → `web_serve_start`, `serve_start_tls` → `web_serve_start_tls`, `serve_stop` → `web_serve_stop`, `serve_up` → `web_serve_up`, `serve_path` → `web_serve_path`, `serve_log_throttle` → `web_serve_log_throttle`, `display` → `web_display`, `serve_decode` → `web_serve_decode`, `reply` → `web_reply`, `reply_file` → `web_reply_file`, `serve_log` → `web_serve_log`, `max_clients` → `web_max_clients`, `cache_enable` → `web_cache_enable`, `cache_max_size` → `web_cache_max_size`, `cache_max_age` → `web_cache_max_age`, `cache_cleanup_interval` → `web_cache_cleanup_interval`, `cache_max_memory` → `web_cache_max_memory`, `cache_purge` → `web_cache_purge`, `cache_stats` → `web_cache_stats`, `gzip_enable` → `web_gzip_enable`
+- `yaml`: `parse` → `yaml_parse`, `marshal` → `yaml_marshal`, `get` → `yaml_get`, `set` → `yaml_set`, `delete` → `yaml_delete`
+- `zip`: `create` → `zip_create`, `create_from_dir` → `zip_create_from_dir`, `extract` → `zip_extract`, `extract_file` → `zip_extract_file`, `entries` → `zip_list`, `add` → `zip_add`, `remove` → `zip_remove`
+
+Ten approved aliases intentionally share spelling with unqualified flat
+functions because they are only reached with category qualification:
+`html::head`, `html::table`, `html::tr`, `pcre::match`, `pcre::filter`,
+`pcre::replace`, `tui::table`, `web::head`, `yaml::delete`, and `zip::remove`.
+Unqualified and `std::` behavior is unchanged. Categories without redundant
+naming (`array`, `auth`, `conversion`, `internal`, `list`, `map`, `math`,
+`notify`, `os`, `package`, `string`, `system`, and `ffi`) are intentionally left
+unchanged. In particular, `array_colours`, `array_format`, `func_inputs`,
+`func_outputs`, `func_descriptions`, and `func_categories` keep their names.
+`file::fopen`, `file::fclose`, `file::fread`, `file::fwrite`, `file::fseek`,
+`file::ftell`, `file::feof`, `file::fflush`, and `file::flock` also retain their
+C-style names; only `mode`, `size`, `read`, and `write` have aliases.
+`web_download` is unaliased because `download` is a distinct function in the
+same category, and `tui_input` retains its name because `input` is a reserved
+command keyword. The `email_*` helpers remain in the `smtp` category.
+
+Primary category/source corrections:
+
+- `html_escape` and `html_unescape` are owned by `html` (implementations in
+  `lib-html.go`); `web::html_escape` and `web::html_unescape` remain resolvable
+  as legacy compatibility entries.
+- `net_interfaces` is owned by `network` (implementation in
+  `lib-network.go`); `web::net_interfaces` remains resolvable as a legacy
+  compatibility entry. `net_interfaces_detailed` remains paired in `network`.
+- `error_source_line_numbers` and `error_style` are included in the `error`
+  category.
+
+Use `za -L script.za` for immediate diagnostics while parsing the script and
+its loaded modules. Warnings are written to stderr, report the source file and
+line, state that the long name will eventually be deprecated, and suggest the
+shorter alias:
+
+```text
+script.za:12: warning: legacy long name 'db::db_query' will eventually be deprecated; use 'db::query' instead.
+```
+
+`za -zz -f script.za` automatically adds the same diagnostics to each file
+entry's `warnings` array in the parse-timing JSON output, including parsed
+modules; no separate `-L` flag is required. The warnings contain the line
+number, legacy long name, eventual-deprecation notice, and a shorter alias when
+one exists.
+
+Native constants, enums, and structs are production symbols registered during
+standard-library startup; the former validation-only `TEST_INT`, `TEST_STRING`,
+`TEST_BOOL`, and `TestEnum` entries are not registered.
+
 ### Bundling (v.1.2.1+)
 
 There is a facility for packaging the interpreter with a za script and its module dependencies into a single executable.
@@ -3092,9 +3265,14 @@ sha224sum(string)
 # Returns SHA256 checksum of input string:
 sha256sum(string)
 
-# Returns struct with .sum, .err, and .headers for S3 ETag comparison:
+# Returns native struct sum::S3SumResult with .sum, .err, and .headers for S3 ETag comparison:
 s3sum(filename[, blocksize[, legacyOnly]])
 ```
+
+The result has native struct identity `std::S3SumResult` (category alias
+`sum::S3SumResult`) and fields `.sum` (string), `.err` (`sum::S3SumError`
+enum values: `ok=0`, `single_part_warning=1`, `file_error=2`,
+`checksum_error=3`), and `.headers` (`map[string]string`).
 
 - s3sum supports multipart upload calculations with configurable block sizes.
 - Error codes: 0=ok, 1=single-part warning, 2=file error, 3=checksum error
@@ -4854,10 +5032,10 @@ fclose, feof, fflush, file_mode, file_size, flock, fopen, fread, fseek, ftell, f
 
 ## html
 
-**Functions (22):**
+**Functions (24):**
 
 
-wa, wbody, wdiv, wh1, wh2, wh3, wh4, wh5, whead, wimg, wli, wlink, wol, wp, wpage, wtable, wtbody, wtd, wth, wthead, wtr, wul
+html_escape, html_unescape, wa, wbody, wdiv, wh1, wh2, wh3, wh4, wh5, whead, wimg, wli, wlink, wol, wp, wpage, wtable, wtbody, wtd, wth, wthead, wtr, wul
 
 
 **Commonly used (from examples/tests):**
@@ -5006,10 +5184,10 @@ metric_add, metric_deregister, metric_enabled, metric_inc, metric_observe, metri
 
 ## network
 
-**Functions (31):**
+**Functions (32):**
 
 
-dns_resolve, has_privileges, http_benchmark, http_headers, icmp_ping, icmp_traceroute, net_interfaces_detailed, netstat, netstat_established, netstat_interface, netstat_listen, netstat_process, netstat_protocol, netstat_protocol_info, netstat_protocols, network_stats, open_files, port_scan, ssl_cert_install_help, ssl_cert_validate, tcp_available, tcp_client, tcp_close, tcp_ping, tcp_receive, tcp_send, tcp_server, tcp_server_accept, tcp_server_stop, tcp_traceroute, traceroute
+dns_resolve, has_privileges, http_benchmark, http_headers, icmp_ping, icmp_traceroute, net_interfaces, net_interfaces_detailed, netstat, netstat_established, netstat_interface, netstat_listen, netstat_process, netstat_protocol, netstat_protocol_info, netstat_protocols, network_stats, open_files, port_scan, ssl_cert_install_help, ssl_cert_validate, tcp_available, tcp_client, tcp_close, tcp_ping, tcp_receive, tcp_send, tcp_server, tcp_server_accept, tcp_server_stop, tcp_traceroute, traceroute
 
 
 **Commonly used (from examples/tests):**
@@ -5165,6 +5343,9 @@ addansi, bg256, bgrgb, ccformat, clean, collapse, count, fg256, fgrgb, field, fi
 
 crc32_file, md5sum, md5sum_bytes, md5sum_file, s3sum, sha1sum, sha1sum_file, sha224sum, sha256sum, sha256sum_bytes, sha256sum_file, sha512sum_file
 
+`std::S3SumResult` / `sum::S3SumResult` is the native return struct for `s3sum()`;
+`std::S3SumError` / `sum::S3SumError` contains its error-code enum members.
+
 
 **Commonly used:** (no occurrences found in `eg/` or `za_tests/` for this category in the uploaded tree)
 
@@ -5237,10 +5418,10 @@ uuid_generate, uuid_parse, uuid_validate
 
 ## web
 
-**Functions (28):**
+**Functions (25):**
 
 
-download, html_escape, html_unescape, net_interfaces, web_cache_cleanup_interval, web_cache_enable, web_cache_max_age, web_cache_max_memory, web_cache_max_size, web_cache_purge, web_cache_stats, web_custom, web_display, web_download, web_get, web_gzip_enable, web_head, web_max_clients, web_post, web_raw_send, web_reply, web_reply_file, web_serve_decode, web_serve_log, web_serve_log_throttle, web_serve_path, web_serve_start, web_serve_stop, web_serve_up
+download, web_cache_cleanup_interval, web_cache_enable, web_cache_max_age, web_cache_max_memory, web_cache_max_size, web_cache_purge, web_cache_stats, web_custom, web_display, web_download, web_get, web_gzip_enable, web_head, web_max_clients, web_post, web_raw_send, web_reply, web_reply_file, web_serve_decode, web_serve_log, web_serve_log_throttle, web_serve_path, web_serve_start, web_serve_stop, web_serve_up
 
 
 **Commonly used (from examples/tests):**

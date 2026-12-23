@@ -681,7 +681,9 @@ func main() {
 	}
 
 	// create the structure definition storage area
-	structmaps = make(map[string][]any)
+	if structmaps == nil {
+		structmaps = make(map[string][]any)
+	}
 
 	// compile cache for regex operator
 	// ifCompileCache = make(map[string]regexp.Regexp)
@@ -790,6 +792,7 @@ func main() {
 	var a_cmdsep = flag.Int("U", 0x1e, "Command output separator byte")
 	var a_var_refs = flag.String("V", "", "find all references to a variable")
 	var a_var_warn = flag.Bool("W", false, "emit errors when addition contains string mixed types")
+	var a_alias_lint = flag.Bool("L", false, "highlight uses of legacy long standard-library names and suggest shorter aliases")
 	var a_enable_asserts = flag.Bool("a", false, "enable assertions. default is false, unless -t specified.")
 	var a_enable_profiling = flag.Bool("P", false, "enable profiling of Za interpreter phases.")
 	var a_profile_events = flag.Bool("PP", false, "write evented Speedscope profile to za-profile.json")
@@ -978,6 +981,11 @@ func main() {
 	if isBundled {
 		ExecuteFromBundle(cmdargs)
 		return // Exit early, skip normal execution
+	}
+
+	if *a_alias_lint {
+		aliasLintEnabled = true
+		initLegacyAliasScanner()
 	}
 
 	// parse timing mode

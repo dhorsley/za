@@ -3031,6 +3031,9 @@ func parseEnums(text string, alias string, fs uint32) error {
         }
 
         fullName := alias + "::" + enumName
+        if isNativeStdEnumKey(fullName) {
+            return fmt.Errorf("cannot redefine native standard-library enum %s", fullName)
+        }
         members := match[2]
 
         // Parse members: NAME, NAME = VALUE, NAME = 0x123
@@ -5205,6 +5208,10 @@ func cTypeToZaTypeString(ctype CType, arraySize int, elemType CType) string {
 // This makes AUTO-parsed structs available as typed Za structs
 // Za structs are namespace-scoped, so we register with module alias prefix
 func registerStructInZa(alias string, structName string, structDef *CLibraryStruct) {
+    fullName := alias + "::" + structName
+    if isNativeStdStructKey(fullName) {
+        return
+    }
     // Convert CLibraryStruct.Fields to structmaps format
     // Format: [name1, type1, hasDefault1, default1, name2, type2, ...]
     var fields []any
@@ -5226,7 +5233,6 @@ func registerStructInZa(alias string, structName string, structDef *CLibraryStru
 
     // Register in structmaps with namespace prefix (like Za-defined structs)
     structmapslock.Lock()
-    fullName := alias + "::" + structName
     structmaps[fullName] = fields
     structmapslock.Unlock()
     bumpSymbolGeneration()

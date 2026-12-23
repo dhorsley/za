@@ -6,8 +6,16 @@ import (
 )
 
 func struct_match(obj any) (name string, count int) {
-    obj_struct_fields := make(map[string]string, 4)
     val := reflect.ValueOf(obj)
+    if !val.IsValid() || val.Kind() != reflect.Struct {
+        return "", 0
+    }
+    if typ := val.Type(); typ.Name() != "" {
+        if nativeName, ok := stdNativeStructNameForType(typ); ok {
+            return nativeName, 1
+        }
+    }
+    obj_struct_fields := make(map[string]string, 4)
     for i := 0; i < val.NumField(); i++ {
         n := renameSF(val.Type().Field(i).Name)
         t := val.Type().Field(i).Type
@@ -15,6 +23,9 @@ func struct_match(obj any) (name string, count int) {
     }
 
     for n, structvalues := range structmaps {
+        if len(n) >= 5 && n[0] == 's' && n[1] == 't' && n[2] == 'd' && n[3] == ':' && n[4] == ':' {
+            continue
+        }
         if val.NumField() != len(structvalues)/4 {
             continue
         }

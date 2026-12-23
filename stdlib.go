@@ -46,4 +46,8 @@ func buildStandardLib() {
     buildFfiLib()
     buildMetricsLib()
 
+    if err := initializeStdNativeSymbols(); err != nil {
+        panic(err)
+    }
+
 }

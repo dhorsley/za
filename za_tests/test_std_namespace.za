@@ -48,4 +48,259 @@ catch err
 endtry
 assert !result, "std::nonexistent should have failed"
 
+# Test 5b: Unresolved qualified names must error, not produce literal strings
+println "\nTest 5b: unresolved qualified names error"
+sentinel = "unchanged"
+try
+    sentinel = std::pi
+    println "  ✗ std::pi without parentheses should fail"
+catch err
+    println "  ✓ std::pi without parentheses rejected"
+endtry
+assert sentinel == "unchanged", "std::pi unexpectedly assigned a literal string"
+assert std::pi() > 3.14, "std::pi() function call broken"
+try
+    sentinel = std::UNKNOWN_QUALIFIED_NAME
+    println "  ✗ unknown qualified name should fail"
+catch err
+    println "  ✓ unknown qualified name rejected"
+endtry
+assert sentinel == "unchanged", "unknown qualified name unexpectedly assigned a literal string"
+
+# Test 6: Native standard-library constants
+println "\nTest 6: Native std:: constants"
+assert std::PI > 3.14 and std::PI < 3.15, "std::PI value invalid"
+assert std::E > 2.71 and std::E < 2.72, "std::E value invalid"
+assert std::TAU > 6.28 and std::TAU < 6.29, "std::TAU value invalid"
+assert std::PHI > 1.61 and std::PHI < 1.62, "std::PHI value invalid"
+assert std::LN2 > 0.69 and std::LN2 < 0.70, "std::LN2 value invalid"
+assert std::LN10 > 2.30 and std::LN10 < 2.31, "std::LN10 value invalid"
+assert std::SQRT2 > 1.41 and std::SQRT2 < 1.42, "std::SQRT2 value invalid"
+assert std::MS_PER_SECOND == 1000, "std::MS_PER_SECOND invalid"
+assert std::MS_PER_MINUTE == 60000, "std::MS_PER_MINUTE invalid"
+assert std::MS_PER_HOUR == 3600000, "std::MS_PER_HOUR invalid"
+assert std::MS_PER_DAY == 86400000, "std::MS_PER_DAY invalid"
+assert std::NS_PER_MILLISECOND == 1000000, "std::NS_PER_MILLISECOND invalid"
+assert std::NS_PER_SECOND == 1000000000, "std::NS_PER_SECOND invalid"
+println "  ✓ native std:: constants readable"
+
+# Test 7: Native standard-library enums
+println "\nTest 7: Native std:: enums"
+assert std::S3SumError.ok == 0, "std::S3SumError.ok invalid"
+assert std::S3SumError.single_part_warning == 1, "std::S3SumError.single_part_warning invalid"
+assert std::S3SumError.file_error == 2, "std::S3SumError.file_error invalid"
+assert std::S3SumError.checksum_error == 3, "std::S3SumError.checksum_error invalid"
+assert enum_names("std::S3SumError") == ["ok", "single_part_warning", "file_error", "checksum_error"], "enum_names(std::S3SumError) invalid"
+assert enum_names(ref std::S3SumError) == ["ok", "single_part_warning", "file_error", "checksum_error"], "enum_names(ref std::S3SumError) invalid"
+assert enum_all(ref std::S3SumError) == [0, 1, 2, 3], "enum_all(ref std::S3SumError) invalid"
+assert std::FileMode.read == "r" and std::FileMode.write == "w" and std::FileMode.append == "wa", "std::FileMode invalid"
+assert std::FileLock.read == "read" and std::FileLock.write == "write" and std::FileLock.unlock == "unlock", "std::FileLock invalid"
+assert std::HttpMethod.get == "GET" and std::HttpMethod.post == "POST" and std::HttpMethod.delete == "DELETE", "std::HttpMethod invalid"
+matched_enum = false
+case std::S3SumError.file_error full
+is std::S3SumError.ok
+    println "  ✗ wrong enum member"
+is std::S3SumError.single_part_warning
+    println "  ✗ wrong enum member"
+is std::S3SumError.file_error
+    matched_enum = true
+is std::S3SumError.checksum_error
+    println "  ✗ wrong enum member"
+endcase
+assert matched_enum, "full CASE on native std:: enum failed"
+println "  ✓ native std:: enum access/introspection/CASE"
+
+assert std::ex.unknown == "error", "existing std::ex behavior changed"
+println "  ✓ existing std::ex fallback preserved"
+
+# Test 8: Native standard-library constant types and immutability
+println "\nTest 8: native std:: constants types and protection"
+assert kind(std::PI) == "float", "std::PI type invalid: " + kind(std::PI)
+assert kind(std::E) == "float", "std::E type invalid"
+assert kind(std::TAU) == "float", "std::TAU type invalid"
+assert kind(std::MS_PER_SECOND) == "int", "std::MS_PER_SECOND type invalid"
+assert kind(std::HttpMethod.get) == "string", "std::HttpMethod.get type invalid"
+assert std::PI > 3.14 and std::PI < 3.15, "std::PI value invalid"
+assert std::MS_PER_SECOND == 1000, "std::MS_PER_SECOND changed after rejected writes"
+assert std::S3SumError.file_error == 2, "native std enum changed after rejected writes"
+println "  ✓ native std:: constant types and protection"
+
+# Test 9: Native standard-library enum mutation protection
+println "\nTest 9: native std:: enum mutation protection"
+assert std::FileMode.read == "r" and std::FileMode.write == "w" and std::FileMode.append == "wa", "native std enum changed after rejected writes"
+println "  ✓ native std:: enum mutation protection"
+
+# Test 10: Native Go structs in std::
+println "\nTest 10: native Go structs in std::"
+u = std::UserInfo("alice", 1001, 1002, "/home/alice", "/bin/sh", ["users", "staff"])
+assert u.Username == "alice", "std::UserInfo Username invalid"
+assert u.UID == 1001 and u.GID == 1002, "std::UserInfo numeric fields invalid"
+assert u.Home == "/home/alice" and u.Shell == "/bin/sh", "std::UserInfo string fields invalid"
+assert u.Groups == ["users", "staff"], "std::UserInfo slice field invalid"
+u.Username = "bob"
+assert u.Username == "bob"
+copied = u
+copied.Username = "copy"
+assert u.Username == "bob" and copied.Username == "copy", "native struct copy should be by value"
+users = [u, std::UserInfo("carol", 1003, 1004, "/home/carol", "/bin/sh", ["staff"])]
+assert users[1].Username == "carol", "native struct in list read invalid"
+users[1].UID = 1005
+assert users[1].UID == 1005, "native struct in list field assignment invalid"
+
+g = std::GroupInfo(.Name "dev", .GID 42, .Members ["a", "b"])
+assert g.Name == "dev" and g.GID == 42 and g.Members == ["a", "b"], "std::GroupInfo construction invalid"
+var g2 std::GroupInfo
+g2.Name = "ops"
+g2.GID = 7
+g2.Members = ["x", "y"]
+assert g2.Name == "ops" and g2.GID == 7 and g2.Members == ["x", "y"], "typed std::GroupInfo assignment invalid"
+assert kind(g2) == "std::GroupInfo", "typed native struct kind invalid: " + kind(g2)
+assert kind(u) == "std::UserInfo", "constructed native struct kind invalid: " + kind(u)
+
+m = s2m(u)
+assert m["Username"] == "bob" and m["UID"] == 1001, "s2m on native struct invalid"
+u2 = m2s(m, std::UserInfo())
+assert u2.Username == "bob" and u2.UID == 1001 and u2.Groups == ["users", "staff"], "m2s native struct roundtrip invalid"
+assert kind(u2) == "std::UserInfo", "m2s native struct type identity lost: " + kind(u2)
+println "  ✓ native std:: Go structs"
+
+# Test 10b: Returned native struct with unexported Go fields and map field
+println "\nTest 10b: native S3SumResult struct"
+s3path = "/tmp/za_s3sum_native_test.bin"
+write_file(s3path, "hello s3sum")
+s3r = s3sum(s3path)
+delete(s3path)
+assert kind(s3r) == "std::S3SumResult", "s3sum result kind invalid: " + kind(s3r)
+assert s3r.sum != "", "s3sum .sum invalid"
+assert s3r.err == 0, "s3sum .err invalid"
+assert s3r.headers["md5"] != "", "s3sum .headers md5 empty"
+var s3typed sum::S3SumResult
+s3typed.sum = "abc"
+s3typed.err = sum::S3SumError.file_error
+s3typed.headers = map(.md5 "xyz")
+assert s3typed.sum == "abc", "S3SumResult .sum write failed"
+assert s3typed.err == sum::S3SumError.file_error, "S3SumResult .err write failed"
+assert s3typed.headers["md5"] == "xyz", "S3SumResult .headers write failed"
+assert kind(s3typed) == "std::S3SumResult", "typed S3SumResult kind invalid"
+s3map = s2m(s3typed)
+assert s3map["sum"] == "abc", "s2m S3SumResult sum invalid"
+s3round = m2s(s3map, sum::S3SumResult())
+assert s3round.sum == "abc" and s3round.headers["md5"] == "xyz", "m2s S3SumResult roundtrip invalid"
+assert kind(s3round) == "std::S3SumResult", "m2s S3SumResult identity invalid"
+println "  ✓ native S3SumResult struct and map field"
+
+# Test 11: Standard-library category namespaces
+println "\nTest 11: standard-library category namespaces"
+assert math::abs(-3) == 3, "math::abs failed"
+assert string::upper("abc") == "ABC", "string::upper failed"
+assert math::pi() > 3.14, "math::pi failed"
+assert math::PI == std::PI, "math::PI failed"
+assert internal::len("abc") == 3, "internal::len failed"
+assert math::TAU == std::TAU, "math::TAU failed"
+assert date::MS_PER_SECOND == 1000, "date::MS_PER_SECOND failed"
+assert sum::S3SumError.file_error == 2, "sum::S3SumError.file_error failed"
+assert enum_names("sum::S3SumError") == ["ok", "single_part_warning", "file_error", "checksum_error"], "sum enum_names failed"
+assert enum_all(ref sum::S3SumError) == [0, 1, 2, 3], "sum enum_all failed"
+matched_category_enum = false
+case sum::S3SumError.file_error full
+is sum::S3SumError.ok
+    println "  ✗ wrong category enum member"
+is sum::S3SumError.single_part_warning
+    println "  ✗ wrong category enum member"
+is sum::S3SumError.file_error
+    matched_category_enum = true
+is sum::S3SumError.checksum_error
+    println "  ✗ wrong category enum member"
+endcase
+assert matched_category_enum, "full CASE on category enum failed"
+assert html::escape("<a>") == html_escape("<a>"), "html::escape alias failed"
+assert web::html_escape("<a>") == html_escape("<a>"), "legacy web::html_escape failed"
+assert network::interfaces() == net_interfaces(), "network::interfaces alias failed"
+assert web::net_interfaces() == net_interfaces(), "legacy web::net_interfaces failed"
+assert network::interfaces_detailed() == net_interfaces_detailed(), "network::interfaces_detailed alias failed"
+
+u_cat = os::UserInfo("alice", 1001, 1002, "/home/alice", "/bin/sh", ["users"])
+assert u_cat.Username == "alice" and u_cat.UID == 1001, "os::UserInfo construction failed"
+var u_cat2 os::UserInfo
+u_cat2.Username = "bob"
+assert u_cat2.Username == "bob", "os::UserInfo typed declaration failed"
+
+def category_username(u:os::UserInfo)
+    return u.Username
+enddef
+assert category_username(u_cat) == "alice", "os::UserInfo typed parameter failed"
+
+assert upper("abc") == "ABC" and std::upper("abc") == "ABC", "existing upper access changed"
+assert std::abs(-2) == 2, "std::abs access changed"
+
+rejected = false
+try
+    bad_cat = math::does_not_exist()
+catch err
+    rejected = true
+endtry
+assert rejected, "unknown category function should fail"
+rejected = false
+try
+    bad_cat = math::NOPE
+catch err
+    rejected = true
+endtry
+assert rejected, "unknown category constant should fail"
+rejected = false
+try
+    bad_cat = sum::MissingEnum.ok
+catch err
+    rejected = true
+endtry
+assert rejected, "unknown category enum should fail"
+println "  ✓ category namespaces and native symbols"
+
+# Test 12: Explicit category-local function aliases
+println "\nTest 12: explicit category-local function aliases"
+rejected = false
+try
+    bad_alias_call = db::query()
+catch err
+    rejected = true
+endtry
+assert rejected, "db::query alias should dispatch to db_query"
+rejected = false
+try
+    bad_alias_call = tui::box()
+catch err
+    rejected = true
+endtry
+assert rejected, "tui::box alias should dispatch to tui_box"
+rejected = false
+try
+    bad_alias_call = gzip::compress()
+catch err
+    rejected = true
+endtry
+assert rejected, "gzip::compress alias should dispatch to gzip_compress"
+rejected = false
+try
+    bad_alias_call = smtp::send()
+catch err
+    rejected = true
+endtry
+assert rejected, "smtp::send alias should dispatch to smtp_send"
+namespace db as d
+rejected = false
+try
+    bad_alias_call = d::query()
+catch err
+    rejected = true
+endtry
+assert rejected, "category alias should carry function alias"
+assert sum::md5("abc") == md5sum("abc"), "sum::md5 alias failed"
+assert date::epoch("2020-01-01T00:00:00Z") == epoch_time("2020-01-01T00:00:00Z"), "date::epoch alias failed"
+assert file::size("go.mod") == file_size("go.mod"), "file::size alias failed"
+assert uuid::validate("550e8400-e29b-41d4-a716-446655440000") == uuid_validate("550e8400-e29b-41d4-a716-446655440000"), "uuid::validate alias failed"
+assert html::head("x") == whead("x"), "html::head approved alias failed"
+assert pcre::match("abc", "b") == reg_match("abc", "b"), "pcre::match approved alias failed"
+assert yaml::parse("a: 1")["a"] == 1, "yaml::parse alias failed"
+println "  ✓ explicit category-local function aliases"
+
 println "\n[#2]═══ All std:: bypass tests passed ═══[#-]"

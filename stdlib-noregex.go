@@ -42,4 +42,8 @@ func buildStandardLib() {
     buildCronLib()
     buildSystemLib()
     buildFfiLib()
+
+    if err := initializeStdNativeSymbols(); err != nil {
+        panic(err)
+    }
 }

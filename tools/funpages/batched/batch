@@ -1024,7 +1024,11 @@ println sha256sum("abc")
 
 --- example:s3sum ---
 # Example for s3sum
-println s3sum("/tmp/f").sum
+write_file("/tmp/za_s3.txt", "hello")
+result = s3sum("/tmp/za_s3.txt")
+println result.sum
+println result.err
+println result.headers
 
 --- example:lines ---
 # Example for lines
