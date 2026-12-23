@@ -157,6 +157,18 @@ language changes
       the repeated stdlib dispatch cost in unqualified loops.
     - test coverage: repeated-call cache invalidation checks in
       `tests/static_const_test.go` (`cacheredef.za`, `cachechain.za`).
+
+  * Alternate-target standard-library initialization fix
+    - Fixed startup panics in `netgo`/`noffi` and Windows builds
+      (`stdlib-noregex.go`) caused by category-alias registration referencing
+      implementations that were not initialized in that build variant.
+    - `stdlib-noregex.go` now resets the namespace registration window and
+      initializes the UUID and metrics libraries in the same order as
+      `stdlib.go` (omitting only the PCRE regex library).
+    - Category alias registration now skips aliases for optional categories
+      whose backing implementation is not compiled into the active target
+      (for example `pcre::match` in no-regex builds) instead of aborting
+      startup.
     - test coverage: assertion-enabled VM/interpreter parity and Stage 1–5
       script tests with `-a`.
 

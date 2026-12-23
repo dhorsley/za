@@ -1004,6 +1004,11 @@ func initializeStdCategories() error {
 
 	targets := make(map[string]stdCategoryAliasSpec, len(stdCategoryAliasSpecs))
 	for _, spec := range stdCategoryAliasSpecs {
+		// Optional categories (currently pcre in netgo/windows/no-regex
+		// builds) are absent when their backing implementation is not compiled.
+		if registry[spec.category] == nil {
+			continue
+		}
 		if err := registerStdCategoryAlias(registry, spec); err != nil {
 			return err
 		}
