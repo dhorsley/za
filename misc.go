@@ -1409,7 +1409,7 @@ func showCallChainContextWithOrderedArgs(args []any, functionName string) {
 		}
 
 		// Get the call table entry for this location
-		callEntry := calltable[chainInfo.loc]
+		callEntry := *callSlot(chainInfo.loc)
 
 		calllock.RUnlock()
 
@@ -1523,7 +1523,7 @@ func showCallChainContextWithCurrentCall(currentCallArgs map[string]any, current
 		}
 
 		// Get the call table entry for this location
-		callEntry := calltable[chainInfo.loc]
+		callEntry := *callSlot(chainInfo.loc)
 
 		calllock.RUnlock()
 
@@ -1747,13 +1747,14 @@ func callCustomErrorHandler(handlerName string, namespace string, evalfs uint32)
 	ctx := context.Background()
 	// Set the callLine field in the calltable entry before calling the function
 	// For error handlers, we use the source line from the error context
-	atomic.StoreInt32(&calltable[loc].callLine, int32(globalErrorContext.SourceLine))
+	atomic.StoreInt32(&callSlot(loc).callLine, int32(globalErrorContext.SourceLine))
 	_, _, _, _, callErr := Call(ctx, MODE_NEW, &handlerIdent, loc, ciTrap, false, nil, "", []string{}, nil)
 
 	// Clean up after the call
 	calllock.Lock()
-	calltable[loc].gcShyness = 0
-	calltable[loc].gc = true
+	callSlot(loc).gcShyness = 0
+	callSlot(loc).gc = true
+	callSlot(loc).active = false
 	calllock.Unlock()
 
 	// Clear the error context after handling

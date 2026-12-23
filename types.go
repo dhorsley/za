@@ -183,10 +183,10 @@ const (
 	tokenCallStdlib
 )
 
-// tokenCallCache memoizes a resolved function call on the call-site tokens.
-// It is validated against symbolGeneration so namespace aliases, USE-chain
-// changes, tags, structs, function definitions, and C declarations invalidate
-// it. Stdlib entries also carry the resolving module namespace.
+// tokenCallCache memoizes a resolved function call in parser-local call-site
+// cache slots. It is validated against symbolGeneration so namespace aliases,
+// USE-chain changes, tags, structs, function definitions, and C declarations
+// invalidate it. Stdlib entries also carry the resolving module namespace.
 type tokenCallCache struct {
 	gen        uint64
 	sourceName string
@@ -237,7 +237,11 @@ type call_s struct {
 	defaultExceptionCategory any            // default exception category from try throws clause (can be string or enum value)
 	// sourceBase holds the original functionspace index where the bytecode was parsed,
 	// used to look up fnTypeHints at the correct parse-time index.
-	sourceBase uint32
+	sourceBase   uint32
+	parentBindFS uint32          // MODE_TRY: parent call slot whose bindings are inherited
+	namespace    string          // optional call-local module namespace override
+	tryCache     *tryCacheHolder // shared parser try-source cache for nested try calls
+	active       bool            // true while owned by a live call/consumer; prevents slot reuse
 }
 
 func (cs call_s) String() string {

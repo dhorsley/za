@@ -93,9 +93,9 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 				errorStyleLock.RUnlock()
 				if currentStyle == ERROR_STYLE_EXCEPTION || currentStyle == ERROR_STYLE_MIXED {
 					shouldConvertToException = true
-				} else if fs < uint32(len(calltable)) {
+				} else if fs < uint32(gnfsModulus) {
 					calllock.RLock()
-					isTry := calltable[fs].isTryBlock
+					isTry := callSlot(fs).isTryBlock
 					calllock.RUnlock()
 					if isTry {
 						shouldConvertToException = true
@@ -110,14 +110,14 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 				return
 			}
 			var stackTraceCopy []stackFrame
-			if fs < uint32(len(calltable)) {
-				stackTraceCopy = generateStackTrace(calltable[fs].fs, fs, int16(sourceLine))
+			if fs < uint32(gnfsModulus) {
+				stackTraceCopy = generateStackTrace(callSlot(fs).fs, fs, int16(sourceLine))
 			}
 			// Use try block's default category if set (e.g. try throws "database")
 			var category any = "error"
-			if fs < uint32(len(calltable)) {
+			if fs < uint32(gnfsModulus) {
 				calllock.RLock()
-				defaultCategory := calltable[fs].defaultExceptionCategory
+				defaultCategory := callSlot(fs).defaultExceptionCategory
 				calllock.RUnlock()
 				if defaultCategory != nil {
 					category = defaultCategory
@@ -127,11 +127,11 @@ func runExprVM(code []Instr, pool []any, fs uint32, ident *[]Variable, midentFS 
 				category:   category,
 				message:    message,
 				line:       sourceLine,
-				function:   calltable[fs].fs,
+				function:   callSlot(fs).fs,
 				fs:         fs,
 				stackTrace: stackTraceCopy,
 			}
-			atomic.StorePointer(&calltable[fs].activeException, unsafe.Pointer(excInfo))
+			atomic.StorePointer(&callSlot(fs).activeException, unsafe.Pointer(excInfo))
 			threwException = true
 			// Don't set retErr — let the statement loop detect activeException
 			// and route to catch blocks (matching dparse's behaviour at eval.go:206)

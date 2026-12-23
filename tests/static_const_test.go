@@ -714,6 +714,11 @@ func TestLegacyAliasCLIEndToEnd(t *testing.T) {
 	// Reading module state closes the registration window.
 	writeScript("wm.mod", "static counter int = 1\ndefine get()\n    return counter\nend\n")
 	expectFailure("modstate.za", "module \"./wm.mod\" as wm\nuse +wm\nx = wm::counter\nnamespace wm as renamed\n", "only allowed during top-level initialization")
+	// A std::, explicit category, or USE-chain category call also closes the
+	// registration window, including optimized/direct dispatch paths.
+	expectFailure("stdlate.za", "namespace math as m\nprintln std::abs(-2)\nnamespace string as str\n", "only allowed during top-level initialization")
+	expectFailure("catlate.za", "namespace math as m\nprintln m::abs(-2)\nnamespace string as str\n", "only allowed during top-level initialization")
+	expectFailure("uselate.za", "use +math\nprintln abs(-2)\nnamespace string as str\n", "only allowed during top-level initialization")
 	// Category-qualified native constant/enum guards.
 	expectFailure("constguard.za", "namespace math as m\nm::PI = 10\n", "const binding")
 	expectFailure("enumguard.za", "namespace file as f\nf::FileMode.read = \"x\"\n", "enum member")
@@ -891,4 +896,61 @@ func TestNamespaceAliasRaceWithNativeEnumMetadata(t *testing.T) {
 	wg.Wait()
 	// Ensure the alias is restored even if the writer reported an error.
 	_ = reassignNamespaceAlias("sumrace", "sum")
+}
+
+func TestCallSiteCacheAsyncRace(t *testing.T) {
+	if _, err := os.Stat("go.mod"); err != nil {
+		t.Skip("race end-to-end test requires repository root working directory")
+	}
+	workDir := t.TempDir()
+	exe := filepath.Join(workDir, "za-race-test")
+	if out, err := exec.Command("go", "build", "-race", "-buildvcs=false", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build race za test binary: %v\n%s", err, out)
+	}
+	script := "use +html\n" +
+		"define leaf(s)\n" +
+		"    return len(s) + 1\n" +
+		"end\n" +
+		"define helper(s)\n" +
+		"    try\n" +
+		"        return leaf(s)\n" +
+		"    catch err\n" +
+		"        return 0\n" +
+		"    endtry\n" +
+		"end\n" +
+		"define worker(n)\n" +
+		"    total = 0\n" +
+		"    for i = 1 to n\n" +
+		"        x = html_escape(\"<&>\")\n" +
+		"        y = html::escape(\"a&b\")\n" +
+		"        z = escape(\"x\")\n" +
+		"        w = html::unescape(html::escape(\"a&b\"))\n" +
+		"        total = total + helper(x) + len(y) + len(z) + len(w)\n" +
+		"    endfor\n" +
+		"    return total\n" +
+		"end\n" +
+		"h = map()\n" +
+		"async h worker(300) \"w1\"\n" +
+		"async h worker(300) \"w2\"\n" +
+		"async h worker(300) \"w3\"\n" +
+		"async h worker(300) \"w4\"\n" +
+		"async_wait_startup(ref h)\n" +
+		"use ^html\n" +
+		"r = await(ref h, true)\n" +
+		"println r[\"w1\"], \" \", r[\"w2\"], \" \", r[\"w3\"], \" \", r[\"w4\"]\n"
+	if err := os.WriteFile(filepath.Join(workDir, "cache_race.za"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-a", "cache_race.za")
+	cmd.Dir = workDir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cache race script failed: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "DATA RACE") {
+		t.Fatalf("race detector reported a call-site cache race:\n%s", out)
+	}
+	if strings.TrimSpace(string(out)) != "7500 7500 7500 7500" {
+		t.Fatalf("cache race output = %q, want %q", strings.TrimSpace(string(out)), "7500 7500 7500 7500")
+	}
 }

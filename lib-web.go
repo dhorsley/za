@@ -1181,7 +1181,7 @@ func webRouter(origW http.ResponseWriter, r *http.Request) {
 				}
 
 				calllock.Lock()
-				tmp := calltable[loc].retvals
+				tmp := callSlot(loc).retvals
 
 				var first any
 				hasFirst := false
@@ -1206,8 +1206,9 @@ func webRouter(origW http.ResponseWriter, r *http.Request) {
 					}
 				}
 
-				calltable[loc].gcShyness = 40
-				calltable[loc].gc = true
+				callSlot(loc).gcShyness = 40
+				callSlot(loc).gc = true
+				callSlot(loc).active = false
 
 				calllock.Unlock()
 				matchedRoute = rule.in

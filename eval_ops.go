@@ -2060,7 +2060,7 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 	var rcount uint8
 	var callErr error
 
-	atomic.StoreInt32(&calltable[loc].callLine, int32(p.line))
+	atomic.StoreInt32(&callSlot(loc).callLine, int32(p.line))
 
 	if enableProfiling {
 		startTime := time.Now()
@@ -2070,19 +2070,25 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 		rcount, _, method_result, _, callErr = Call(p.ctx, MODE_NEW, &localIdent, loc, ciEval, method, method_value, kind_override, arg_names, nil, args...)
 	}
 	if callErr != nil {
+		calllock.Lock()
+		callSlot(loc).gcShyness = 100
+		callSlot(loc).gc = true
+		callSlot(loc).active = false
+		calllock.Unlock()
 		return nil, true, method_result, callErr
 	}
 
 	calllock.Lock()
-	res = calltable[loc].retvals
-	calltable[loc].gcShyness = 100
-	calltable[loc].gc = true
-	calllock.Unlock()
-	var hasExceptionState bool
-	if loc < uint32(len(calltable)) {
-		exceptionPtr := atomic.LoadPointer(&calltable[loc].activeException)
-		hasExceptionState = exceptionPtr != nil
+	res = callSlot(loc).retvals
+	callSlot(loc).gcShyness = 100
+	callSlot(loc).gc = true
+	var exceptionPtr unsafe.Pointer
+	if loc < uint32(gnfsModulus) {
+		exceptionPtr = atomic.LoadPointer(&callSlot(loc).activeException)
 	}
+	callSlot(loc).active = false
+	calllock.Unlock()
+	hasExceptionState := exceptionPtr != nil
 
 	if res != nil && hasExceptionState {
 		if retArray, ok := res.([]any); ok && len(retArray) >= 1 {
@@ -2094,7 +2100,7 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 
 					if len(retArray) >= 4 {
 						if excPtr, ok := retArray[3].(*exceptionInfo); ok {
-							atomic.StorePointer(&calltable[evalfs].activeException, unsafe.Pointer(excPtr))
+							atomic.StorePointer(&callSlot(evalfs).activeException, unsafe.Pointer(excPtr))
 							p.exceptionSeq++
 						} else {
 							category = retArray[1]
@@ -2107,14 +2113,14 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 								fs:         evalfs,
 								stackTrace: nil,
 							}
-							atomic.StorePointer(&calltable[evalfs].activeException, unsafe.Pointer(excInfo))
+							atomic.StorePointer(&callSlot(evalfs).activeException, unsafe.Pointer(excInfo))
 							p.exceptionSeq++
 						}
 					} else if len(retArray) >= 3 {
 						category = retArray[1]
 						message = GetAsString(retArray[2])
-						if evalfs < uint32(len(calltable)) {
-							currentExceptionPtr := atomic.LoadPointer(&calltable[evalfs].activeException)
+						if evalfs < uint32(gnfsModulus) {
+							currentExceptionPtr := atomic.LoadPointer(&callSlot(evalfs).activeException)
 							currentException := (*exceptionInfo)(currentExceptionPtr)
 							var stackTraceCopy []stackFrame
 							if currentException != nil && len(currentException.stackTrace) > 0 {
@@ -2133,7 +2139,7 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 								fs:         evalfs,
 								stackTrace: stackTraceCopy,
 							}
-							atomic.StorePointer(&calltable[evalfs].activeException, unsafe.Pointer(excInfo))
+							atomic.StorePointer(&callSlot(evalfs).activeException, unsafe.Pointer(excInfo))
 							p.exceptionSeq++
 						}
 					}
@@ -2173,10 +2179,7 @@ func (p *leparser) callFunctionExt(evalfs uint32, ident *[]Variable, name string
 		p.pendingCall = nil
 	}
 
-	if !p.namespaceRegistrationClosed {
-		closeNamespaceRegistrationWindow()
-		p.namespaceRegistrationClosed = true
-	}
+	p.markRegistrationWindowClosed()
 	// pf("(cfe) kind_override -> %s\n",kind_override)
 	// pf("cfe call for %s with [%#v] and arg_names [%#v] \n",name,args,arg_names)
 
@@ -2443,8 +2446,8 @@ func handleStdlibError(err error, p *leparser, evalfs uint32) bool {
 	// Case 2: Auto-convert to exception if inside a try block
 	if !shouldConvertToException {
 		calllock.RLock()
-		isTryBlock := calltable[p.fs].isTryBlock
-		defaultCategory := calltable[p.fs].defaultExceptionCategory
+		isTryBlock := callSlot(p.fs).isTryBlock
+		defaultCategory := callSlot(p.fs).defaultExceptionCategory
 		calllock.RUnlock()
 
 		if isTryBlock {
@@ -2452,7 +2455,7 @@ func handleStdlibError(err error, p *leparser, evalfs uint32) bool {
 			// Store the try block's default category for later use
 			if defaultCategory != nil {
 				calllock.Lock()
-				calltable[p.fs].defaultExceptionCategory = defaultCategory
+				callSlot(p.fs).defaultExceptionCategory = defaultCategory
 				calllock.Unlock()
 			}
 		}
@@ -2467,8 +2470,8 @@ func handleStdlibError(err error, p *leparser, evalfs uint32) bool {
 
 		// Use default category if available
 		calllock.RLock()
-		if calltable[p.fs].defaultExceptionCategory != nil {
-			category = calltable[p.fs].defaultExceptionCategory
+		if callSlot(p.fs).defaultExceptionCategory != nil {
+			category = callSlot(p.fs).defaultExceptionCategory
 		}
 		calllock.RUnlock()
 
@@ -2477,18 +2480,18 @@ func handleStdlibError(err error, p *leparser, evalfs uint32) bool {
 			category:   category,
 			message:    message,
 			line:       int(p.line) + 1,
-			function:   calltable[p.fs].fs,
+			function:   callSlot(p.fs).fs,
 			fs:         p.fs,
-			stackTrace: generateStackTrace(calltable[p.fs].fs, p.fs, int16(p.line)+1),
+			stackTrace: generateStackTrace(callSlot(p.fs).fs, p.fs, int16(p.line)+1),
 			source:     "stdlib",
 		}
 
 		// Set exception state atomically
-		atomic.StorePointer(&calltable[p.fs].activeException, unsafe.Pointer(excInfo))
+		atomic.StorePointer(&callSlot(p.fs).activeException, unsafe.Pointer(excInfo))
 		p.exceptionSeq++
 
 		// Set catch matched to false so try/catch blocks can see the exception
-		atomic.StoreInt32(&calltable[p.fs].currentCatchMatched, 0)
+		atomic.StoreInt32(&callSlot(p.fs).currentCatchMatched, 0)
 
 		// Return with exception state for try/catch handling
 		return true

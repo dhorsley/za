@@ -158,6 +158,53 @@ language changes
     - test coverage: repeated-call cache invalidation checks in
       `tests/static_const_test.go` (`cacheredef.za`, `cachechain.za`).
 
+  * Call-site cache concurrency and registration-window fixes
+    - Moved resolved stdlib/category call-site caching and runtime identifier
+      subtype hints out of shared source `Token` fields into parser-local
+      direct-mapped cache slots. Concurrent async invocations of the same Za
+      function no longer publish cache entries or subtype hints through shared
+      token storage, while symbol-generation validation still invalidates
+      cached calls on USE-chain, function, struct, C or metadata changes.
+    - Closed the namespace registration window in the direct `std::` stdlib
+      fast path (`buildStructOrFunction`) so namespace reassignment is rejected
+      consistently after unqualified, `std::`, category, USE-chain, and cached
+      calls.
+    - Made the debugger's active parser context an atomic pointer to avoid a
+      concurrent async-call publication race.
+    - test coverage: async race-detector end-to-end test exercising concurrent
+      unqualified, category, USE-chain, and nested user/stdlib calls with
+      concurrent symbol-generation invalidation, plus registration-window
+      closure checks for `std::`, category, and USE-chain dispatch.
+
+  * Async user-call concurrency correctness
+    - Made module namespace tracking call-local during `Call()` so concurrent
+      async tasks no longer race on or overwrite the process-wide
+      `currentModule`; top-level main/REPL/module contexts explicitly sync the
+      process value. User task calls no longer mutate the shared REPL
+      interpolation parser.
+    - Replaced the globally resized `calltable` slice with a stable chunked
+      call-slot table (`callSlot`) and added per-slot active ownership so slots
+      cannot be reused while a call, task, callback, or error handler still
+      reads its results/exception state. Result and exception snapshot reads
+      are performed under `calllock` before clearing active ownership.
+    - Moved statement branch lookahead caching (`IF`/`CATCH`/`THROW`) from
+      mutable shared source-token fields into parser-local caches.
+    - Try/catch blocks now execute from a parser-owned private cloned phrase
+      source with call-local bindings/namespace and a dedicated temporary call
+      slot, instead of rebinding and invoking one shared try-block function
+      space. Clones and temporary slots are cached per parent parser/try-site
+      and reused across loop iterations (shared with nested try calls in the
+      same root call), then released when the root call returns. This removes
+      shared-token and shared-slot races for concurrent async invocations
+      containing try/catch, preserves return propagation and nested/parent
+      scope access, and removes the per-iteration clone/rebind overhead.
+    - Error-chain snapshots for try-block applicability are taken under
+      `calllock`.
+    - Verified concurrent async tasks executing the same user function with
+      nested helper calls, recursion, try/catch blocks, category/USE-chain
+      invalidation, and concurrent control flow complete with correct results
+      and zero race-detector reports.
+
   * Alternate-target standard-library initialization fix
     - Fixed startup panics in `netgo`/`noffi` and Windows builds
       (`stdlib-noregex.go`) caused by category-alias registration referencing

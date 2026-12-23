@@ -288,8 +288,8 @@ func buildErrorLib() {
 		lineNumber := int16(0)
 
 		// Try to get function name from current context
-		if evalfs > 0 && evalfs < uint32(len(calltable)) {
-			if name, exists := numlookup.lmget(calltable[evalfs].caller); exists {
+		if evalfs > 0 && evalfs < uint32(gnfsModulus) {
+			if name, exists := numlookup.lmget(callSlot(evalfs).caller); exists {
 				functionName = name
 			}
 		}
@@ -341,8 +341,8 @@ func buildErrorLib() {
 
 		// Get current function name
 		functionName := "unknown"
-		if evalfs > 0 && evalfs < uint32(len(calltable)) {
-			if name, exists := numlookup.lmget(calltable[evalfs].caller); exists {
+		if evalfs > 0 && evalfs < uint32(gnfsModulus) {
+			if name, exists := numlookup.lmget(callSlot(evalfs).caller); exists {
 				functionName = name
 			}
 		}

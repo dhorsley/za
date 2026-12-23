@@ -42,6 +42,10 @@ func (p *leparser) Eval(fs uint32, toks []Token) (any, error) {
 
 	p.prectable = default_prectable
 	p.fs = fs
+	if p.fsSlot == nil || p.fsIndex != fs {
+		p.fsIndex = fs
+		p.fsSlot = callSlot(fs)
+	}
 	p.tokens = toks
 	p.len = int16(l)
 	p.pos = -1
@@ -50,13 +54,27 @@ func (p *leparser) Eval(fs uint32, toks []Token) (any, error) {
 	return p.dparse(0, false)
 }
 
+const callCacheSlots = 16
+
+type tokenCallCacheSlot struct {
+	key   uintptr
+	entry *tokenCallCache
+}
+
+type identSubtypeSlot struct {
+	key     uintptr
+	subtype uint8
+}
+
 type leparser struct {
-	tokens []Token     // the thing getting evaluated
-	ident  *[]Variable // where are the local variables at?
-	prev   Token       // bodge for post-fix operations
-	prev2  Token       //   and the same for assignment
-	fs     uint32      // working function space
-	mident uint32      // fs of main() (1 or 2 depending on interactive mode)
+	tokens  []Token     // the thing getting evaluated
+	ident   *[]Variable // where are the local variables at?
+	prev    Token       // bodge for post-fix operations
+	prev2   Token       //   and the same for assignment
+	fs      uint32      // working function space
+	fsSlot  *call_s     // cached parser-local call table slot for fs
+	fsIndex uint32      // index cached in fsSlot
+	mident  uint32      // fs of main() (1 or 2 depending on interactive mode)
 	// @note: mident is necessary to say whether globals are stored under fs #1 or #2
 	ctx           context.Context
 	len           int16                // assigned length to save calling len() during parsing
@@ -99,6 +117,11 @@ type leparser struct {
 	callRegistrant              uint8 // registrant kind of the active Call frame
 	namespaceRegistrationClosed bool  // parser-local cache for closed registration window
 	pendingCall                 *tokenCallCache
+	callCache                   [callCacheSlots]tokenCallCacheSlot
+	identCache                  [callCacheSlots]identSubtypeSlot
+	branchCache                 map[*Phrase]branchLookaheadCache
+	tryCache                    *tryCacheHolder
+	ownsTryCache                bool
 	exceptionSeq                uint64 // increments when evaluation converts a failure to an exception
 
 	// ifMatchedStack tracks, per IF nesting depth, whether that IF block has already
@@ -121,6 +144,108 @@ func (p *leparser) peek() Token {
 		return Token{tokType: EOF}
 	}
 	return p.tokens[p.pos+1]
+}
+
+func callCacheKey(tok *Token) uintptr {
+	return uintptr(unsafe.Pointer(tok))
+}
+
+func callCacheIndex(key uintptr) uintptr {
+	return ((key >> 3) ^ (key >> 9) ^ (key >> 15)) & (callCacheSlots - 1)
+}
+
+func (p *leparser) rawCachedCall(tok *Token, gen uint64) *tokenCallCache {
+	if tok == nil {
+		return nil
+	}
+	key := callCacheKey(tok)
+	slot := &p.callCache[callCacheIndex(key)]
+	if slot.key != key || slot.entry == nil {
+		return nil
+	}
+	c := slot.entry
+	if c.gen != gen || c.fn == nil {
+		return nil
+	}
+	return c
+}
+
+func (p *leparser) cachedCallFor(tok *Token, sourceName string, gen uint64) *tokenCallCache {
+	c := p.rawCachedCall(tok, gen)
+	if c != nil && c.sourceName == sourceName {
+		return c
+	}
+	return nil
+}
+
+func (p *leparser) storeCachedCall(tok *Token, entry *tokenCallCache) {
+	if tok == nil || entry == nil {
+		return
+	}
+	key := callCacheKey(tok)
+	p.callCache[callCacheIndex(key)] = tokenCallCacheSlot{key: key, entry: entry}
+}
+
+func (p *leparser) cachedIdentSubtype(tok *Token) uint8 {
+	if tok == nil {
+		return 0
+	}
+	key := callCacheKey(tok)
+	slot := p.identCache[callCacheIndex(key)]
+	if slot.key == key {
+		return slot.subtype
+	}
+	return 0
+}
+
+func (p *leparser) storeIdentSubtype(tok *Token, subtype uint8) {
+	if tok == nil || subtype == 0 {
+		return
+	}
+	key := callCacheKey(tok)
+	p.identCache[callCacheIndex(key)] = identSubtypeSlot{key: key, subtype: subtype}
+}
+
+func (p *leparser) markRegistrationWindowClosed() {
+	if !p.namespaceRegistrationClosed {
+		closeNamespaceRegistrationWindow()
+		p.namespaceRegistrationClosed = true
+	}
+}
+
+type tryCacheKey struct {
+	base      uint32
+	namespace string
+}
+
+type cachedTrySource struct {
+	loc  uint32
+	name string
+}
+
+type tryCacheHolder struct {
+	entries map[tryCacheKey]*cachedTrySource
+}
+
+type branchLookaheadCache struct {
+	hasElse      bool
+	elseDistance int16
+	endDistance  int16
+}
+
+func (p *leparser) branchLookaheadFor(ph *Phrase) (branchLookaheadCache, bool) {
+	if p.branchCache == nil {
+		return branchLookaheadCache{}, false
+	}
+	la, ok := p.branchCache[ph]
+	return la, ok
+}
+
+func (p *leparser) setBranchLookahead(ph *Phrase, la branchLookaheadCache) {
+	if p.branchCache == nil {
+		p.branchCache = make(map[*Phrase]branchLookaheadCache, 4)
+	}
+	p.branchCache[ph] = la
 }
 
 func (p *leparser) dparse(prec int8, skip bool) (left any, err error) {
@@ -166,8 +291,8 @@ func (p *leparser) dparse(prec int8, skip bool) (left any, err error) {
 			// Case 3: Auto-convert to exception if inside a try block
 			if !shouldConvertToException {
 				calllock.RLock()
-				isTryBlock := calltable[p.fs].isTryBlock
-				defaultCategory := calltable[p.fs].defaultExceptionCategory
+				isTryBlock := callSlot(p.fs).isTryBlock
+				defaultCategory := callSlot(p.fs).defaultExceptionCategory
 				calllock.RUnlock()
 
 				if isTryBlock {
@@ -202,7 +327,7 @@ func (p *leparser) dparse(prec int8, skip bool) (left any, err error) {
 				} else {
 					// Check if we're in a try block with a default category
 					calllock.RLock()
-					defaultCategory := calltable[p.fs].defaultExceptionCategory
+					defaultCategory := callSlot(p.fs).defaultExceptionCategory
 					calllock.RUnlock()
 
 					if defaultCategory != nil {
@@ -215,19 +340,19 @@ func (p *leparser) dparse(prec int8, skip bool) (left any, err error) {
 				}
 
 				// Create exception info with corrected line number (similar to C_Throw)
-				stackTraceCopy := generateStackTrace(calltable[p.fs].fs, p.fs, p.line+1)
+				stackTraceCopy := generateStackTrace(callSlot(p.fs).fs, p.fs, p.line+1)
 				excInfo := &exceptionInfo{
 					category:   category,
 					message:    message,
 					line:       int(p.line) + 1,
-					function:   calltable[p.fs].fs,
+					function:   callSlot(p.fs).fs,
 					fs:         p.fs,
 					stackTrace: stackTraceCopy,
 					source:     source,
 				}
 
 				// Set the exception state atomically
-				atomic.StorePointer(&calltable[p.fs].activeException, unsafe.Pointer(excInfo))
+				atomic.StorePointer(&callSlot(p.fs).activeException, unsafe.Pointer(excInfo))
 				p.exceptionSeq++
 
 				// Don't re-panic - let the main execution loop detect the active exception
@@ -317,22 +442,28 @@ func (p *leparser) dparse(prec int8, skip bool) (left any, err error) {
 		// Fast path for repeated explicit category calls (category::function()):
 		// skip re-parsing the namespace/function tokens and resolve the cached
 		// handler directly once the namespace token has been marked.
-		if ct.subtype == subtypeCategoryNamespace && p.pos+3 < p.len &&
-			p.tokens[p.pos+1].tokType == SYM_DoubleColon &&
-			p.tokens[p.pos+3].tokType == LParen && ct.tokVal != nil {
-			if c, ok := ct.tokVal.(*tokenCallCache); ok &&
-				c.kind == tokenCallCategory && c.fn != nil &&
-				c.gen == atomic.LoadUint64(&symbolGeneration) {
-				p.namespacing = false
-				p.prev2 = p.tokens[p.pos+1]
-				p.prev = p.tokens[p.pos+2]
-				p.pos += 3
-				var callErr error
-				left, callErr = p.buildStructOrFunction(c.sourceName, p.tokens[p.pos])
-				if callErr != nil {
-					return nil, callErr
+		if p.pos+3 < p.len && p.tokens[p.pos+1].tokType == SYM_DoubleColon &&
+			p.tokens[p.pos+2].tokType == Identifier && p.tokens[p.pos+3].tokType == LParen {
+			ft := &p.tokens[p.pos+2]
+			if c := p.rawCachedCall(ft, atomic.LoadUint64(&symbolGeneration)); c != nil &&
+				c.kind == tokenCallCategory {
+				ns := ct.tokText
+				fn := ft.tokText
+				if len(c.sourceName) == len(ns)+2+len(fn) &&
+					c.sourceName[:len(ns)] == ns &&
+					c.sourceName[len(ns):len(ns)+2] == "::" &&
+					c.sourceName[len(ns)+2:] == fn {
+					p.namespacing = false
+					p.prev2 = p.tokens[p.pos+1]
+					p.prev = *ft
+					p.pos += 3
+					var callErr error
+					left, callErr = p.buildStructOrFunction(c.sourceName, p.tokens[p.pos])
+					if callErr != nil {
+						return nil, callErr
+					}
+					break
 				}
-				break
 			}
 		}
 		// std:: namespace bypass: if this identifier is "std" and next token is ::,
@@ -436,22 +567,18 @@ binloop1:
 			if p.pos == p.namespace_pos+1 {
 				p.namespacing = false
 				sourceNS := p.prev2.tokText
-				left = sourceNS + "::" + token.tokText
+				leftStr := sourceNS + "::" + token.tokText
+				left = leftStr
 				nextTok := EOF
 				if p.pos+1 < p.len {
 					nextTok = p.tokens[p.pos+1].tokType
 				}
 				if nextTok == LParen && p.pos >= 0 && int(p.pos) < len(p.tokens) {
-					if tv := p.tokens[p.pos].tokVal; tv != nil {
-						if c, ok := tv.(*tokenCallCache); ok &&
-							c.kind == tokenCallCategory &&
-							c.sourceName == left &&
-							c.gen == atomic.LoadUint64(&symbolGeneration) &&
-							c.fn != nil {
-							// Cached category calls cannot be module statics/constants
-							// while this generation is valid; skip the locking lookups.
-							continue
-						}
+					if c := p.cachedCallFor(&p.tokens[p.pos], leftStr, atomic.LoadUint64(&symbolGeneration)); c != nil &&
+						c.kind == tokenCallCategory {
+						// Cached category calls cannot be module statics/constants
+						// while this generation is valid; skip the locking lookups.
+						continue
 					}
 				}
 				canonicalNS, nsOK := canonicalNamespaceForSourceFrom(sourceNS, p.namespace)
@@ -748,10 +875,15 @@ binloop1:
 	*/
 
 	// Check for active exceptions before returning (lock-free)
-	if exceptionPtr := atomic.LoadPointer(&calltable[p.fs].activeException); exceptionPtr != nil {
+	fsEntry := p.fsSlot
+	if fsEntry == nil {
+		fsEntry = callSlot(p.fs)
+		p.fsSlot = fsEntry
+	}
+	if exceptionPtr := atomic.LoadPointer(&fsEntry.activeException); exceptionPtr != nil {
 		// Only re-throw ?? operator exceptions, not normal function exceptions
 		// Normal function exceptions should be handled by the main loop
-		currentCatchMatched := atomic.LoadInt32(&calltable[p.fs].currentCatchMatched)
+		currentCatchMatched := atomic.LoadInt32(&fsEntry.currentCatchMatched)
 
 		if currentCatchMatched == 1 {
 			// We're in a catch block - don't re-throw as it's already being handled
@@ -1425,17 +1557,10 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
 	if p.pos > 0 && int(p.pos) <= len(p.tokens) && p.tokens[p.pos-1].tokType == Identifier {
 		callToken = &p.tokens[p.pos-1]
 	}
-	var sourceToken *Token
-	if callToken != nil && str.Contains(sourceName, "::") &&
-		p.pos >= 3 && int(p.pos) <= len(p.tokens) &&
-		p.tokens[p.pos-3].tokType == Identifier && p.tokens[p.pos-2].tokType == SYM_DoubleColon {
-		sourceToken = &p.tokens[p.pos-3]
-	}
 	var cachedCategory *tokenCallCache
 	var cachedStdlib *tokenCallCache
-	if callToken != nil && callToken.tokVal != nil {
-		if c, ok := callToken.tokVal.(*tokenCallCache); ok &&
-			c.gen == callGen && c.sourceName == sourceName && c.fn != nil {
+	if callToken != nil {
+		if c := p.cachedCallFor(callToken, sourceName, callGen); c != nil {
 			switch c.kind {
 			case tokenCallCategory:
 				cachedCategory = c
@@ -1742,6 +1867,7 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
 	}
 
 	if stdFn != nil {
+		p.markRegistrationWindowClosed()
 		p.std_call = true
 		res, err := stdFn(p.namespace, p.fs, p.ident, iargs...)
 		if err != nil {
@@ -1767,12 +1893,7 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
 			uc_match_c_func(name) == "" &&
 			atomic.LoadUint64(&symbolGeneration) == callGen {
 			entry := &tokenCallCache{gen: callGen, sourceName: sourceName, callName: name, namespace: p.namespace, kind: tokenCallCategory, fn: resolvedCategoryFn, skipCMatch: true}
-			if callToken != nil {
-				callToken.tokVal = entry
-			}
-			if sourceToken != nil {
-				sourceToken.tokVal = entry
-			}
+			p.storeCachedCall(callToken, entry)
 			pendingCall = entry
 		}
 	} else if cachedCategory == nil && cachedStdlib == nil && !isStruct && stdFn == nil &&
@@ -1783,9 +1904,7 @@ func (p *leparser) buildStructOrFunction(left any, right Token) (any, error) {
 			if !bareUser && uc_match_callable(name) == nil && uc_match_c_func(name) == "" &&
 				atomic.LoadUint64(&symbolGeneration) == callGen {
 				entry := &tokenCallCache{gen: callGen, sourceName: sourceName, callName: name, namespace: p.namespace, kind: tokenCallStdlib, fn: handler, skipCMatch: true}
-				if callToken != nil {
-					callToken.tokVal = entry
-				}
+				p.storeCachedCall(callToken, entry)
 				pendingCall = entry
 			}
 		}
@@ -2477,9 +2596,9 @@ func (p *leparser) blockCommand(cmd string, async bool) (state bool, resstr stri
 			// Register new function space with caller's filename
 			// Use the source base of p.fs, not p.fs directly
 			calllock.RLock()
-			sourceBase := calltable[p.fs].base
+			sourceBase := callSlot(p.fs).base
 			// We need to register the base that Call() will actually look up
-			targetBase := calltable[lmv].base
+			targetBase := callSlot(lmv).base
 			calllock.RUnlock()
 			if callerFile, exists := fileMap.Load(sourceBase); exists {
 				fileMap.Store(targetBase, callerFile)
@@ -2656,7 +2775,7 @@ func (p *leparser) identifier(token *Token) (any, error) {
 	switch token.subtype {
 	case subtypeConst:
 		return token.tokVal, nil
-	case subtypeStandard, subtypeCategoryNamespace:
+	case subtypeStandard:
 		return token.tokText, nil
 	case subtypeUser, subtypeCUser:
 		return token.tokText, nil
@@ -2668,9 +2787,6 @@ func (p *leparser) identifier(token *Token) (any, error) {
 	if nextTokType == SYM_DoubleColon {
 		if activeStdCategory(token.tokText) != nil {
 			if int(p.pos)+3 < int(p.len) && p.tokens[p.pos+3].tokType == LParen {
-				if !namespaceRegistrationWindowOpen() {
-					token.subtype = subtypeCategoryNamespace
-				}
 				return token.tokText, nil
 			}
 			if val, handled := p.tryHandleStdCategoryQualified(token.tokText); handled {
@@ -2683,13 +2799,21 @@ func (p *leparser) identifier(token *Token) (any, error) {
 
 	// filter for functions here. this also sets the subtype for funcs defined late.
 	if nextTokType == LParen {
+		if c := p.rawCachedCall(&p.tokens[p.pos], atomic.LoadUint64(&symbolGeneration)); c != nil {
+			if c.sourceName == token.tokText &&
+				(c.kind == tokenCallCategory || (c.kind == tokenCallStdlib && c.namespace == p.namespace)) {
+				return token.tokText, nil
+			}
+		}
+		if p.cachedIdentSubtype(token) != 0 {
+			return token.tokText, nil
+		}
 		if _, isFunc := stdlib[token.tokText]; !isFunc {
 			// pf("(identifier) inside isFunc? check. not a standard library function '%s'\n", token.tokText)
 			var useName string
 			if p.prev.tokType != SYM_DoubleColon {
 				if found := uc_match_callable(token.tokText); found != nil {
 					if found.kind == chainFuncCategory && found.fn != nil {
-						p.tokens[p.pos].subtype = subtypeStandard
 						return token.tokText, nil
 					}
 					useName = found.namespace
@@ -2703,7 +2827,7 @@ func (p *leparser) identifier(token *Token) (any, error) {
 			}
 			// pf("  -- checking for name %s::%s in:\n%#v\n", useName, token.tokText, fnlookup.lmshow())
 			if fnlookup.lmexists(useName + "::" + token.tokText) {
-				p.tokens[p.pos].subtype = subtypeUser
+				p.storeIdentSubtype(token, subtypeUser)
 				return token.tokText, nil
 			}
 
@@ -2713,7 +2837,7 @@ func (p *leparser) identifier(token *Token) (any, error) {
 			// Use uc_match_c_func to respect use chain order instead of random map iteration
 			namespaceName := uc_match_c_func(token.tokText)
 			if namespaceName != "" {
-				p.tokens[p.pos].subtype = subtypeUser
+				p.storeIdentSubtype(token, subtypeUser)
 				return token.tokText, nil
 			} else {
 				// For namespaced calls, check if namespace matches a C library
@@ -2721,19 +2845,19 @@ func (p *leparser) identifier(token *Token) (any, error) {
 					// std:: namespace bypass: force stdlib lookup, skip use chain/C library
 					if p.pos >= 2 && p.tokens[p.pos-2].tokText == "std" {
 						if _, isStdFunc := stdlib[token.tokText]; isStdFunc {
-							p.tokens[p.pos].subtype = subtypeStandard
+							p.storeIdentSubtype(token, subtypeStandard)
 							return token.tokText, nil
 						}
 					}
 					// fmt.Printf("[DEBUG] Namespaced call detected, namespace: '%s'\n", namespaceName)
-					p.tokens[p.pos].subtype = subtypeUser
+					p.storeIdentSubtype(token, subtypeUser)
 					return token.tokText, nil
 				}
 			}
 
 		} else {
 			// pf("(identifier) inside isFunc? check else clause. is a standard library function '%s'\n", token.tokText)
-			p.tokens[p.pos].subtype = subtypeStandard
+			p.storeIdentSubtype(token, subtypeStandard)
 			// pf("(identifier) returning from identifier() at the isFunc? check else clause.\n")
 			return token.tokText, nil
 		}

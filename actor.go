@@ -35,7 +35,7 @@ var debugger = &Debugger{
 	listContext: 10,
 }
 
-var activeDebugContext *leparser
+var activeDebugContext atomic.Pointer[leparser]
 
 // var currentPC int16
 
@@ -418,7 +418,7 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 	}
 
 	loc, id := GetNextFnSpace(true, callname+"@", call_s{prepared: true, base: base, caller: caller, gc: false, gcShyness: 100})
-	// fmt.Printf("***** [task]  loc#%d caller#%d, recv cstab: %+v\n",loc,caller,calltable[loc])
+	// fmt.Printf("***** [task]  loc#%d caller#%d, recv cstab: %+v\n",loc,caller,callSlot(loc))
 
 	go func() {
 		close(started) // signal: this goroutine has started executing
@@ -448,7 +448,7 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 		ctx = context.WithValue(ctx, taskChansID, taskChans{stream: st, resume: rs, state: cancelState})
 		// Set the callLine field in the calltable entry before calling the function
 		// For async calls, we don't have parser context, so use 0
-		atomic.StoreInt32(&calltable[loc].callLine, 0) // Async calls don't have parser context
+		atomic.StoreInt32(&callSlot(loc).callLine, 0) // Async calls don't have parser context
 
 		if enableProfiling {
 			id_for_profiling := "async_task: " + str.Replace(id, "@", " instance ", -1)
@@ -477,7 +477,7 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 			// pf("[#3]TASK RESULT : loc %d : no value (nil)[#-]\n",loc)
 		case 1:
 			calllock.RLock()
-			v := calltable[loc].retvals
+			v := callSlot(loc).retvals
 			// pf("[task] [rcount==1 case] sending result for loc %v: %+v\n", loc, v)
 			calllock.RUnlock()
 			if v == nil {
@@ -491,7 +491,7 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 			}{loc, v.([]any)[0]}
 		default:
 			calllock.RLock()
-			v := calltable[loc].retvals
+			v := callSlot(loc).retvals
 			// pf("[task] [default case] sending result for loc %v: %+v\n", loc, v)
 			calllock.RUnlock()
 			r <- struct {
@@ -503,8 +503,9 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 
 		// Now mark for GC AFTER the send
 		calllock.Lock()
-		calltable[loc].gcShyness = 10000
-		calltable[loc].gc = true
+		callSlot(loc).gcShyness = 10000
+		callSlot(loc).gc = true
+		callSlot(loc).active = false
 		calllock.Unlock()
 
 		atomic.AddInt32(&concurrent_funcs, -1)
@@ -1080,14 +1081,14 @@ func GetNextFnSpace(do_lock bool, requiredName string, cs call_s) (uint32, strin
 	var reuse, e uint32
 	if (globseq % globseq_disposal_freq) == 0 {
 		for e = 0; e < globseq; e += 1 {
-			if calltable[e].isTryBlock {
+			if callSlot(e).isTryBlock || callSlot(e).active {
 				continue
 			}
-			if calltable[e].gc && calltable[e].disposable {
-				if calltable[e].gcShyness > 0 {
-					calltable[e].gcShyness -= 1
+			if callSlot(e).gc && callSlot(e).disposable {
+				if callSlot(e).gcShyness > 0 {
+					callSlot(e).gcShyness -= 1
 				}
-				if calltable[e].gcShyness == 0 {
+				if callSlot(e).gcShyness == 0 {
 					reuse = e
 					// runtime.GC()
 					break
@@ -1097,24 +1098,11 @@ func GetNextFnSpace(do_lock bool, requiredName string, cs call_s) (uint32, strin
 	}
 
 	// find a reservation
-	for numlookup.lmexists(globseq) { // reserved
+	for numlookup.lmexists(globseq) || callSlot(globseq).active { // reserved or still in use
 		globseq = (globseq + 1) % gnfsModulus
 		if globseq == 0 {
 			globseq = 2
 		}
-	}
-
-	// resize calltable if needed
-	for globseq >= uint32(cap(calltable)) {
-		if cap(calltable) >= gnfsModulus {
-			fmt.Printf("call table overgrown\n")
-			finish(true, ERR_FATAL)
-			return 0, ""
-		}
-		ncs := make([]call_s, len(calltable)*2, cap(calltable)*2)
-		copy(ncs, calltable)
-		calltable = ncs
-		// fmt.Printf("[gnfs] resized calltable.\n")
 	}
 
 	if reuse == 0 {
@@ -1128,17 +1116,20 @@ func GetNextFnSpace(do_lock bool, requiredName string, cs call_s) (uint32, strin
 	}
 
 	// allocate
-	calltable[reuse].gc = false
-	calltable[reuse].disposable = false
-	calltable[reuse].gcShyness = 0
-	calltable[reuse].isTryBlock = false // Reset try block flag for reused function spaces
+	callSlot(reuse).gc = false
+	callSlot(reuse).disposable = false
+	callSlot(reuse).gcShyness = 0
+	callSlot(reuse).isTryBlock = false // Reset try block flag for reused function spaces
+	callSlot(reuse).tryCache = nil
+	callSlot(reuse).active = true
 	numlookup.lmset(reuse, newName)
 	fnlookup.lmset(newName, reuse)
 	if cs.prepared == true {
 		cs.fs = newName
 		cs.disposable = false
-		calltable[reuse] = cs
-		// fmt.Printf("[gnfs] populated call table entry # %d with: %+v\n",reuse,calltable[globseq])
+		cs.active = true
+		*callSlot(reuse) = cs
+		// fmt.Printf("[gnfs] populated call table entry # %d with: %+v\n",reuse,callSlot(globseq))
 	}
 
 	// fmt.Printf("(gnf) allocated for %v with %d\n",newName,reuse)
@@ -1153,6 +1144,46 @@ var lastlock = &sync.RWMutex{}   // cached globals
 var farglock = &sync.RWMutex{}   // function args manipulation
 var fspacelock = &sync.RWMutex{} // token storage related
 var tryParentFS sync.Map
+var trySourceOrigins sync.Map
+
+func resolveTrySourceBase(id uint32) uint32 {
+	if v, ok := trySourceOrigins.Load(id); ok {
+		return v.(uint32)
+	}
+	return id
+}
+
+func (p *leparser) ensureTryCache() *tryCacheHolder {
+	if p.tryCache == nil {
+		p.tryCache = &tryCacheHolder{entries: make(map[tryCacheKey]*cachedTrySource, 2)}
+		p.ownsTryCache = true
+	}
+	return p.tryCache
+}
+
+func (p *leparser) releaseTryCache() {
+	if !p.ownsTryCache || p.tryCache == nil || len(p.tryCache.entries) == 0 {
+		p.tryCache = nil
+		return
+	}
+	for _, c := range p.tryCache.entries {
+		trySourceOrigins.Delete(c.loc)
+		functionspaces[c.loc] = nil
+		basecode[c.loc] = nil
+		fnlookup.lmdelete(c.name)
+		numlookup.lmdelete(c.loc)
+		calllock.Lock()
+		entry := callSlot(c.loc)
+		entry.gcShyness = 100
+		entry.gc = true
+		entry.disposable = true
+		entry.active = false
+		entry.tryCache = nil
+		calllock.Unlock()
+	}
+	p.tryCache = nil
+}
+
 var globlock = &sync.RWMutex{}       // enum access lock
 var sglock = &sync.RWMutex{}         // setglob lock
 var structmapslock = &sync.RWMutex{} // structmaps access
@@ -1253,7 +1284,7 @@ func stripNamespacePrefix(functionName string) string {
 // getExceptionSeverity checks if there's an active exception and returns its registered severity level
 func getExceptionSeverity(ifs uint32) (int, bool) {
 	// Check if there's an active exception in this function space
-	exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+	exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 	if exceptionPtr == nil {
 		return 0, false
 	}
@@ -1503,8 +1534,8 @@ func handleUnhandledException(excInfo *exceptionInfo, ifs uint32) {
 		// Show location info if available
 		if excInfo != nil {
 			pf("[#fred]  at line %d in function %s[#-]\n", excInfo.line, excInfo.function)
-			if excInfo != nil && excInfo.fs < uint32(len(calltable)) {
-				srcBase := calltable[excInfo.fs].base
+			if excInfo != nil && excInfo.fs < uint32(gnfsModulus) {
+				srcBase := callSlot(excInfo.fs).base
 				if srcBase < uint32(len(basecode)) && excInfo.line >= 1 && int(excInfo.line)-1 < len(basecode[srcBase]) {
 					orig := basecode[srcBase][int(excInfo.line)-1].Original
 					if orig != "" {
@@ -1534,8 +1565,8 @@ func handleUnhandledException(excInfo *exceptionInfo, ifs uint32) {
 		showUnhandled(header, category)
 		if excInfo != nil {
 			pf("[#fyellow]  at line %d in function %s (continuing execution)[#-]\n", excInfo.line, excInfo.function)
-			if excInfo != nil && excInfo.fs < uint32(len(calltable)) {
-				srcBase := calltable[excInfo.fs].base
+			if excInfo != nil && excInfo.fs < uint32(gnfsModulus) {
+				srcBase := callSlot(excInfo.fs).base
 				if srcBase < uint32(len(basecode)) && excInfo.line >= 1 && int(excInfo.line)-1 < len(basecode[srcBase]) {
 					orig := basecode[srcBase][int(excInfo.line)-1].Original
 					if orig != "" {
@@ -1555,14 +1586,14 @@ func handleUnhandledException(excInfo *exceptionInfo, ifs uint32) {
 
 		// Clear state and continue atomically (only if ifs is valid)
 		if ifs > 0 {
-			atomic.StorePointer(&calltable[ifs].activeException, nil)
-			atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
+			atomic.StorePointer(&callSlot(ifs).activeException, nil)
+			atomic.StoreInt32(&callSlot(ifs).currentCatchMatched, 0)
 		}
 	case "disabled":
 		// Completely ignore - just clear state (only if ifs is valid)
 		if ifs > 0 {
-			atomic.StorePointer(&calltable[ifs].activeException, nil)
-			atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
+			atomic.StorePointer(&callSlot(ifs).activeException, nil)
+			atomic.StoreInt32(&callSlot(ifs).currentCatchMatched, 0)
 		}
 	default:
 		// Unknown strictness - default to strict
@@ -1572,8 +1603,8 @@ func handleUnhandledException(excInfo *exceptionInfo, ifs uint32) {
 		// Show location info if available
 		if excInfo != nil {
 			pf("[#fred]  at line %d in function %s[#-]\n", excInfo.line, excInfo.function)
-			if excInfo != nil && excInfo.fs < uint32(len(calltable)) {
-				srcBase := calltable[excInfo.fs].base
+			if excInfo != nil && excInfo.fs < uint32(gnfsModulus) {
+				srcBase := callSlot(excInfo.fs).base
 				if srcBase < uint32(len(basecode)) && excInfo.line >= 1 && int(excInfo.line)-1 < len(basecode[srcBase]) {
 					orig := basecode[srcBase][int(excInfo.line)-1].Original
 					if orig != "" {
@@ -1595,7 +1626,11 @@ func handleUnhandledException(excInfo *exceptionInfo, ifs uint32) {
 	}
 }
 
-func compilePhraseBytecodeDefault(tokens []Token, fs uint32) *phraseBytecode {
+func setProcessCurrentModule(ns string) {
+	currentModule = ns
+}
+
+func compilePhraseBytecodeDefault(tokens []Token, fs uint32, namespace string) *phraseBytecode {
 	if len(tokens) == 0 {
 		return &phraseBytecode{fallback: true}
 	}
@@ -1603,13 +1638,13 @@ func compilePhraseBytecodeDefault(tokens []Token, fs uint32) *phraseBytecode {
 	switch {
 	case tokens[0].tokType == C_If || tokens[0].tokType == C_While:
 		if len(tokens) > 1 {
-			code, pool, err := compileExpr(tokens[1:], fs, nil, nil, currentModule)
+			code, pool, err := compileExpr(tokens[1:], fs, nil, nil, namespace)
 			if err == nil {
 				newBC = &phraseBytecode{code: code, pool: pool, compiled: true}
 			}
 		}
 	default:
-		code, pool, err := compileExpr(tokens, fs, nil, nil, currentModule)
+		code, pool, err := compileExpr(tokens, fs, nil, nil, namespace)
 		if err == nil {
 			newBC = &phraseBytecode{code: code, pool: pool, compiled: true}
 		}
@@ -1617,7 +1652,7 @@ func compilePhraseBytecodeDefault(tokens []Token, fs uint32) *phraseBytecode {
 	return newBC
 }
 
-func rebindPhraseToFS(phrase *Phrase, fs uint32) {
+func rebindPhraseToFS(phrase *Phrase, fs uint32, namespace string) {
 	for i := range phrase.Tokens {
 		if phrase.Tokens[i].tokType == Identifier {
 			phrase.Tokens[i].bindpos = bind_int(fs, phrase.Tokens[i].tokText)
@@ -1626,7 +1661,7 @@ func rebindPhraseToFS(phrase *Phrase, fs uint32) {
 	}
 	if phrase.bc != nil && phrase.bc.compiled && !phrase.bc.fallback {
 		if phrase.bc.vmAssigned {
-			code, pool, err := compileSimpleAssign(phrase.Tokens, fs, nil, nil, currentModule)
+			code, pool, err := compileSimpleAssign(phrase.Tokens, fs, nil, nil, namespace)
 			if err == nil {
 				phrase.bc = &phraseBytecode{code: code, pool: pool, compiled: true, vmAssigned: true}
 			} else {
@@ -1637,7 +1672,7 @@ func rebindPhraseToFS(phrase *Phrase, fs uint32) {
 		if phrase.bc.isAssign {
 			assignPos, hasComma := findAssignment(phrase.Tokens)
 			if assignPos >= 0 && !hasComma && assignPos+1 < len(phrase.Tokens) {
-				rhsCode, rhsPool, rhsErr := compileExpr(phrase.Tokens[assignPos+1:], fs, nil, nil, currentModule)
+				rhsCode, rhsPool, rhsErr := compileExpr(phrase.Tokens[assignPos+1:], fs, nil, nil, namespace)
 				if rhsErr == nil {
 					phrase.bc = &phraseBytecode{code: rhsCode, pool: rhsPool, compiled: true, isAssign: true, assignPos: assignPos}
 				} else {
@@ -1648,7 +1683,7 @@ func rebindPhraseToFS(phrase *Phrase, fs uint32) {
 			phrase.bc = &phraseBytecode{fallback: true}
 			return
 		}
-		if newBC := compilePhraseBytecodeDefault(phrase.Tokens, fs); newBC != nil {
+		if newBC := compilePhraseBytecodeDefault(phrase.Tokens, fs, namespace); newBC != nil {
 			phrase.bc = newBC
 		} else {
 			phrase.bc = &phraseBytecode{fallback: true}
@@ -1657,7 +1692,7 @@ func rebindPhraseToFS(phrase *Phrase, fs uint32) {
 }
 
 // defined function entry point
-// everything about what is to be executed is contained in calltable[csloc]
+// everything about what is to be executed is contained in callSlot(csloc)
 func taskCancelledException(parser *leparser, function string, ifs, sourceBase uint32, inbound *Phrase, handleTry bool) (*exceptionInfo, bool) {
 	line := parser.line + 1
 	stackLine := parser.line
@@ -1678,8 +1713,8 @@ func taskCancelledException(parser *leparser, function string, ifs, sourceBase u
 	if enableMetrics {
 		metrics.GetOrCreateCounter(`za_exceptions_thrown_total`).Inc()
 	}
-	atomic.StorePointer(&calltable[ifs].activeException, unsafe.Pointer(excInfo))
-	atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
+	atomic.StorePointer(&callSlot(ifs).activeException, unsafe.Pointer(excInfo))
+	atomic.StoreInt32(&callSlot(ifs).currentCatchMatched, 0)
 
 	if handleTry && inbound != nil {
 		endtryFound, endtryDistance, endtryErr := lookahead(sourceBase, parser.pc+1, 1, 0, C_Endtry, []int64{C_Try}, []int64{C_Endtry})
@@ -1720,32 +1755,40 @@ func namespaceReassignAllowed(parser *leparser, ifs uint32) bool {
 
 func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, registrant uint8, method bool, method_value any, kind_override string, arg_names []string, captured_vars []any, va ...any) (retval_count uint8, endFunc bool, method_result any, captured_result []any, callErr error) {
 
+	// Call-local module state: concurrent async tasks must not share or
+	// overwrite the process-wide currentModule used by top-level parsing/REPL.
+	var currentModule string
+
 	ctx, staticState := newStaticContext(ctx)
 
 	/*
-	   dispifs,_:=fnlookup.lmget(calltable[csloc].fs)
+	   dispifs,_:=fnlookup.lmget(callSlot(csloc).fs)
 	   pf("-- Call()\n  -func %s\n  - fs %d\n  - base %d\n  - ident addr : %v\n",
-	       calltable[csloc].fs,
+	       callSlot(csloc).fs,
 	       dispifs,
-	       calltable[csloc].base,
+	       callSlot(csloc).base,
 	       &ident,
 	   )
 	*/
 
-	display_fs, _ := numlookup.lmget(calltable[csloc].base)
+	display_fs, _ := numlookup.lmget(callSlot(csloc).base)
 
 	calllock.Lock()
+	currentModule = callSlot(csloc).namespace
+	if currentModule == "" {
+		currentModule = basemodmap[callSlot(csloc).base]
+	}
 
 	// register call
-	caller_str, _ := numlookup.lmget(calltable[csloc].caller)
+	caller_str, _ := numlookup.lmget(callSlot(csloc).caller)
 	if caller_str == "global" {
 		caller_str = "main"
 	}
 
-	if calltable[csloc].caller != 0 {
+	if callSlot(csloc).caller != 0 {
 		// Get filename for the caller
 		var callerFilename string
-		if fileMapValue, exists := fileMap.Load(calltable[csloc].caller); exists {
+		if fileMapValue, exists := fileMap.Load(callSlot(csloc).caller); exists {
 			callerFilename = fileMapValue.(string)
 		}
 
@@ -1758,7 +1801,7 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 			paramNames := arg_names
 			if len(paramNames) == 0 && len(va) > 0 {
 				farglock.RLock()
-				callerBase := calltable[csloc].base
+				callerBase := callSlot(csloc).base
 				if callerBase < uint32(len(functionArgs)) {
 					paramNames = functionArgs[callerBase].args
 				}
@@ -1766,25 +1809,25 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 			}
 
 			errorChain = append(errorChain, chainInfo{
-				loc:            calltable[csloc].caller,
+				loc:            callSlot(csloc).caller,
 				name:           caller_str,
-				line:           int16(calltable[csloc].callLine) + 1, // Store the callLine directly
+				line:           int16(callSlot(csloc).callLine) + 1, // Store the callLine directly
 				filename:       callerFilename,
 				registrant:     registrant,
 				argNames:       paramNames,
 				argValues:      va,
-				namespace:      currentModule,       // Add current namespace
-				calledFunction: calltable[csloc].fs, // Store the name of the function being called
+				namespace:      currentModule,      // Add current namespace
+				calledFunction: callSlot(csloc).fs, // Store the name of the function being called
 			})
 		} else {
 			errorChain = append(errorChain, chainInfo{
-				loc:            calltable[csloc].caller,
+				loc:            callSlot(csloc).caller,
 				name:           caller_str,
-				line:           int16(calltable[csloc].callLine) + 1, // Store the callLine directly
+				line:           int16(callSlot(csloc).callLine) + 1, // Store the callLine directly
 				filename:       callerFilename,
 				registrant:     registrant,
-				namespace:      currentModule,       // Add current namespace
-				calledFunction: calltable[csloc].fs, // Store the name of the function being called
+				namespace:      currentModule,      // Add current namespace
+				calledFunction: callSlot(csloc).fs, // Store the name of the function being called
 			})
 		}
 	}
@@ -1811,22 +1854,30 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 		parser.taskCancelFlag = &parser.taskState.canceled
 	}
 	taskCancelFlag := parser.taskCancelFlag
+	parser.tryCache = callSlot(csloc).tryCache
+	if parser.tryCache != nil {
+		parser.ownsTryCache = false
+	} else {
+		parser.ownsTryCache = true
+	}
+	defer parser.releaseTryCache()
 
 	// Read isTryBlock flag while we already have the lock to avoid extra locking
-	isTryBlock := calltable[csloc].isTryBlock
+	isTryBlock := callSlot(csloc).isTryBlock
 
 	calllock.Unlock()
 
-	lastlock.Lock()
-	interparse.ident = ident
 	if interactive {
 		parser.mident = 1
-		interparse.mident = 1
 	} else {
 		parser.mident = 2
-		interparse.mident = 2
 	}
-	lastlock.Unlock()
+	if registrant == ciMain || registrant == ciRepl || registrant == ciMod {
+		lastlock.Lock()
+		interparse.ident = ident
+		interparse.mident = parser.mident
+		lastlock.Unlock()
+	}
 
 	var inbound *Phrase
 	var basecode_entry *BaseCode
@@ -1931,7 +1982,7 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 					}
 
 					// Check if there are applicable try blocks
-					applicableTryBlocks := findApplicableTryBlocks(ctx, source_base, executionPath)
+					applicableTryBlocks := findApplicableTryBlocks(ctx, resolveTrySourceBase(source_base), executionPath)
 					shouldConvertToException = len(applicableTryBlocks) > 0
 				}
 
@@ -1943,15 +1994,15 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 							category:   excThrow.Category,
 							message:    excThrow.Message,
 							line:       int(inbound.SourceLine) + 1,
-							function:   calltable[csloc].fs,
+							function:   callSlot(csloc).fs,
 							fs:         csloc,
-							stackTrace: generateStackTrace(calltable[csloc].fs, csloc, inbound.SourceLine),
+							stackTrace: generateStackTrace(callSlot(csloc).fs, csloc, inbound.SourceLine),
 							source:     "throw",
 						}
-						atomic.StorePointer(&calltable[csloc].activeException, unsafe.Pointer(excInfo))
+						atomic.StorePointer(&callSlot(csloc).activeException, unsafe.Pointer(excInfo))
 
 						// Set catch matched to false so try/catch blocks can see the exception
-						atomic.StoreInt32(&calltable[csloc].currentCatchMatched, 0)
+						atomic.StoreInt32(&callSlot(csloc).currentCatchMatched, 0)
 
 						// Return with exception state for try/catch handling
 						callErr = nil
@@ -1962,7 +2013,7 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 						message := err.Error()
 
 						// Check if exceptionInfo is already present (set by dparse or other handler)
-						currentExceptionPtr := atomic.LoadPointer(&calltable[csloc].activeException)
+						currentExceptionPtr := atomic.LoadPointer(&callSlot(csloc).activeException)
 						currentException := (*exceptionInfo)(currentExceptionPtr)
 
 						if currentException != nil {
@@ -1984,15 +2035,15 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 							category:   category,
 							message:    message,
 							line:       int(inbound.SourceLine) + 1,
-							function:   calltable[csloc].fs,
+							function:   callSlot(csloc).fs,
 							fs:         csloc,
-							stackTrace: generateStackTrace(calltable[csloc].fs, csloc, inbound.SourceLine),
+							stackTrace: generateStackTrace(callSlot(csloc).fs, csloc, inbound.SourceLine),
 							source:     "panic",
 						}
-						atomic.StorePointer(&calltable[csloc].activeException, unsafe.Pointer(excInfo))
+						atomic.StorePointer(&callSlot(csloc).activeException, unsafe.Pointer(excInfo))
 
 						// Set catch matched to false so try/catch blocks can see the exception
-						atomic.StoreInt32(&calltable[csloc].currentCatchMatched, 0)
+						atomic.StoreInt32(&callSlot(csloc).currentCatchMatched, 0)
 
 						// Set exception state for try/catch handling
 						callErr = nil
@@ -2016,7 +2067,7 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 					}
 
 					// Get current function name
-					currentFunctionName := calltable[csloc].fs
+					currentFunctionName := callSlot(csloc).fs
 
 					// Check if this is an enhanced expect_args error for additional context
 					if enhancedErr, ok := err.(*EnhancedExpectArgsError); ok {
@@ -2058,10 +2109,10 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 	// -- get call details
 	calllock.Lock()
 	// unique name for this execution, pre-generated before call
-	fs = calltable[csloc].fs
+	fs = callSlot(csloc).fs
 
 	// where the tokens are:
-	source_base = calltable[csloc].base
+	source_base = callSlot(csloc).base
 
 	parser.sourceBase = source_base
 	parser.atModuleTop = isModuleRootFS(source_base)
@@ -2070,11 +2121,17 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 		closeNamespaceRegistrationWindow()
 	}
 
-	currentModule = basemodmap[source_base]
+	currentModule = callSlot(csloc).namespace
+	if currentModule == "" {
+		currentModule = basemodmap[source_base]
+	}
 	parser.namespace = currentModule
 	parser.moduleScope = scopeForNamespace(currentModule)
-	interparse.moduleScope = parser.moduleScope
-	interparse.namespace = currentModule
+	if registrant == ciMain || registrant == ciRepl || registrant == ciMod {
+		setProcessCurrentModule(currentModule)
+		interparse.moduleScope = parser.moduleScope
+		interparse.namespace = currentModule
+	}
 	// pf("in call to %s currentModule set to : %s\n",fs,currentModule)
 
 	// the uint32 id attached to fs name
@@ -2082,9 +2139,9 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 
 	calllock.Unlock()
 
-	fname, exists := fileMap.Load(calltable[source_base].base)
+	fname, exists := fileMap.Load(callSlot(source_base).base)
 	if !exists {
-		panic(errors.New(sf("fileMap entry not found for base=%d", calltable[source_base].base)))
+		panic(errors.New(sf("fileMap entry not found for base=%d", callSlot(source_base).base)))
 	}
 
 	moduleloc := fname.(string)
@@ -2102,12 +2159,15 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 		bindings[ifs] = make(map[string]uint64)
 	}
 	if varmode == MODE_TRY {
-		if parent, ok := tryParentFS.Load(source_base); ok {
-			parentFS := parent.(uint32)
-			if int(parentFS) < len(bindings) && bindings[parentFS] != nil {
-				for name, slot := range bindings[parentFS] {
-					bindings[ifs][name] = slot
-				}
+		parentFS := callSlot(csloc).parentBindFS
+		if parentFS == 0 {
+			if parent, ok := tryParentFS.Load(source_base); ok {
+				parentFS = parent.(uint32)
+			}
+		}
+		if int(parentFS) < len(bindings) && bindings[parentFS] != nil {
+			for name, slot := range bindings[parentFS] {
+				bindings[ifs][name] = slot
 			}
 		}
 	}
@@ -2266,7 +2326,7 @@ tco_reentry:
 
 	// debug mode stuff:
 
-	activeDebugContext = parser
+	activeDebugContext.Store(parser)
 	if debugMode && ifs < 3 {
 		pf("[#fgreen]Debugger is active. Pausing before startup.[#-]\n")
 		debugger.enterDebugger(0, functionspaces[source_base], ident, &mident, &gident)
@@ -2365,7 +2425,7 @@ tco_reentry:
 			// fnTypeHints[main], which causes wrong slot numbers and cross-
 			// function type leakage. We fix the tokens' bindpos and recompile
 			// with nil type hints so the bytecode is correct for this space.
-			rebindPhraseToFS(inbound, lmv)
+			rebindPhraseToFS(inbound, lmv, currentModule)
 			functionspaces[lmv] = append(functionspaces[lmv], *inbound)
 			basecode_entry = &basecode[source_base][parser.pc]
 			basecode[lmv] = append(basecode[lmv], *basecode_entry)
@@ -3219,10 +3279,15 @@ tco_reentry:
 			case 2:
 				ns := inbound.Tokens[1].tokText
 				parser.namespace = ns
-				interparse.namespace = ns
 				parser.moduleScope = scopeForNamespace(ns)
-				interparse.moduleScope = parser.moduleScope
 				currentModule = ns
+				if parser.callRegistrant == ciMain || parser.callRegistrant == ciRepl || parser.callRegistrant == ciMod {
+					setProcessCurrentModule(ns)
+					lastlock.Lock()
+					interparse.namespace = ns
+					interparse.moduleScope = parser.moduleScope
+					lastlock.Unlock()
+				}
 			case 4:
 				if inbound.Tokens[1].tokText == "" || inbound.Tokens[2].tokType != C_As || inbound.Tokens[3].tokType != Identifier {
 					parser.report(inbound.SourceLine, "invalid namespace alias reassignment; use 'namespace old as new'.")
@@ -5750,7 +5815,7 @@ tco_reentry:
 			// Non-test mode: exit early with lightweight checks
 			if !under_test {
 				// Check if we're inside a try block using the state information
-				insideTryBlock := calltable[ifs].isTryBlock
+				insideTryBlock := callSlot(ifs).isTryBlock
 
 				var needsThrow bool
 				var throwMessage string
@@ -6963,7 +7028,7 @@ tco_reentry:
 						modcs.base = loc
 						modcs.caller = ifs
 						modcs.fs = currentModule
-						calltable[loc] = modcs
+						*callSlot(loc) = modcs
 						calllock.Unlock()
 
 						// Store in C module alias map (NOT basemodmap)
@@ -7150,7 +7215,8 @@ tco_reentry:
 					modcs.base = loc
 					modcs.caller = ifs
 					modcs.fs = modRealAlias
-					calltable[loc] = modcs
+					modcs.active = true
+					*callSlot(loc) = modcs
 					calllock.Unlock()
 					registerModuleNamespaceAlias(modRealAlias)
 
@@ -7158,7 +7224,7 @@ tco_reentry:
 
 					// Set the callLine field in the calltable entry before calling the function
 					// For module calls, we use the source line from the inbound phrase
-					atomic.StoreInt32(&calltable[loc].callLine, int32(inbound.SourceLine))
+					atomic.StoreInt32(&callSlot(loc).callLine, int32(inbound.SourceLine))
 
 					if debugMode {
 						start := time.Now()
@@ -7170,10 +7236,13 @@ tco_reentry:
 					}
 
 					calllock.Lock()
-					calltable[ifs].gcShyness = 20
-					calltable[ifs].gc = true
+					callSlot(ifs).gcShyness = 20
+					callSlot(ifs).gc = true
 					calllock.Unlock()
 					currentModule = oldModule
+					if parser.callRegistrant == ciMain || parser.callRegistrant == ciRepl || parser.callRegistrant == ciMod {
+						setProcessCurrentModule(currentModule)
+					}
 					parser.namespace = oldModule
 					parser.moduleScope = cModuleSavedScope
 					bumpSymbolGeneration()
@@ -8642,19 +8711,16 @@ tco_reentry:
 			var elsefound, endfound, er bool
 			var elsedistance, enddistance int16
 
-			if !inbound.Tokens[0].la_done {
+			if la, cached := parser.branchLookaheadFor(inbound); !cached {
 				elsefound, elsedistance, er = lookahead(source_base, parser.pc, 0, 1, C_Else, []int64{C_If}, []int64{C_Endif})
 				endfound, enddistance, er = lookahead(source_base, parser.pc, 0, 0, C_Endif, []int64{C_If}, []int64{C_Endif})
-				inbound.Tokens[0].la_else_distance = elsedistance
-				inbound.Tokens[0].la_end_distance = enddistance
-				inbound.Tokens[0].la_has_else = elsefound
-				inbound.Tokens[0].la_done = true
+				parser.setBranchLookahead(inbound, branchLookaheadCache{hasElse: elsefound, elseDistance: elsedistance, endDistance: enddistance})
 			} else {
 				endfound = true
 				er = false
-				elsefound = inbound.Tokens[0].la_has_else
-				elsedistance = inbound.Tokens[0].la_else_distance
-				enddistance = inbound.Tokens[0].la_end_distance
+				elsefound = la.hasElse
+				elsedistance = la.elseDistance
+				enddistance = la.endDistance
 			}
 
 			if er || !endfound {
@@ -8861,17 +8927,18 @@ tco_reentry:
 
 			// Execute try block using enhanced registry-based approach
 
-			// Build execution path for context tracking
-			executionPath := make([]uint32, 0)
-			executionPath = append(executionPath, source_base)
-
-			// Add call chain to execution path for nested scenarios
+			// Build execution path for context tracking from a locked snapshot.
+			tryLookupBase := resolveTrySourceBase(source_base)
+			calllock.RLock()
+			executionPath := make([]uint32, 0, 1+len(errorChain))
+			executionPath = append(executionPath, tryLookupBase)
 			for _, chainEntry := range errorChain {
 				executionPath = append(executionPath, chainEntry.loc)
 			}
+			calllock.RUnlock()
 
 			// Find applicable try blocks using the registry
-			applicableTryBlocks := findApplicableTryBlocks(ctx, source_base, executionPath)
+			applicableTryBlocks := findApplicableTryBlocks(ctx, resolveTrySourceBase(source_base), executionPath)
 
 			var matchingTryBlock *tryBlockInfo
 			for _, tryInfo := range applicableTryBlocks {
@@ -8886,36 +8953,88 @@ tco_reentry:
 				// Execute the matching try block directly using its function space ID
 				// Only execute during actual execution, not during function definition
 				if matchingTryBlock.functionSpace != 0 && !defining {
-					tryParentFS.Store(matchingTryBlock.functionSpace, ifs)
-					fspacelock.Lock()
-					if int(matchingTryBlock.functionSpace) < len(functionspaces) {
-						for i := range functionspaces[matchingTryBlock.functionSpace] {
-							rebindPhraseToFS(&functionspaces[matchingTryBlock.functionSpace][i], ifs)
-						}
-					}
-					fspacelock.Unlock()
+					tryBase := matchingTryBlock.functionSpace
+					tryKey := tryCacheKey{base: tryBase, namespace: currentModule}
+					tryHolder := parser.ensureTryCache()
+					cachedTry := tryHolder.entries[tryKey]
+					var tryLoc uint32
+					if cachedTry != nil {
+						tryLoc = cachedTry.loc
+						// Reset per-invocation state while keeping the private cloned source.
+						calllock.Lock()
+						entry := callSlot(tryLoc)
+						entry.base = tryLoc
+						entry.caller = ifs
+						entry.parentBindFS = ifs
+						entry.namespace = currentModule
+						entry.defaultExceptionCategory = defaultCategory
+						entry.retvals = nil
+						entry.currentCatchMatched = 0
+						entry.active = true
+						atomic.StorePointer(&entry.activeException, nil)
+						calllock.Unlock()
+					} else {
+						var tryName string
+						tryLoc, tryName = GetNextFnSpace(true, "try_exec@", call_s{
+							prepared:     true,
+							base:         tryBase,
+							caller:       ifs,
+							parentBindFS: ifs,
+							isTryBlock:   true,
+						})
 
-					// Store the default category in the call context
-					calllock.Lock()
-					calltable[matchingTryBlock.functionSpace].defaultExceptionCategory = defaultCategory
-					calllock.Unlock()
+						// Clone the try block source once per parent call parser so
+						// concurrent invocations never share mutable try tokens.
+						copyPhrases := make([]Phrase, len(functionspaces[tryBase]))
+						for pi := range functionspaces[tryBase] {
+							phraseCopy := functionspaces[tryBase][pi]
+							phraseCopy.Tokens = append([]Token(nil), phraseCopy.Tokens...)
+							rebindPhraseToFS(&phraseCopy, ifs, currentModule)
+							copyPhrases[pi] = phraseCopy
+						}
+						functionspaces[tryLoc] = copyPhrases
+						basecode[tryLoc] = append([]BaseCode(nil), basecode[tryBase]...)
+						trySourceOrigins.Store(tryLoc, tryBase)
+						if tryFile, ok := fileMap.Load(tryBase); ok {
+							fileMap.Store(tryLoc, tryFile)
+						}
+						if tryHolder.entries == nil {
+							tryHolder.entries = make(map[tryCacheKey]*cachedTrySource, 2)
+						}
+						tryHolder.entries[tryKey] = &cachedTrySource{loc: tryLoc, name: tryName}
+						calllock.Lock()
+						entry := callSlot(tryLoc)
+						entry.base = tryLoc
+						entry.caller = ifs
+						entry.parentBindFS = ifs
+						entry.namespace = currentModule
+						entry.defaultExceptionCategory = defaultCategory
+						entry.retvals = nil
+						entry.currentCatchMatched = 0
+						entry.active = true
+						atomic.StorePointer(&entry.activeException, nil)
+						calllock.Unlock()
+					}
 
 					var callErr error
+					calllock.Lock()
+					callSlot(tryLoc).tryCache = tryHolder
+					calllock.Unlock()
 					// Set the callLine field in the calltable entry before calling the function
 					// For try blocks, we use the source line from the inbound phrase
-					atomic.StoreInt32(&calltable[matchingTryBlock.functionSpace].callLine, int32(inbound.SourceLine))
+					atomic.StoreInt32(&callSlot(tryLoc).callLine, int32(inbound.SourceLine))
 					// Execute try block sharing parent ident scope (MODE_TRY)
-					_, _, _, _, callErr = Call(ctx, MODE_TRY, ident, matchingTryBlock.functionSpace, ciEval, false, nil, "", []string{}, nil)
+					_, _, _, _, callErr = Call(ctx, MODE_TRY, ident, tryLoc, ciEval, false, nil, "", []string{}, nil)
 					if callErr != nil {
 						// Handle try block execution error
 						pf("Error executing try block: %v\n", callErr)
 					}
 
-					// Check return values from try block execution and mark for cleanup
+					// Check return values from try block execution; the cached slot stays
+					// owned by the root parser until its Call returns.
 					calllock.Lock()
-					tryRetvals := calltable[matchingTryBlock.functionSpace].retvals
-					calltable[matchingTryBlock.functionSpace].gcShyness = 100
-					calltable[matchingTryBlock.functionSpace].gc = true
+					tryRetvals := callSlot(tryLoc).retvals
+					callSlot(tryLoc).tryCache = nil
 					calllock.Unlock()
 
 					if tryRetvals != nil {
@@ -8930,7 +9049,7 @@ tco_reentry:
 										// Check if we have the full exception info preserved
 										if excPtr, ok := retArray[3].(*exceptionInfo); ok {
 											// Use the preserved exception info with original stack trace
-											atomic.StorePointer(&calltable[ifs].activeException, unsafe.Pointer(excPtr))
+											atomic.StorePointer(&callSlot(ifs).activeException, unsafe.Pointer(excPtr))
 										} else {
 											// Fallback: recreate exception info (shouldn't happen with new format)
 											excInfo := &exceptionInfo{
@@ -8941,7 +9060,7 @@ tco_reentry:
 												fs:         ifs,
 												stackTrace: nil, // No stack trace in fallback
 											}
-											atomic.StorePointer(&calltable[ifs].activeException, unsafe.Pointer(excInfo))
+											atomic.StorePointer(&callSlot(ifs).activeException, unsafe.Pointer(excInfo))
 										}
 
 										// Jump to first catch block - look in the current function space, not the try block function space
@@ -8957,8 +9076,8 @@ tco_reentry:
 											if err || !endtryFound {
 												// No endtry found in current function space - bubble exception up to parent
 												// Get exception info atomically for bubbling
-												if ifs < uint32(len(calltable)) {
-													exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+												if ifs < uint32(gnfsModulus) {
+													exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 													if exceptionPtr != nil {
 														excPtr := (*exceptionInfo)(exceptionPtr)
 														// Preserve the full exception info including stack trace
@@ -9041,8 +9160,8 @@ tco_reentry:
 			if !defining && functionspaces[source_base][parser.pc].Tokens[0].tokType == C_Try {
 				// Check if there's an unhandled exception in the current function space
 				var hasUnhandledException bool
-				if ifs < uint32(len(calltable)) {
-					exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+				if ifs < uint32(gnfsModulus) {
+					exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 					hasUnhandledException = exceptionPtr != nil
 				}
 
@@ -9069,8 +9188,9 @@ tco_reentry:
 			}
 
 		case C_Catch:
-			// Cache lookahead results if not already done
-			if !inbound.Tokens[0].la_done {
+			// Cache lookahead results in parser-local state if not already done
+			la, cachedLA := parser.branchLookaheadFor(inbound)
+			if !cachedLA {
 				// Always find next catch (we're inside try block, so indent=1)
 				nextFound, nextDistance, err := lookahead(source_base, parser.pc+1, 1, 1, C_Catch, []int64{C_Try}, []int64{C_Endtry})
 				if err {
@@ -9085,10 +9205,7 @@ tco_reentry:
 					// No endtry found in current function space - this means we're in a nested try block
 					// and the endtry is in the parent function space. This is not a syntax error.
 					// Set reasonable defaults for the lookahead cache and let normal processing continue.
-					inbound.Tokens[0].la_has_else = nextFound
-					inbound.Tokens[0].la_else_distance = nextDistance + 1
-					inbound.Tokens[0].la_end_distance = 1 // Default to next statement
-					inbound.Tokens[0].la_done = true
+					la = branchLookaheadCache{hasElse: nextFound, elseDistance: nextDistance + 1, endDistance: 1}
 				} else {
 					// Look for finally block to determine final target
 					thenFound, thenDistance, thenErr := lookahead(source_base, parser.pc+1, 1, 1, C_Then, []int64{C_Try}, []int64{C_Endtry})
@@ -9099,22 +9216,19 @@ tco_reentry:
 						finalTarget = endtryDistance + 1 // +1 because we started from pc+1
 					}
 
-					// Cache both
-					inbound.Tokens[0].la_has_else = nextFound
-					inbound.Tokens[0].la_else_distance = nextDistance + 1 // +1 because we started from pc+1
-					inbound.Tokens[0].la_end_distance = finalTarget
-					inbound.Tokens[0].la_done = true
+					la = branchLookaheadCache{hasElse: nextFound, elseDistance: nextDistance + 1, endDistance: finalTarget}
 				}
+				parser.setBranchLookahead(inbound, la)
 			}
 
 			// Only process if there's an active exception
 			// Check for active exception atomically
 			var hasActiveException bool
 			var isCatchMatched bool
-			if ifs < uint32(len(calltable)) {
-				exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+			if ifs < uint32(gnfsModulus) {
+				exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 				hasActiveException = exceptionPtr != nil
-				isCatchMatched = atomic.LoadInt32(&calltable[ifs].currentCatchMatched) == 1
+				isCatchMatched = atomic.LoadInt32(&callSlot(ifs).currentCatchMatched) == 1
 			}
 
 			if !hasActiveException || isCatchMatched {
@@ -9123,13 +9237,13 @@ tco_reentry:
 				// Use cached lookahead results to jump
 				if isCatchMatched {
 					// Exception was already caught - always jump to endtry
-					parser.pc += inbound.Tokens[0].la_end_distance - 1 // Jump to endtry
-				} else if inbound.Tokens[0].la_has_else {
+					parser.pc += la.endDistance - 1 // Jump to endtry
+				} else if la.hasElse {
 					// No active exception but there are more catch blocks - jump to next catch
-					parser.pc += inbound.Tokens[0].la_else_distance - 1 // Jump to next catch
+					parser.pc += la.elseDistance - 1 // Jump to next catch
 				} else {
 					// No active exception and no more catch blocks - jump to endtry
-					parser.pc += inbound.Tokens[0].la_end_distance - 1 // Jump to endtry
+					parser.pc += la.endDistance - 1 // Jump to endtry
 				}
 				break
 			}
@@ -9151,7 +9265,7 @@ tco_reentry:
 						matched := false
 
 						// Get current exception atomically
-						exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+						exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 						catchExcPtr := (*exceptionInfo)(exceptionPtr)
 
 						switch operatorToken {
@@ -9273,7 +9387,7 @@ tco_reentry:
 
 						if matched {
 							// This catch block matches - set the err variable and continue executing catch body
-							atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 1)
+							atomic.StoreInt32(&callSlot(ifs).currentCatchMatched, 1)
 							atomic.AddInt64(&exceptionCaughtCount, 1)
 							if enableMetrics {
 								metrics.GetOrCreateCounter(`za_exceptions_caught_total`).Inc()
@@ -9290,10 +9404,10 @@ tco_reentry:
 							// This catch block doesn't match - use cached lookahead results
 
 							// Use cached lookahead results to jump
-							if inbound.Tokens[0].la_has_else {
-								parser.pc += inbound.Tokens[0].la_else_distance - 1 // Jump to next catch
+							if la.hasElse {
+								parser.pc += la.elseDistance - 1 // Jump to next catch
 							} else {
-								parser.pc += inbound.Tokens[0].la_end_distance - 1 // Jump to endtry
+								parser.pc += la.endDistance - 1 // Jump to endtry
 							}
 						}
 					} else {
@@ -9303,12 +9417,12 @@ tco_reentry:
 				} else {
 					// Catch-all block: catch err (no operator/expression)
 					// Get current exception info
-					exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+					exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 					catchExcPtr := (*exceptionInfo)(exceptionPtr)
 
 					if catchExcPtr != nil {
 						// This catch-all block matches any exception
-						atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 1)
+						atomic.StoreInt32(&callSlot(ifs).currentCatchMatched, 1)
 						atomic.AddInt64(&exceptionCaughtCount, 1)
 						if enableMetrics {
 							metrics.GetOrCreateCounter(`za_exceptions_caught_total`).Inc()
@@ -9323,10 +9437,10 @@ tco_reentry:
 						// Don't jump anywhere - continue normal execution to execute the catch block body
 					} else {
 						// No active exception - use cached lookahead results to jump
-						if inbound.Tokens[0].la_has_else {
-							parser.pc += inbound.Tokens[0].la_else_distance - 1 // Jump to next catch
+						if la.hasElse {
+							parser.pc += la.elseDistance - 1 // Jump to next catch
 						} else {
-							parser.pc += inbound.Tokens[0].la_end_distance - 1 // Jump to endtry
+							parser.pc += la.endDistance - 1 // Jump to endtry
 						}
 					}
 				}
@@ -9374,8 +9488,8 @@ tco_reentry:
 				var rethrowActive bool
 				if exceptionTokens == nil {
 					// No exception specified - check for bare rethrow first
-					if atomic.LoadInt32(&calltable[ifs].currentCatchMatched) == 1 {
-						exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+					if atomic.LoadInt32(&callSlot(ifs).currentCatchMatched) == 1 {
+						exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 						if exceptionPtr != nil {
 							activeExc := (*exceptionInfo)(exceptionPtr)
 							rethrowActive = true
@@ -9385,7 +9499,7 @@ tco_reentry:
 					if !rethrowActive {
 						// Fall back to default category from try throws clause
 						calllock.RLock()
-						defaultCategory := calltable[ifs].defaultExceptionCategory
+						defaultCategory := callSlot(ifs).defaultExceptionCategory
 						calllock.RUnlock()
 						if defaultCategory == nil {
 							parser.report(inbound.SourceLine, "throw requires an exception category or try throws clause")
@@ -9424,15 +9538,15 @@ tco_reentry:
 				var excInfo *exceptionInfo
 				if rethrowActive {
 					// Bare rethrow - reuse existing exceptionInfo, just reset catch matched
-					excInfoPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+					excInfoPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 					excInfo = (*exceptionInfo)(excInfoPtr)
 				} else {
 					stackTraceCopy := generateStackTrace(fs, ifs, actualLine)
 
 					// Set up exception state atomically
 					var prevExc *exceptionInfo
-					if atomic.LoadInt32(&calltable[ifs].currentCatchMatched) == 1 {
-						prevPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+					if atomic.LoadInt32(&callSlot(ifs).currentCatchMatched) == 1 {
+						prevPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 						if prevPtr != nil {
 							prevExc = (*exceptionInfo)(prevPtr)
 						}
@@ -9464,8 +9578,8 @@ tco_reentry:
 					}
 				}
 
-				atomic.StorePointer(&calltable[ifs].activeException, unsafe.Pointer(excInfo))
-				atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
+				atomic.StorePointer(&callSlot(ifs).activeException, unsafe.Pointer(excInfo))
+				atomic.StoreInt32(&callSlot(ifs).currentCatchMatched, 0)
 
 				// Check if we're inside a try block by looking for C_Endtry
 				endtryFound, endtryDistance, endtryErr := lookahead(source_base, parser.pc+1, 1, 0, C_Endtry, []int64{C_Try}, []int64{C_Endtry})
@@ -9483,8 +9597,8 @@ tco_reentry:
 						handleUnhandledException(excInfo, ifs)
 						// Clear the state we just reported so the next statement
 						// is not treated as being inside an unhandled exception.
-						atomic.StorePointer(&calltable[ifs].activeException, nil)
-						atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
+						atomic.StorePointer(&callSlot(ifs).activeException, nil)
+						atomic.StoreInt32(&callSlot(ifs).currentCatchMatched, 0)
 						continue
 					}
 
@@ -9497,24 +9611,21 @@ tco_reentry:
 					break
 				}
 
-				// We're inside a try block - cache lookahead results if not already done
-				if !inbound.Tokens[0].la_done {
+				// We're inside a try block - cache lookahead results in parser-local state if not already done
+				la, cachedLA := parser.branchLookaheadFor(inbound)
+				if !cachedLA {
 
 					// If we're already inside a catch block (currentCatchMatched is true),
 					// we should jump directly to endtry, not look for more catch blocks
-					if atomic.LoadInt32(&calltable[ifs].currentCatchMatched) == 1 {
+					if atomic.LoadInt32(&callSlot(ifs).currentCatchMatched) == 1 {
 						// Look for finally block first
 						thenFound, thenDistance, thenErr := lookahead(source_base, parser.pc+1, 1, 1, C_Then, []int64{C_Try}, []int64{C_Endtry})
 						if thenFound && !thenErr {
 							// Jump to finally block
-							inbound.Tokens[0].la_has_else = false
-							inbound.Tokens[0].la_else_distance = 0
-							inbound.Tokens[0].la_end_distance = thenDistance + 1 // +1 because we started from pc+1
+							la = branchLookaheadCache{hasElse: false, elseDistance: 0, endDistance: thenDistance + 1}
 						} else {
 							// No finally block, jump to endtry
-							inbound.Tokens[0].la_has_else = false
-							inbound.Tokens[0].la_else_distance = 0
-							inbound.Tokens[0].la_end_distance = endtryDistance + 1 // +1 because we started from pc+1
+							la = branchLookaheadCache{hasElse: false, elseDistance: 0, endDistance: endtryDistance + 1}
 						}
 					} else {
 						// Normal throw - look for catch blocks first
@@ -9546,21 +9657,18 @@ tco_reentry:
 							}
 						}
 
-						// Cache both
-						inbound.Tokens[0].la_has_else = catchFound
-						inbound.Tokens[0].la_else_distance = catchDistance + 1 // +1 because we started from pc+1
-						inbound.Tokens[0].la_end_distance = finalTarget
+						la = branchLookaheadCache{hasElse: catchFound, elseDistance: catchDistance + 1, endDistance: finalTarget}
 					}
-					inbound.Tokens[0].la_done = true
+					parser.setBranchLookahead(inbound, la)
 				}
 
 				// Use cached lookahead results
-				if inbound.Tokens[0].la_has_else {
+				if la.hasElse {
 					// Jump to first catch block
-					parser.pc += inbound.Tokens[0].la_else_distance - 1 // -1 because loop will increment
+					parser.pc += la.elseDistance - 1 // -1 because loop will increment
 				} else {
 					// Jump to endtry
-					parser.pc += inbound.Tokens[0].la_end_distance - 1 // -1 because loop will increment
+					parser.pc += la.endDistance - 1 // -1 because loop will increment
 				}
 
 			} else {
@@ -9587,7 +9695,7 @@ tco_reentry:
 
 					// Set the default exception category for this function space
 					calllock.Lock()
-					calltable[ifs].defaultExceptionCategory = defaultCategory
+					callSlot(ifs).defaultExceptionCategory = defaultCategory
 					calllock.Unlock()
 
 				} else {
@@ -9607,14 +9715,14 @@ tco_reentry:
 		case C_Endtry:
 			// Endtry - handle exception state based on whether it was caught
 			// Get exception info atomically
-			exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+			exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 			isExceptionActive := exceptionPtr != nil
 			var currentExceptionInfo *exceptionInfo
 			if isExceptionActive {
 				currentExceptionInfo = (*exceptionInfo)(exceptionPtr)
 				// pf("Active Exception is [%+v]\n",currentExceptionInfo)
 			}
-			isCatchMatched := atomic.LoadInt32(&calltable[ifs].currentCatchMatched) == 1
+			isCatchMatched := atomic.LoadInt32(&callSlot(ifs).currentCatchMatched) == 1
 
 			if isExceptionActive {
 				if isCatchMatched {
@@ -9622,8 +9730,8 @@ tco_reentry:
 					retvalues = []any{EXCEPTION_HANDLED}
 					retval_count = 1
 					// Clear exception state atomically
-					atomic.StorePointer(&calltable[ifs].activeException, nil)
-					atomic.StoreInt32(&calltable[ifs].currentCatchMatched, 0)
+					atomic.StorePointer(&callSlot(ifs).activeException, nil)
+					atomic.StoreInt32(&callSlot(ifs).currentCatchMatched, 0)
 				} else {
 					// Exception was not handled - need to bubble up or apply strictness policy
 
@@ -9704,10 +9812,10 @@ tco_reentry:
 				if retArray, ok := we.result.([]any); ok && len(retArray) >= 1 {
 					if status, ok := retArray[0].(int); ok && status == EXCEPTION_THROWN {
 						// Set the exception state in the current function
-						if ifs < uint32(len(calltable)) {
+						if ifs < uint32(gnfsModulus) {
 							if len(retArray) >= 4 {
 								if excInfo, ok := retArray[3].(*exceptionInfo); ok {
-									atomic.StorePointer(&calltable[ifs].activeException, unsafe.Pointer(excInfo))
+									atomic.StorePointer(&callSlot(ifs).activeException, unsafe.Pointer(excInfo))
 								}
 							}
 						}
@@ -9740,8 +9848,8 @@ tco_reentry:
 			// normalProcessing:
 			// Check if we have an active exception that needs handling (atomic, no lock needed)
 			var excInfo *exceptionInfo
-			if ifs < uint32(len(calltable)) {
-				exceptionPtr := atomic.LoadPointer(&calltable[ifs].activeException)
+			if ifs < uint32(gnfsModulus) {
+				exceptionPtr := atomic.LoadPointer(&callSlot(ifs).activeException)
 				if exceptionPtr != nil {
 					excInfo = (*exceptionInfo)(exceptionPtr)
 				}
@@ -9815,7 +9923,7 @@ tco_reentry:
 		pf("[#fyellow]Debugger active at program end. Entering final pause.[#-]\n")
 		key := (uint64(source_base) << 32) | uint64(parser.pc)
 		debugger.enterDebugger(key, functionspaces[source_base], ident, &mident, &gident)
-		activeDebugContext = nil
+		activeDebugContext.Store(nil)
 	}
 
 	if !si {
@@ -9828,10 +9936,10 @@ tco_reentry:
 		}
 
 		if retvalues != nil {
-			calltable[ifs].retvals = retvalues
+			callSlot(ifs).retvals = retvalues
 		}
 		if varmode != MODE_TRY {
-			calltable[ifs].disposable = true
+			callSlot(ifs).disposable = true
 		}
 		calllock.Unlock()
 
@@ -11093,7 +11201,7 @@ func executeTryBlocks(ctx context.Context, tryBlocks []tryBlockInfo, err error, 
 
 		// Execute the try block sharing parent ident scope (MODE_TRY)
 		// For trap calls, we don't have parser context, so use 0
-		atomic.StoreInt32(&calltable[loc].callLine, 0) // Trap calls don't have parser context
+		atomic.StoreInt32(&callSlot(loc).callLine, 0) // Trap calls don't have parser context
 		_, _, _, _, callErr := Call(ctx, MODE_TRY, ident, loc, ciTrap, false, nil, "", []string{}, nil, err)
 
 		if callErr == nil {
@@ -11155,7 +11263,7 @@ func isTryBlockApplicable(tryInfo *tryBlockInfo, currentFS uint32, executionPath
 
 	// For user-defined functions: check if the current function's base matches the try block's parent
 	calllock.RLock()
-	currentBase := calltable[currentFS].base
+	currentBase := callSlot(currentFS).base
 	calllock.RUnlock()
 	if currentBase == tryInfo.parentFS {
 		return true
@@ -11176,9 +11284,9 @@ func isTryBlockApplicable(tryInfo *tryBlockInfo, currentFS uint32, executionPath
 
 	// Trace back through the call table to find all parent function spaces
 	for _, fs := range fullCallChain {
-		if fs < uint32(len(calltable)) {
+		if fs < uint32(gnfsModulus) {
 			// Check if this function space has a caller
-			caller := calltable[fs].caller
+			caller := callSlot(fs).caller
 			if caller != 0 {
 				// Get the caller's function space name to check if it's a try block
 				callerName, exists := numlookup.lmget(caller)
@@ -11191,7 +11299,7 @@ func isTryBlockApplicable(tryInfo *tryBlockInfo, currentFS uint32, executionPath
 					// If the caller is a try block, continue tracing back
 					if str.Contains(callerName, "try_block_") {
 						// Recursively check the caller's caller
-						grandCaller := calltable[caller].caller
+						grandCaller := callSlot(caller).caller
 						if grandCaller != 0 && grandCaller == tryInfo.parentFS {
 							return true
 						}
@@ -11240,7 +11348,7 @@ func executeApplicableTryBlocks(ctx context.Context, applicableTryBlocks []tryBl
 		// Execute the try block sharing parent ident scope (MODE_TRY)
 		// Set the callLine field in the calltable entry before calling the function
 		// For trap calls, we don't have parser context, so use 0
-		atomic.StoreInt32(&calltable[loc].callLine, 0) // Trap calls don't have parser context
+		atomic.StoreInt32(&callSlot(loc).callLine, 0) // Trap calls don't have parser context
 		_, _, _, _, callErr := Call(ctx, MODE_TRY, ident, loc, ciTrap, false, nil, "", []string{}, nil, err)
 
 		if callErr == nil {

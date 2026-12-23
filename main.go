@@ -100,9 +100,34 @@ var interparse *leparser
 var features = make(map[string]Feature)
 
 // open function call info
-var calltable = make([]call_s, CALL_CAP)
 
 // enum storage
+const callTableChunkSize = 256
+const callTableChunkCount = (gnfsModulus + callTableChunkSize - 1) / callTableChunkSize
+
+var callTableChunks [callTableChunkCount]atomic.Pointer[[callTableChunkSize]call_s]
+var callTableChunkLock sync.Mutex
+
+func allocCallChunkSlow(chunkID, off uint32) *call_s {
+	callTableChunkLock.Lock()
+	chunk := callTableChunks[chunkID].Load()
+	if chunk == nil {
+		chunk = new([callTableChunkSize]call_s)
+		callTableChunks[chunkID].Store(chunk)
+	}
+	callTableChunkLock.Unlock()
+	return &chunk[off]
+}
+
+func callSlot(idx uint32) *call_s {
+	chunkID := idx >> 8
+	chunk := callTableChunks[chunkID].Load()
+	if chunk == nil {
+		return allocCallChunkSlow(chunkID, idx&(callTableChunkSize-1))
+	}
+	return &chunk[idx&(callTableChunkSize-1)]
+}
+
 var enum = make(map[string]*enum_s)
 
 // module constants storage (from HEADERS clause)
@@ -648,8 +673,8 @@ func main() {
 
 	// reset call stacks for global and main
 	calllock.Lock()
-	calltable[0] = call_s{}
-	calltable[1] = call_s{}
+	*callSlot(0) = call_s{}
+	*callSlot(1) = call_s{}
 	calllock.Unlock()
 
 	// initialise empty function argument lists for
@@ -1375,10 +1400,16 @@ func main() {
 
 				// Set the callLine field in the calltable entry before calling the function
 				// For trap calls, we don't have parser context, so use 0
-				atomic.StoreInt32(&calltable[loc].callLine, 0) // Trap calls don't have parser context
+				atomic.StoreInt32(&callSlot(loc).callLine, 0) // Trap calls don't have parser context
 				Call(ctx, MODE_NEW, &trident, loc, ciTrap, false, nil, "", []string{}, nil, iargs...)
-				if calltable[loc].retvals != nil {
-					sigintreturn := calltable[loc].retvals.([]any)
+				calllock.Lock()
+				trapRetvals := callSlot(loc).retvals
+				callSlot(loc).gcShyness = 0
+				callSlot(loc).gc = false
+				callSlot(loc).active = false
+				calllock.Unlock()
+				if trapRetvals != nil {
+					sigintreturn := trapRetvals.([]any)
 					if len(sigintreturn) > 0 {
 						switch sigintreturn[0].(type) {
 						case int:
@@ -1390,8 +1421,6 @@ func main() {
 						}
 					}
 				}
-				calltable[loc].gcShyness = 0
-				calltable[loc].gc = false
 			} else {
 				finish(false, 0)
 				if !quiet {
@@ -1664,7 +1693,7 @@ func main() {
 			cs.caller = 0
 			cs.base = 1
 			cs.fs = "main"
-			calltable[mainloc] = cs
+			*callSlot(mainloc) = cs
 
 			// startup script processing:
 			var errVal error
@@ -1674,7 +1703,7 @@ func main() {
 				basemodmap[1] = "main"
 				// Set the callLine field in the calltable entry before calling the function
 				// For REPL calls, we use line 1 as the main entry point
-				atomic.StoreInt32(&calltable[mainloc].callLine, 1)
+				atomic.StoreInt32(&callSlot(mainloc).callLine, 1)
 				_, endFunc, _, _, errVal = Call(ctx, MODE_STATIC, &mident, mainloc, ciRepl, false, nil, "", []string{}, nil)
 				if errVal != nil {
 					pf("error in startup script processing:%s\n", errVal)
@@ -1824,7 +1853,7 @@ func main() {
 				// pf("[main] loc -> %d\n",mainloc)
 				// Set the callLine field in the calltable entry before calling the function
 				// For REPL calls, we use line 1 as the main entry point
-				atomic.StoreInt32(&calltable[mainloc].callLine, 1)
+				atomic.StoreInt32(&callSlot(mainloc).callLine, 1)
 				_, endFunc, _, _, _ = Call(ctx, MODE_STATIC, &mident, mainloc, ciRepl, false, nil, "", []string{}, nil)
 
 				// if the command's output ended mid-line (no trailing newline),
@@ -1940,7 +1969,7 @@ func main() {
 		cs.base = 1
 		cs.fs = "main"
 		atomic.StoreInt32(&cs.callLine, 1) // Main program entry point
-		calltable[mainloc] = cs
+		*callSlot(mainloc) = cs
 		calllock.Unlock()
 		currentModule = "main"
 		if *a_program != "" {
@@ -1951,7 +1980,7 @@ func main() {
 
 		// Check if main function returned with unhandled exception
 		calllock.Lock()
-		mainRetvals := calltable[mainloc].retvals
+		mainRetvals := callSlot(mainloc).retvals
 		calllock.Unlock()
 
 		if mainRetvals != nil {
@@ -1983,8 +2012,8 @@ func main() {
 			}
 		}
 
-		calltable[mainloc].gcShyness = 0
-		calltable[mainloc].gc = false
+		callSlot(mainloc).gcShyness = 0
+		callSlot(mainloc).gc = false
 
 	}
 

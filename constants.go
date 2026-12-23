@@ -117,15 +117,14 @@ const (
 
 // identifier subtypes
 const (
-	subtypeNone              = lexer.SubtypeNone
-	subtypeConst             = lexer.SubtypeConst
-	subtypeStandard          = lexer.SubtypeStandard
-	subtypeUser              = lexer.SubtypeUser
-	subtypeCUser             = lexer.SubtypeCUser
-	subtypeCategoryNamespace = uint8(5)
+	subtypeNone     = lexer.SubtypeNone
+	subtypeConst    = lexer.SubtypeConst
+	subtypeStandard = lexer.SubtypeStandard
+	subtypeUser     = lexer.SubtypeUser
+	subtypeCUser    = lexer.SubtypeCUser
 )
 
-var subtypeNames = [...]string{"None", "Constant", "StdLib", "UserFunc", "CUser", "CategoryNamespace"}
+var subtypeNames = [...]string{"None", "Constant", "StdLib", "UserFunc", "CUser"}
 
 // fatal error exit codes
 const (

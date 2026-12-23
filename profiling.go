@@ -429,7 +429,7 @@ func getBaseSourceIFS(ifs uint32) uint32 {
 func getBaseIFS(ifs uint32) uint32 {
 	calllock.RLock()
 	defer calllock.RUnlock()
-	return calltable[ifs].base
+	return callSlot(ifs).base
 }
 
 func (d *Debugger) enterDebugger(key uint64, statements []Phrase, ident, mident, gident *[]Variable) {
@@ -451,7 +451,7 @@ func (d *Debugger) enterDebugger(key uint64, statements []Phrase, ident, mident,
 	// Get positional details
 	calllock.RLock()
 	filename := getFileFromIFS(ifs)
-	sourceBase := calltable[ifs].base
+	sourceBase := callSlot(ifs).base
 	calllock.RUnlock()
 
 	// sourceBase  := getBaseSourceIFS(ifs)

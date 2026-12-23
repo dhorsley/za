@@ -2186,6 +2186,8 @@ func buildInternalLib() {
 		calllock.RLock()
 		p.ident = ident
 		p.fs = evalfs
+		p.fsIndex = evalfs
+		p.fsSlot = callSlot(evalfs)
 		p.namespace = ns
 		p.ctx = withProfilerContext(context.Background())
 		calllock.RUnlock()
@@ -2243,12 +2245,15 @@ func buildInternalLib() {
 		// allocate function space for execution
 		basemodmap[sloc] = "main"
 		eloc, efn := GetNextFnSpace(true, sfn+"@", call_s{prepared: true})
-		cs := calltable[eloc]
+		calllock.Lock()
+		cs := *callSlot(eloc)
 		cs.caller = evalfs
 		cs.base = sloc
 		cs.retvals = nil
 		cs.fs = efn
-		calltable[eloc] = cs
+		cs.active = true
+		*callSlot(eloc) = cs
+		calllock.Unlock()
 		var instance_ident = make([]Variable, identInitialSize)
 
 		// pf("[#5](debug-exec) : sloc -> %d eloc -> %d[#-]\n", sloc, eloc)
@@ -2260,7 +2265,7 @@ func buildInternalLib() {
 		var rcount uint8
 		// Set the callLine field in the calltable entry before calling the function
 		// For eval calls, we don't have parser context, so use 0
-		atomic.StoreInt32(&calltable[eloc].callLine, 0) // Eval calls don't have parser context
+		atomic.StoreInt32(&callSlot(eloc).callLine, 0) // Eval calls don't have parser context
 
 		if len(args) > 1 {
 			rcount, _, _, _, err = Call(ctx, MODE_NEW, &instance_ident, eloc, ciEval, false, nil, "", []string{}, nil, args[1:]...)
@@ -2277,15 +2282,19 @@ func buildInternalLib() {
 
 		// get return values
 		calllock.Lock()
-		res := calltable[eloc].retvals
-		calltable[eloc].gcShyness = 50
-		calltable[eloc].gc = true
-		calltable[eloc].disposable = true
+		res := callSlot(eloc).retvals
+		callSlot(eloc).gcShyness = 50
+		callSlot(eloc).gc = true
+		callSlot(eloc).disposable = true
+		callSlot(eloc).active = false
 		calllock.Unlock()
 
 		// throw away the tokenised source
 		fnlookup.lmdelete(sfn)
 		numlookup.lmdelete(sloc)
+		calllock.Lock()
+		callSlot(sloc).active = false
+		calllock.Unlock()
 
 		// throw away the code instance block
 		fnlookup.lmdelete(efn)

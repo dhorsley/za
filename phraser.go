@@ -435,7 +435,7 @@ func phraseParse(ctx context.Context, fs string, input string, start int, lineOf
 						}
 
 						// Set base to tryFS so try block executes its own code
-						calltable[tryFS].base = tryFS
+						callSlot(tryFS).base = tryFS
 
 						// Set up fileMap entry for try block function space
 						if parentFileMap, exists := fileMap.Load(lmv); exists {
@@ -465,7 +465,7 @@ func phraseParse(ctx context.Context, fs string, input string, start int, lineOf
 							currentFSName, _ := numlookup.lmget(lmv)
 							if str.Contains(currentFSName, "try_block_") {
 								calllock.RLock()
-								storageFS = calltable[lmv].caller
+								storageFS = callSlot(lmv).caller
 								calllock.RUnlock()
 							}
 
