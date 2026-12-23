@@ -225,6 +225,12 @@ var stdNativeStructTypes map[string]reflect.Type
 var stdNativeStructFields map[string][]any
 var stdNativeStructNamesByType map[reflect.Type]string
 var stdNativeStructFieldIndexes map[reflect.Type]map[string]int
+var (
+	stdNativeStructUserInfoType   = reflect.TypeOf(UserInfo{})
+	stdNativeStructGroupInfoType  = reflect.TypeOf(GroupInfo{})
+	stdNativeStructS3SumReplyType = reflect.TypeOf(s3sum_reply{})
+)
+var stdNativeStructTypeList = []reflect.Type{stdNativeStructUserInfoType, stdNativeStructGroupInfoType, stdNativeStructS3SumReplyType}
 
 type stdCategoryInfo struct {
 	functions map[string]ExpressionFunction
@@ -771,17 +777,24 @@ func nativeStructFieldIndexesForType(typ reflect.Type) (map[string]int, bool) {
 	return indexes, ok
 }
 
+func isNativeStdStructType(typ reflect.Type) bool {
+	return typ == stdNativeStructUserInfoType || typ == stdNativeStructGroupInfoType || typ == stdNativeStructS3SumReplyType
+}
+
 func nativeStructFieldByName(v reflect.Value, fieldName string) reflect.Value {
-	if indexes, ok := nativeStructFieldIndexesForType(v.Type()); ok {
-		idx, exists := indexes[fieldName]
-		if !exists {
-			return reflect.Value{}
+	typ := v.Type()
+	if isNativeStdStructType(typ) {
+		if indexes, ok := nativeStructFieldIndexesForType(typ); ok {
+			idx, exists := indexes[fieldName]
+			if !exists {
+				return reflect.Value{}
+			}
+			f := v.Field(idx)
+			if f.CanAddr() && (!f.CanInterface() || !f.CanSet()) {
+				f = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
+			}
+			return f
 		}
-		f := v.Field(idx)
-		if f.CanAddr() && (!f.CanInterface() || !f.CanSet()) {
-			f = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
-		}
-		return f
 	}
 	return v.FieldByName(fieldName)
 }
@@ -825,7 +838,6 @@ func initializeStdNativeSymbols() error {
 		if def, exists := enums[fullName]; exists {
 			alias := category + "::" + bareName
 			enums[alias] = def
-			keys[alias] = struct{}{}
 		}
 	}
 
@@ -871,8 +883,25 @@ func lookupStdNativeConstant(name string) (any, bool) {
 }
 
 func isNativeStdEnumKey(fullName string) bool {
-	_, ok := stdNativeEnumKeys[fullName]
-	return ok
+	if _, ok := stdNativeEnumKeys[fullName]; ok {
+		return true
+	}
+	// Category-native enum aliases are derived from immutable category metadata
+	// and the immutable canonical std:: key set instead of being inserted into
+	// a shared mutable map during namespace reassignment.
+	if idx := str.Index(fullName, "::"); idx > 0 && idx+2 < len(fullName) {
+		ns := fullName[:idx]
+		symbol := fullName[idx+2:]
+		cat := activeStdCategory(ns)
+		if cat == nil || cat.enums == nil {
+			return false
+		}
+		if canonical, exists := cat.enums[symbol]; exists {
+			_, ok := stdNativeEnumKeys[canonical]
+			return ok
+		}
+	}
+	return false
 }
 
 func lookupStdNativeStructType(fullName string) (reflect.Type, bool) {
@@ -995,14 +1024,16 @@ func activeStdCategory(name string) *stdCategoryInfo {
 		return nil
 	}
 	snap := currentUseSnapshot()
-	if _, shadowed := snap.moduleAliases[name]; shadowed {
+	if len(snap.moduleAliases) > 0 {
+		if _, shadowed := snap.moduleAliases[name]; shadowed {
+			return nil
+		}
+	}
+	if len(modlist) > 0 && modlist[name] {
 		return nil
 	}
-	if modlist[name] {
-		return nil
-	}
-	if canonical, ok := snap.categoryAliases[name]; ok {
-		return stdCategories[canonical]
+	if cat, ok := snap.categoryInfos[name]; ok {
+		return cat
 	}
 	if _, managed := snap.categoryCanonicalAliases[name]; managed {
 		return nil
@@ -1105,32 +1136,46 @@ func nativeStdStructRedefineBlocked(parser *leparser, sourceLine int16, structNa
 }
 
 func nativeStdConstantWriteError(alias, name string) error {
-	if alias != "std" {
+	if alias == "std" {
+		if _, exists := stdNativeConstants[name]; exists {
+			return fmt.Errorf("cannot assign to const binding 'std::%s'", name)
+		}
 		return nil
 	}
-	if _, exists := stdNativeConstants[name]; exists {
-		return fmt.Errorf("cannot assign to const binding 'std::%s'", name)
+	cat := activeStdCategory(alias)
+	if cat != nil && cat.constants != nil {
+		if _, exists := cat.constants[name]; exists {
+			return fmt.Errorf("cannot assign to const binding '%s::%s'", alias, name)
+		}
 	}
 	return nil
 }
 
-func nativeStdEnumWriteError(alias, name string) error {
-	if alias != "std" {
-		return nil
+func nativeStdEnumCanonicalName(alias, enumName string) (string, bool) {
+	if alias == "std" {
+		fullName := "std::" + enumName
+		return fullName, isNativeStdEnumKey(fullName)
 	}
-	fullName := "std::" + name
-	if _, exists := stdNativeEnumKeys[fullName]; exists {
+	cat := activeStdCategory(alias)
+	if cat == nil || cat.enums == nil {
+		return "", false
+	}
+	fullName, exists := cat.enums[enumName]
+	if !exists || !isNativeStdEnumKey(fullName) {
+		return "", false
+	}
+	return fullName, true
+}
+
+func nativeStdEnumWriteError(alias, name string) error {
+	if fullName, exists := nativeStdEnumCanonicalName(alias, name); exists {
 		return fmt.Errorf("cannot modify native standard-library enum '%s'", fullName)
 	}
 	return nil
 }
 
 func nativeStdEnumMemberWriteError(alias, enumName, memberName string) error {
-	if alias != "std" {
-		return nil
-	}
-	fullName := "std::" + enumName
-	if _, exists := stdNativeEnumKeys[fullName]; exists {
+	if fullName, exists := nativeStdEnumCanonicalName(alias, enumName); exists {
 		return fmt.Errorf("cannot modify native standard-library enum member '%s.%s'", fullName, memberName)
 	}
 	return nil

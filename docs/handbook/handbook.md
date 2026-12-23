@@ -1734,10 +1734,11 @@ println u.Groups
 ```
 
 Native `std::` constants are immutable: direct assignment, compound assignment,
-`unset`, and passing them as `mut` are rejected. Native enums reuse existing
-enum identity, ordering, member access, `CASE`, and `enum_names`/`enum_all`
-behavior. `with enum` is currently limited to unqualified enum names in the
-current namespace.
+`unset`, and passing them as `mut` are rejected. The same protection applies
+through category-qualified names (`math::PI`, `file::FileMode.read`) and through
+reassigned category aliases. Native enums reuse existing enum identity,
+ordering, member access, `CASE`, and `enum_names`/`enum_all` behavior. `with
+enum` is currently limited to unqualified enum names in the current namespace.
 
 Native `std::` constants and enums are registered during standard-library
 startup and are resolved at runtime. Existing help, REPL completion, and LSP
@@ -1772,10 +1773,20 @@ println newmod::my_function()
 
 `namespace old as new` only changes the public alias. It does not change the
 active namespace, current module, module scope, or underlying function,
-constant, enum, struct, or static identities. The old alias is released. The
-statement is allowed only during top-level initialization; C/FFI module
-namespaces and ad-hoc `namespace` scopes cannot be reassigned in this stage.
-Existing `namespace x` statements continue to switch the active namespace.
+constant, enum, struct, or static identities. The old public alias is released.
+
+Reassignment is a registration-window operation at top level. The window closes
+permanently once runtime execution begins: a user, standard-library, category,
+or C function call, an asynchronous task launch, or a module-static/constant
+access. Reassignment is rejected after that point, inside user functions, and
+for C/FFI module namespaces and ad-hoc `namespace` scopes. Existing `namespace x`
+statements continue to switch the active namespace.
+
+Once released, a former category public alias may be reused as another
+category's public alias (for example, after `namespace math as m`, a subsequent
+`namespace string as math` is allowed; the original math category remains
+reachable as `m`). Internal module canonical identities remain reserved because
+module function/static storage is keyed by canonical module identity.
 
 ### Category namespaces
 
@@ -1797,6 +1808,22 @@ over the category namespace. Native constants, enums, and structs are exposed
 through their owning categories without duplicating their canonical `std::`
 identity. Existing help, completion, and LSP surfaces do not list category
 aliases separately; tooling integration remains deferred.
+
+Category functions also participate in the USE chain. For example:
+
+```za
+use +date
+println epoch("2020-01-01T00:00:00Z")   # date::epoch alias resolves to date::epoch_time
+use +metrics
+println enabled()                        # metrics::enabled alias
+use +html
+println head("title")                    # html::head (category) wins over flat head()
+```
+
+USE-chain entries are resolved in chain order; a module alias shadows a category
+alias with the same public spelling, and an earlier category/C/module entry
+takes precedence over later ones. `use ^alias` moves an entry to the front.
+The `std::` prefix continues to bypass the USE chain.
 
 Explicit category-local shortened function aliases are registered directly to
 the same handler and do not change unqualified, `std::`, module, or C/FFI
@@ -1865,18 +1892,18 @@ Primary category/source corrections:
 
 Use `za -L script.za` for immediate diagnostics while parsing the script and
 its loaded modules. Warnings are written to stderr, report the source file and
-line, state that the long name will eventually be deprecated, and suggest the
+line, state that the long name has a shorter preferred alias, and suggest the
 shorter alias:
 
 ```text
-script.za:12: warning: legacy long name 'db::db_query' will eventually be deprecated; use 'db::query' instead.
+script.za:12: warning: long standard-library name 'db::db_query' has a shorter preferred alias; use 'db::query' instead.
 ```
 
 `za -zz -f script.za` automatically adds the same diagnostics to each file
 entry's `warnings` array in the parse-timing JSON output, including parsed
 modules; no separate `-L` flag is required. The warnings contain the line
-number, legacy long name, eventual-deprecation notice, and a shorter alias when
-one exists.
+number, long standard-library name, preferred-alias notice, and a shorter alias
+when one exists.
 
 Native constants, enums, and structs are production symbols registered during
 standard-library startup; the former validation-only `TEST_INT`, `TEST_STRING`,
@@ -6869,7 +6896,7 @@ Once declared with `LIB`, C functions are called using `namespace::function(args
 1. User-defined function (exact match in `fnlookup`)
 2. Explicit namespace qualifier (`name::`)
 3. USE chain: explicitly declared C functions (`LIB` declarations)
-4. USE chain: discovered C library symbols or user-defined functions
+4. USE chain in order: module user-defined functions, discovered C library symbols, and standard-library category functions
 5. stdlib (built-in functions)
 6. Current namespace / main:: (global namespace) fallback
 

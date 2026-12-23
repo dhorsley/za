@@ -2095,6 +2095,7 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 					if len(retArray) >= 4 {
 						if excPtr, ok := retArray[3].(*exceptionInfo); ok {
 							atomic.StorePointer(&calltable[evalfs].activeException, unsafe.Pointer(excPtr))
+							p.exceptionSeq++
 						} else {
 							category = retArray[1]
 							message = GetAsString(retArray[2])
@@ -2107,6 +2108,7 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 								stackTrace: nil,
 							}
 							atomic.StorePointer(&calltable[evalfs].activeException, unsafe.Pointer(excInfo))
+							p.exceptionSeq++
 						}
 					} else if len(retArray) >= 3 {
 						category = retArray[1]
@@ -2132,6 +2134,7 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 								stackTrace: stackTraceCopy,
 							}
 							atomic.StorePointer(&calltable[evalfs].activeException, unsafe.Pointer(excInfo))
+							p.exceptionSeq++
 						}
 					}
 					return retArray, false, method_result, nil
@@ -2165,7 +2168,15 @@ func (p *leparser) callUserDefinedFunction(evalfs uint32, ident *[]Variable, nam
 }
 
 func (p *leparser) callFunctionExt(evalfs uint32, ident *[]Variable, name string, method bool, method_value any, kind_override string, arg_names []string, args []any) (res any, hasError bool, method_result any, errVal error) {
+	pendingCall := p.pendingCall
+	if pendingCall != nil {
+		p.pendingCall = nil
+	}
 
+	if !p.namespaceRegistrationClosed {
+		closeNamespaceRegistrationWindow()
+		p.namespaceRegistrationClosed = true
+	}
 	// pf("(cfe) kind_override -> %s\n",kind_override)
 	// pf("cfe call for %s with [%#v] and arg_names [%#v] \n",name,args,arg_names)
 
@@ -2193,7 +2204,27 @@ func (p *leparser) callFunctionExt(evalfs uint32, ident *[]Variable, name string
 	categoryActive := false
 	var categoryFn ExpressionFunction
 	categoryFnFound := false
-	if sepIdx > 0 {
+	var cachedStdlibFn ExpressionFunction
+	skipCMatch := false
+	pendingApplied := false
+	if pendingCall != nil &&
+		pendingCall.callName == name &&
+		pendingCall.gen == atomic.LoadUint64(&symbolGeneration) &&
+		pendingCall.fn != nil {
+		switch pendingCall.kind {
+		case tokenCallCategory:
+			categoryActive = true
+			categoryFn = pendingCall.fn
+			categoryFnFound = true
+			skipCMatch = pendingCall.skipCMatch
+			pendingApplied = true
+		case tokenCallStdlib:
+			cachedStdlibFn = pendingCall.fn
+			skipCMatch = pendingCall.skipCMatch
+			pendingApplied = true
+		}
+	}
+	if !pendingApplied && sepIdx > 0 {
 		if cat := activeStdCategory(name[:sepIdx]); cat != nil {
 			categoryActive = true
 			if cat.functions != nil {
@@ -2213,7 +2244,7 @@ func (p *leparser) callFunctionExt(evalfs uint32, ident *[]Variable, name string
 		return nil, true, nil, fmt.Errorf("'%s' is not a function", name)
 	}
 
-	if !categoryActive && str.Contains(name, "::") {
+	if cachedStdlibFn == nil && !categoryActive && str.Contains(name, "::") {
 		// Explicit namespace: bypass stdlib and USE chain
 		parts := str.SplitN(name, "::", 2)
 		if len(parts) == 2 {
@@ -2228,36 +2259,44 @@ func (p *leparser) callFunctionExt(evalfs uint32, ident *[]Variable, name string
 		}
 	}
 
-	if foundNamespace := uc_match_c_func(name); foundNamespace != "" {
-		// USE chain: explicitly declared C function
-		result, notes := CallCFunction(p.ctx, foundNamespace, name, args)
-		if len(notes) > 0 && (str.Contains(notes[0], "ERROR:") || str.Contains(notes[0], "[ERROR:")) {
-			return nil, true, nil, fmt.Errorf("%s", str.Join(notes, "; "))
+	if !skipCMatch {
+		if foundNamespace := uc_match_c_func(name); foundNamespace != "" {
+			// USE chain: explicitly declared C function
+			result, notes := CallCFunction(p.ctx, foundNamespace, name, args)
+			if len(notes) > 0 && (str.Contains(notes[0], "ERROR:") || str.Contains(notes[0], "[ERROR:")) {
+				return nil, true, nil, fmt.Errorf("%s", str.Join(notes, "; "))
+			}
+			return result, false, nil, nil
 		}
-		return result, false, nil, nil
 	}
 
-	if foundNamespace := uc_match_func(name); foundNamespace != "" {
-		// USE chain: discovered C library symbol or user-defined function
-		qualifiedName := foundNamespace + "::" + name
-		if _, isFunc := fnlookup.lmget(qualifiedName); isFunc {
-			return p.callUserDefinedFunction(evalfs, ident, qualifiedName, method, method_value, kind_override, arg_names, args)
-		}
-		if lib, exists := loadedCLibraries[foundNamespace]; exists {
-			if _, symbolExists := lib.Symbols[name]; symbolExists {
-				result, notes := CallCFunction(p.ctx, foundNamespace, name, args)
+	if cachedStdlibFn == nil && !categoryActive {
+		if found := uc_match_callable(name); found != nil {
+			switch found.kind {
+			case chainFuncCategory:
+				if found.fn != nil {
+					categoryActive = true
+					categoryFn = found.fn
+					categoryFnFound = true
+				}
+			case chainFuncUser:
+				qualifiedName := found.namespace + "::" + name
+				return p.callUserDefinedFunction(evalfs, ident, qualifiedName, method, method_value, kind_override, arg_names, args)
+			case chainFuncC:
+				result, notes := CallCFunction(p.ctx, found.namespace, name, args)
 				if len(notes) > 0 && (str.Contains(notes[0], "ERROR:") || str.Contains(notes[0], "[ERROR:")) {
 					return nil, true, nil, fmt.Errorf("%s", str.Join(notes, "; "))
 				}
 				return result, false, nil, nil
 			}
 		}
-		// Not found in matched namespace — fall through to stdlib
 	}
 
 	var f ExpressionFunction
 	var ok bool
-	if categoryActive {
+	if cachedStdlibFn != nil {
+		f, ok = cachedStdlibFn, true
+	} else if categoryActive {
 		f, ok = categoryFn, true
 	} else {
 		f, ok = stdlib[bareName]
@@ -2446,6 +2485,7 @@ func handleStdlibError(err error, p *leparser, evalfs uint32) bool {
 
 		// Set exception state atomically
 		atomic.StorePointer(&calltable[p.fs].activeException, unsafe.Pointer(excInfo))
+		p.exceptionSeq++
 
 		// Set catch matched to false so try/catch blocks can see the exception
 		atomic.StoreInt32(&calltable[p.fs].currentCatchMatched, 0)
@@ -2576,7 +2616,10 @@ func (p *leparser) accessFieldOrFunc(obj any, field string) (any, bool) {
 		rcopy.Set(r)
 
 		// get the required struct field and make a r/w copy
-		f := nativeStructFieldByName(rcopy, field)
+		f := rcopy.FieldByName(field)
+		if !f.IsValid() && isNativeStdStructType(rcopy.Type()) {
+			f = nativeStructFieldByName(rcopy, field)
+		}
 
 		if f.IsValid() {
 
@@ -2685,8 +2728,8 @@ func (p *leparser) accessFieldOrFunc(obj any, field string) (any, bool) {
 		p.next()
 	} else {
 		// no :: qualifier, so either leave modname as 'main' or replace from use chain
-		if found := uc_match_func(name); found != "" {
-			modname = found
+		if found := uc_match_callable(name); found != nil {
+			modname = found.namespace
 		}
 	}
 

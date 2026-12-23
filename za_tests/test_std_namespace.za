@@ -6,6 +6,7 @@ module "libc.so.6" as libc
 lib libc::malloc(size:int) -> pointer
 lib libc::free(ptr:pointer) -> void
 use +libc
+namespace db as d
 
 # Test 1: std::abs bypasses USE chain
 println "Test 1: std::abs() bypasses USE chain shadowing"
@@ -162,6 +163,15 @@ assert m["Username"] == "bob" and m["UID"] == 1001, "s2m on native struct invali
 u2 = m2s(m, std::UserInfo())
 assert u2.Username == "bob" and u2.UID == 1001 and u2.Groups == ["users", "staff"], "m2s native struct roundtrip invalid"
 assert kind(u2) == "std::UserInfo", "m2s native struct type identity lost: " + kind(u2)
+umap = map(.u u)
+assert umap["u"].Username == "bob", "native struct in map read invalid"
+umap["u"].UID = 1006
+assert umap["u"].UID == 1006, "native struct in map field assignment invalid"
+def s3_summary(r:sum::S3SumResult)
+    return r.sum + ":" + as_string(r.err)
+enddef
+s3param = sum::S3SumResult(.sum "ok", .err 2, .headers map())
+assert s3_summary(s3param) == "ok:2", "native struct typed parameter invalid"
 println "  ✓ native std:: Go structs"
 
 # Test 10b: Returned native struct with unexported Go fields and map field
@@ -286,7 +296,6 @@ catch err
     rejected = true
 endtry
 assert rejected, "smtp::send alias should dispatch to smtp_send"
-namespace db as d
 rejected = false
 try
     bad_alias_call = d::query()
@@ -294,6 +303,13 @@ catch err
     rejected = true
 endtry
 assert rejected, "category alias should carry function alias"
+rejected = false
+try
+    bad_alias_call = db::query()
+catch err
+    rejected = true
+endtry
+assert rejected, "released category alias should be rejected"
 assert sum::md5("abc") == md5sum("abc"), "sum::md5 alias failed"
 assert date::epoch("2020-01-01T00:00:00Z") == epoch_time("2020-01-01T00:00:00Z"), "date::epoch alias failed"
 assert file::size("go.mod") == file_size("go.mod"), "file::size alias failed"
@@ -301,6 +317,22 @@ assert uuid::validate("550e8400-e29b-41d4-a716-446655440000") == uuid_validate("
 assert html::head("x") == whead("x"), "html::head approved alias failed"
 assert pcre::match("abc", "b") == reg_match("abc", "b"), "pcre::match approved alias failed"
 assert yaml::parse("a: 1")["a"] == 1, "yaml::parse alias failed"
-println "  ✓ explicit category-local function aliases"
+use +metrics
+assert enabled() == metric_enabled(), "category-exclusive alias via USE chain failed"
+use +date
+assert epoch("2020-01-01T00:00:00Z") == 1577836800, "date alias via USE chain failed"
+use +html
+assert head("x") == whead("x"), "category USE-chain collision should prefer category handler over flat head"
+assert escape("<a>") == html_escape("<a>"), "html alias via USE chain failed"
+use +sum
+assert md5("abc") == md5sum("abc"), "sum alias via USE chain failed"
+use +cron
+use +yaml
+cron_order = parse("* * * * *")
+assert cron_order["expression"] == "* * * * *", "USE-chain order should prefer earlier category (cron)"
+use ^yaml
+yaml_order = parse("a: 1")
+assert yaml_order["a"] == 1, "USE-chain order should prefer front category (yaml)"
+println "  ✓ explicit category-local function aliases and USE-chain category resolution"
 
 println "\n[#2]═══ All std:: bypass tests passed ═══[#-]"

@@ -456,7 +456,10 @@ func handleFieldAssignment(lfs, rfs uint32, lident *[]Variable, varToken Token, 
 	tmp.Set(val)
 
 	// get a ref to the required field:
-	field := nativeStructFieldByName(tmp, fieldName)
+	field := tmp.FieldByName(fieldName)
+	if !field.IsValid() && isNativeStdStructType(tmp.Type()) {
+		field = nativeStructFieldByName(tmp, fieldName)
+	}
 	disableRO(&field)
 
 	if !field.IsValid() {
@@ -560,7 +563,10 @@ func handleMapOrArrayFieldAssignment(lfs, rfs uint32, lident *[]Variable, varTok
 	tmp := reflect.New(targetStruct.Type()).Elem()
 	tmp.Set(targetStruct)
 
-	field := nativeStructFieldByName(tmp, fieldName)
+	field := tmp.FieldByName(fieldName)
+	if !field.IsValid() && isNativeStdStructType(tmp.Type()) {
+		field = nativeStructFieldByName(tmp, fieldName)
+	}
 	disableRO(&field)
 
 	if !field.IsValid() {
@@ -612,6 +618,7 @@ func (p *leparser) doAssign(lfs uint32, lident *[]Variable, rfs uint32, rident *
 					if err := sc.set(assignee[2].tokText, value, p.staticState); err != nil {
 						panic(err)
 					}
+					closeNamespaceRegistrationWindow()
 					return
 				}
 			}
@@ -884,6 +891,7 @@ func (p *leparser) doAssign(lfs uint32, lident *[]Variable, rfs uint32, rident *
 					if err := sc.set(assignee[2].tokText, valueToSet, p.staticState); err != nil {
 						panic(err)
 					}
+					closeNamespaceRegistrationWindow()
 					continue
 				}
 			}
@@ -1292,7 +1300,10 @@ func (p *leparser) recursiveAssign(currentVal reflect.Value, accesses []Access, 
 		tmp := reflect.New(currentVal.Type()).Elem()
 		tmp.Set(currentVal)
 
-		field = nativeStructFieldByName(tmp, access.Field)
+		field = tmp.FieldByName(access.Field)
+		if !field.IsValid() && isNativeStdStructType(tmp.Type()) {
+			field = nativeStructFieldByName(tmp, access.Field)
+		}
 		disableRO(&field)
 
 		if !field.IsValid() {

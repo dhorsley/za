@@ -27,8 +27,9 @@ language changes
       literal string.
     - Removed the initial validation-only symbols (`TEST_INT`, `TEST_STRING`,
       `TEST_BOOL`, `TestEnum`) and their category aliases.
-    - Native library enum mutation targets are rejected cleanly for direct and
-      compound assignment, `unset`, and `mut`.
+    - Native constant/enum/member mutation targets are rejected cleanly for
+      direct and compound assignment, `unset`, and `mut`, including through
+      category-qualified aliases and reassigned category aliases.
     - Existing help/completion/LSP surfaces remain unchanged and do not
       enumerate native `std::` symbols (documented tooling limitation).
     - test coverage: `tests/static_const_test.go`,
@@ -68,6 +69,9 @@ language changes
       and `error_style` are included in `error`.
     - Documentation, syntax highlighter classification, and
       `tools/funpages/**` template headers were updated for the moved members.
+    - Category functions participate in USE-chain resolution in chain order
+      alongside module/C entries; module/C aliases with the same public spelling
+      still take precedence over category namespaces.
     - Existing module/C namespace aliases take precedence over category names.
     - Category tooling metadata remains unchanged (help/completion/LSP do not
       separately enumerate category aliases).
@@ -79,9 +83,16 @@ language changes
       module namespaces and standard-library category namespaces.
     - Reassignment changes only the single public alias; canonical namespace
       identity, functions, static scopes, constants, enums, structs, and current
-      execution namespace are preserved. The old alias is released.
-    - Existing USE-chain entries are updated to the new alias, and category
-      alias enum access is kept in sync.
+      execution namespace are preserved. The old public alias is released.
+    - Registration window closes permanently after a user/stdlib/category/C call,
+      async task launch, or module static/constant access; reassignment is
+      rejected after runtime execution begins or inside user functions.
+    - Released category canonical names can be reused as public aliases; module
+      canonical identities remain reserved for canonical function/static storage.
+      Reassignment maintains immutable USE-chain snapshots and keeps category
+      enum access in sync without mutating native enum protection metadata after
+      startup.
+    - Existing USE-chain entries are updated to the new alias.
     - Validation rejects reserved, duplicate, unknown, self, and C/FFI alias
       targets; C/FFI namespace reassignment is explicitly unsupported.
     - test coverage: `za_tests/test_namespace_reassign.za`,
@@ -110,15 +121,16 @@ language changes
     - test coverage: `za_tests/test_std_namespace.za`,
       `tests/static_const_test.go`, and documentation/highlighter metadata.
 
-  * `-L` legacy long-name diagnostics
+  * `-L` long-name preferred-alias diagnostics
     - Added `za -L` to scan the main script and loaded modules for uses of
       canonical standard-library long names that have shorter category-local
-      aliases.
+      preferred aliases.
     - `-L` writes immediate stderr diagnostics with file and line.
-    - `-zz` automatically includes line-numbered legacy long-name warnings in
+    - `-zz` automatically includes line-numbered long-name preferred-alias warnings in
       each parsed file/module JSON entry's `warnings` array.
-    - Warnings note eventual deprecation and suggest the shorter alias; bare,
-      `std::`, category-qualified, and reassigned-category forms are handled.
+    - Warnings state that the long name has a shorter preferred alias and suggest
+      the alias; bare, `std::`, category-qualified, and reassigned-category forms
+      are handled. Existing long names remain supported.
 
   * Assertion, try/catch and namespace-resolution fixes
     - `-a` assertion parsing now respects nested `()`, `[]` and `{}` delimiters,
@@ -127,10 +139,24 @@ language changes
       partial value to the target in interpreter or VM mode.
     - Fixed category-vs-C namespace precedence when a loaded C module alias
       shares a category name.
-    - Reduced VM assignment hot-path overhead by reporting exception conversion
-      directly from `runExprVM` instead of loading `activeException` atomics
-      before/after every assignment; added a fast path in `scopeForNamespace`
-      for namespaces without module aliases.
+    - Reduced VM/interpreter assignment hot-path overhead by reporting
+      exception conversion directly from `runExprVM` and using a parser-local
+      sequence counter in `wrappedEval` instead of activeException atomics
+      around every assignment. Added fast paths for module-free
+      `scopeForNamespace`, direct category info lookup in namespace snapshots,
+      empty USE-chain callable resolution, and ordinary unnamed struct field
+      access.
+    - Added symbol-generation-validated per-token caching for resolved
+      standard-library and category function call sites, plus a direct fast path
+      for repeated explicit `category::function()` calls. Cached targets
+      invalidate on namespace/USE-chain/function/struct/C/metadata changes, so
+      loops no longer repeat namespace, static/constant, USE-chain, C
+      declaration, or C-shadowing resolution on every iteration. Pinned
+      300k-call benchmarks removed the category/USE-chain overhead measured
+      against unqualified calls (all forms now run at parity) and also removed
+      the repeated stdlib dispatch cost in unqualified loops.
+    - test coverage: repeated-call cache invalidation checks in
+      `tests/static_const_test.go` (`cacheredef.za`, `cachechain.za`).
     - test coverage: assertion-enabled VM/interpreter parity and Stage 1–5
       script tests with `-a`.
 

@@ -401,6 +401,7 @@ func taskChansFromCtx(ctx context.Context) (taskChans, bool) {
 }
 
 func task(caller uint32, base uint32, endClose bool, callname string, iargs ...any) (chan any, chan struct{}, chan any, chan struct{}, string, *taskCancelState) {
+	closeNamespaceRegistrationWindow()
 
 	r := make(chan any, 1)
 	started := make(chan struct{})
@@ -1706,13 +1707,15 @@ func taskCancelledResult(excInfo *exceptionInfo) []any {
 }
 
 func namespaceReassignAllowed(parser *leparser, ifs uint32) bool {
-	if parser.atModuleTop {
-		return true
+	if !namespaceRegistrationWindowOpen() {
+		return false
 	}
-	calllock.RLock()
-	fsName := calltable[ifs].fs
-	calllock.RUnlock()
-	return fsName == "main"
+	switch parser.callRegistrant {
+	case ciMain, ciRepl, ciMod:
+		return true
+	default:
+		return false
+	}
 }
 
 func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, registrant uint8, method bool, method_value any, kind_override string, arg_names []string, captured_vars []any, va ...any) (retval_count uint8, endFunc bool, method_result any, captured_result []any, callErr error) {
@@ -2062,6 +2065,10 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 
 	parser.sourceBase = source_base
 	parser.atModuleTop = isModuleRootFS(source_base)
+	parser.callRegistrant = registrant
+	if registrant != ciMain && registrant != ciRepl && registrant != ciMod {
+		closeNamespaceRegistrationWindow()
+	}
 
 	currentModule = basemodmap[source_base]
 	parser.namespace = currentModule

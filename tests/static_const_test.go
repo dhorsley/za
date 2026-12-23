@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"za/lexer"
@@ -596,7 +597,7 @@ func TestLegacyAliasLintTokens(t *testing.T) {
 		t.Fatalf("collected %d legacy alias warnings, want 5: %#v", len(collected), collected)
 	}
 	joined := strings.Join(collected, "\n")
-	for _, want := range []string{"line 12", "db::db_query", "db::query", "will eventually be deprecated", "line 13", "line 14", "tui::box", "line 15", "html::escape", "line 16", "web::head"} {
+	for _, want := range []string{"line 12", "db::db_query", "db::query", "has a shorter preferred alias", "line 13", "line 14", "tui::box", "line 15", "html::escape", "line 16", "web::head"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("legacy alias warnings missing %q: %s", want, joined)
 		}
@@ -632,16 +633,16 @@ func TestLegacyAliasCLIEndToEnd(t *testing.T) {
 		t.Fatalf("-L run failed: %v\nstdout: %s\nstderr: %s", err, lintOut.String(), lintErr.String())
 	}
 	wantWarnings := []string{
-		"main.za:4: warning: legacy long name 'h::html_escape' will eventually be deprecated; use 'h::escape' instead.",
-		"main.za:5: warning: legacy long name 'file_size' will eventually be deprecated; use 'file::size' instead.",
-		"mod.mod:2: warning: legacy long name 'html_escape' will eventually be deprecated; use 'html::escape' instead.",
+		"main.za:4: warning: long standard-library name 'h::html_escape' has a shorter preferred alias; use 'h::escape' instead.",
+		"main.za:5: warning: long standard-library name 'file_size' has a shorter preferred alias; use 'file::size' instead.",
+		"mod.mod:2: warning: long standard-library name 'html_escape' has a shorter preferred alias; use 'html::escape' instead.",
 	}
 	for _, want := range wantWarnings {
 		if !strings.Contains(lintErr.String(), want) {
 			t.Fatalf("-L stderr missing %q\nfull stderr:\n%s", want, lintErr.String())
 		}
 	}
-	if strings.Contains(lintOut.String(), "legacy long name") {
+	if strings.Contains(lintOut.String(), "long standard-library name") {
 		t.Fatalf("-L warnings should be on stderr, not stdout: %s", lintOut.String())
 	}
 
@@ -675,8 +676,8 @@ func TestLegacyAliasCLIEndToEnd(t *testing.T) {
 		}
 	}
 	for file, substrs := range map[string][]string{
-		"main.za": {"line 4: warning: legacy long name 'h::html_escape'", "use 'h::escape' instead.", "line 5: warning: legacy long name 'file_size'", "use 'file::size' instead."},
-		"mod.mod": {"line 2: warning: legacy long name 'html_escape'", "use 'html::escape' instead."},
+		"main.za": {"line 4: warning: long standard-library name 'h::html_escape'", "use 'h::escape' instead.", "line 5: warning: long standard-library name 'file_size'", "use 'file::size' instead."},
+		"mod.mod": {"line 2: warning: long standard-library name 'html_escape'", "use 'html::escape' instead."},
 	} {
 		for _, want := range substrs {
 			if !strings.Contains(warningsByFile[file], want) {
@@ -684,7 +685,210 @@ func TestLegacyAliasCLIEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(zzErr.String(), "legacy long name") {
+	if strings.Contains(zzErr.String(), "long standard-library name") {
 		t.Fatalf("-zz warnings should be in JSON, not stderr: %s", zzErr.String())
 	}
+
+	// Runtime registration-window and qualified native-symbol protection checks.
+	writeScript := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(workDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectFailure := func(name, content, want string) {
+		writeScript(name, content)
+		cmd := exec.Command(exe, "-a", name)
+		cmd.Dir = workDir
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("%s: expected failure, output: %s", name, out)
+		}
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("%s: output missing %q\n%s", name, want, out)
+		}
+	}
+	// A stdlib function call closes the registration window.
+	expectFailure("late.za", "namespace math as m\nprintln abs(-2)\nnamespace string as str\n", "only allowed during top-level initialization")
+	// Async task launch closes the registration window.
+	expectFailure("async.za", "def job()\n    return 1\nend\nasync nil job()\nnamespace math as m\n", "only allowed during top-level initialization")
+	// Reading module state closes the registration window.
+	writeScript("wm.mod", "static counter int = 1\ndefine get()\n    return counter\nend\n")
+	expectFailure("modstate.za", "module \"./wm.mod\" as wm\nuse +wm\nx = wm::counter\nnamespace wm as renamed\n", "only allowed during top-level initialization")
+	// Category-qualified native constant/enum guards.
+	expectFailure("constguard.za", "namespace math as m\nm::PI = 10\n", "const binding")
+	expectFailure("enumguard.za", "namespace file as f\nf::FileMode.read = \"x\"\n", "enum member")
+	expectFailure("unsetguard.za", "namespace math as m\nunset m::PI\n", "const binding")
+	expectFailure("mutguard.za", "namespace math as m\nx = mut m::PI\n", "const binding")
+
+	// Cached stdlib/category call targets must invalidate when the USE chain
+	// or function definitions change.
+	writeScript("cacheredef.za", "total = 0\nfor i = 1 to 4\n    total = total + len(html_escape(\"&\"))\nendfor\nprintln total\ndef html_escape(s)\n    return \"ZZ\"\nenddef\nprintln html_escape(\"&\")\n")
+	cmd := exec.Command(exe, "-a", "cacheredef.za")
+	cmd.Dir = workDir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cacheredef.za failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "20") || !strings.Contains(string(out), "ZZ") {
+		t.Fatalf("cacheredef.za output = %s, want both stdlib and shadowing user-function results", out)
+	}
+	writeScript("cachechain.za", "use +html\ntotal = 0\nfor i = 1 to 4\n    total = total + len(escape(\"&\"))\nendfor\nprintln total\nuse -html\nprintln escape(\"&\")\n")
+	cmd = exec.Command(exe, "-a", "cachechain.za")
+	cmd.Dir = workDir
+	out, err = cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "20") || !strings.Contains(string(out), "uninitialised") {
+		t.Fatalf("cachechain.za expected cached loop output then uninitialised failure, err=%v\n%s", err, out)
+	}
+}
+
+func TestCategoryAliasReuseAndMutationGuards(t *testing.T) {
+	buildStandardLib()
+	if err := nativeStdConstantWriteError("math", "PI"); err == nil || !strings.Contains(err.Error(), "const binding") {
+		t.Fatalf("math::PI const guard = %v, want rejection", err)
+	}
+	if err := nativeStdEnumWriteError("sum", "S3SumError"); err == nil || !strings.Contains(err.Error(), "enum") {
+		t.Fatalf("sum::S3SumError enum guard = %v, want rejection", err)
+	}
+	if err := nativeStdEnumMemberWriteError("file", "FileMode", "read"); err == nil || !strings.Contains(err.Error(), "member") {
+		t.Fatalf("file::FileMode.read member guard = %v, want rejection", err)
+	}
+	if err := nativeStdConstantWriteError("unknown_ns", "PI"); err != nil {
+		t.Fatalf("unknown namespace should not trigger native guard: %v", err)
+	}
+	if !isNativeStdEnumKey("sum::S3SumError") {
+		t.Fatal("category alias enum key should resolve dynamically")
+	}
+
+	if err := reassignNamespaceAlias("math", "m"); err != nil {
+		t.Fatalf("reassign math as m: %v", err)
+	}
+	if activeStdCategory("m") == nil || activeStdCategory("m").functions["abs"] == nil {
+		t.Fatal("m::abs should resolve to math")
+	}
+	if activeStdCategory("math") != nil {
+		t.Fatal("released math public alias should not resolve")
+	}
+	if err := nativeStdConstantWriteError("m", "PI"); err == nil || !strings.Contains(err.Error(), "const binding") {
+		t.Fatalf("m::PI const guard = %v, want rejection", err)
+	}
+	if err := reassignNamespaceAlias("string", "math"); err != nil {
+		t.Fatalf("reuse released canonical alias math for string: %v", err)
+	}
+	if activeStdCategory("math") == nil || activeStdCategory("math").functions["upper"] == nil {
+		t.Fatal("reused math alias should resolve to string")
+	}
+	if activeStdCategory("m") == nil || activeStdCategory("m").functions["abs"] == nil {
+		t.Fatal("original math namespace should remain reachable via m")
+	}
+	if activeStdCategory("string") != nil {
+		t.Fatal("released string canonical name should not resolve")
+	}
+	// Restore original public aliases: string -> string, math -> math.
+	if err := reassignNamespaceAlias("math", "string"); err != nil {
+		t.Fatalf("restore string alias: %v", err)
+	}
+	if err := reassignNamespaceAlias("m", "math"); err != nil {
+		t.Fatalf("restore math alias: %v", err)
+	}
+	if activeStdCategory("math") == nil || activeStdCategory("string") == nil {
+		t.Fatal("category aliases did not restore")
+	}
+
+	if err := reassignNamespaceAlias("sum", "sm"); err != nil {
+		t.Fatalf("reassign sum as sm: %v", err)
+	}
+	if !isNativeStdEnumKey("sm::S3SumError") {
+		t.Fatal("reassigned category enum alias should resolve to native enum")
+	}
+	if isNativeStdEnumKey("sum::S3SumError") {
+		t.Fatal("released category enum alias should not resolve")
+	}
+	if err := nativeStdEnumWriteError("sm", "S3SumError"); err == nil {
+		t.Fatal("reassigned category enum write guard should reject")
+	}
+	if err := reassignNamespaceAlias("sm", "sum"); err != nil {
+		t.Fatalf("restore sum alias: %v", err)
+	}
+}
+
+func TestNamespaceRegistrationWindow(t *testing.T) {
+	buildStandardLib()
+	p := &leparser{callRegistrant: ciMain}
+	if !namespaceReassignAllowed(p, 0) {
+		t.Fatal("main top-level should be in registration window")
+	}
+	p.callRegistrant = ciMod
+	if !namespaceReassignAllowed(p, 0) {
+		t.Fatal("module top-level should be in registration window")
+	}
+	p.callRegistrant = ciEval
+	if namespaceReassignAllowed(p, 0) {
+		t.Fatal("user/eval call should not be allowed to reassign namespaces")
+	}
+	p.callRegistrant = ciAsyn
+	if namespaceReassignAllowed(p, 0) {
+		t.Fatal("async call should not be allowed to reassign namespaces")
+	}
+	p.callRegistrant = ciMain
+	closeNamespaceRegistrationWindow()
+	if namespaceReassignAllowed(p, 0) {
+		t.Fatal("closed registration window should reject reassignment")
+	}
+	resetNamespaceRegistrationWindow()
+	if !namespaceReassignAllowed(p, 0) {
+		t.Fatal("reset registration window should allow main top-level")
+	}
+}
+
+func TestNamespaceAliasRaceWithNativeEnumMetadata(t *testing.T) {
+	buildStandardLib()
+	defer buildStandardLib()
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	writerDone := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(writerDone)
+		for i := 0; i < 300; i++ {
+			if err := reassignNamespaceAlias("sum", "sumrace"); err != nil {
+				t.Errorf("reassign sum as sumrace: %v", err)
+				return
+			}
+			if err := reassignNamespaceAlias("sumrace", "sum"); err != nil {
+				t.Errorf("reassign sumrace as sum: %v", err)
+				return
+			}
+		}
+	}()
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-writerDone:
+					return
+				default:
+				}
+				_ = isNativeStdEnumKey("sum::S3SumError")
+				_ = isNativeStdEnumKey("sumrace::S3SumError")
+				_ = nativeStdEnumWriteError("sum", "S3SumError")
+				_ = nativeStdEnumMemberWriteError("sum", "S3SumError", "ok")
+				_ = enum_names("", "sum::S3SumError")
+				_ = enum_names("", "sumrace::S3SumError")
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}()
+	}
+	<-writerDone
+	close(stop)
+	wg.Wait()
+	// Ensure the alias is restored even if the writer reported an error.
+	_ = reassignNamespaceAlias("sumrace", "sum")
 }
