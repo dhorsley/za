@@ -1,0 +1,470 @@
+#!/usr/bin/env za
+# RTUI example: animated Mandelbrot set.
+# Run: ./za eg/rt/mandelbrot/mandelbrot.za [mode] [cols] [rows] [max_iter]
+#   mode: ansi (default, half-block colours) or ascii (density ramp)
+#   cols rows: optional cell grid (0 0 fills the terminal)
+#   max_iter: base escape iteration limit (default 40; grows with zoom)
+#
+# Controls:
+#   Space or p : pause / resume
+#   + / -      : faster / slower zoom
+#   arrow/WASD : pan
+#   r          : reset zoom and centre
+#   m          : toggle ansi / ascii rendering
+#   q, Esc, Ctrl-C : quit
+
+def usage()
+    println "Usage: ./za eg/rt/mandelbrot/mandelbrot.za [ansi|ascii] [cols rows] [max_iter]"
+    println "  auto-size fills the full terminal; explicit cols/rows must fit the terminal"
+end
+
+def add_widget(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+def filled_ints(n, value)
+    out = []
+    for i = 0 to n - 1
+        out = out.append(value)
+    endfor
+    return out
+end
+
+def build_palette()
+    out = []
+    for i = 0 to 255
+        t = i.as_float / 255.0 * 6.283185307179586
+        rf = 0.5 + 0.5 * math::cos(t)
+        gf = 0.5 + 0.5 * math::cos(t + 2.0943951023931953)
+        bf = 0.5 + 0.5 * math::cos(t + 4.1887902047863905)
+        r = (rf * 235.0).as_int + 10
+        g = (gf * 235.0).as_int + 10
+        b = (bf * 235.0).as_int + 10
+        out = out.append(rt::color_rgb(r, g, b))
+    endfor
+    return out
+end
+
+def build_grid(cols, rows, x0, y0)
+    handles = []
+    for r = 0 to rows - 1
+        for c = 0 to cols - 1
+            id = add_widget(0, "label", map(
+                .x x0 + c,
+                .y y0 + r,
+                .width 1,
+                .height 1,
+                .text " ",
+                .fg rt::color_rgb(4, 7, 14),
+                .bg rt::color_rgb(4, 7, 14)
+            ))
+            handles = handles.append(id)
+        endfor
+    endfor
+    return handles
+end
+
+def recenter_grid(term_cols, term_rows, cols, rows)
+    x = ((term_cols - cols) / 2).as_int + 1
+    y = ((term_rows - 2 - rows) / 2).as_int + 2
+    return [x, y]
+end
+
+args = argv()
+mode = "ansi"
+arg_cols = 0
+arg_rows = 0
+max_iter = 40
+
+if args.len > 0
+    mode = $lc args[0].as_string
+    if mode == "help" || mode == "-h" || mode == "--help"
+        usage()
+        exit 0
+    endif
+endif
+if args.len > 1
+    arg_cols = args[1].as_int
+endif
+if args.len > 2
+    arg_rows = args[2].as_int
+endif
+if args.len > 3
+    max_iter = args[3].as_int
+endif
+if mode != "ansi" && mode != "ascii"
+    usage()
+    exit 1
+endif
+if args.len > 4 || max_iter < 4 || (arg_cols <= 0) != (arg_rows <= 0)
+    usage()
+    exit 1
+endif
+
+math::seed(-1)
+rt::open()
+try
+    rt::theme_set(map(
+        .styles map(
+            .base map(.fg rt::color_rgb(210, 220, 235), .bg rt::color_rgb(8, 10, 16)),
+            .muted map(.fg rt::color_rgb(120, 135, 160), .bg rt::color_rgb(8, 10, 16)),
+            .status map(.fg rt::color_rgb(215, 225, 240), .bg rt::color_rgb(24, 32, 48))
+        )
+    ))
+    rt::set(0, map(.layout "absolute", .padding 0, .spacing 0))
+
+    term_cols = term_w()
+    term_rows = term_h()
+    if term_cols <= 0 || term_rows <= 0
+        sz = rt::size()
+        term_cols = sz[0].as_int
+        term_rows = sz[1].as_int
+    endif
+    if term_cols < 24 || term_rows < 8
+        throw "terminal too small: need at least 24x8"
+    endif
+
+    auto_size = arg_cols == 0 && arg_rows == 0
+    grid_cols = arg_cols
+    grid_rows = arg_rows
+    if auto_size
+        grid_cols = term_cols
+        grid_rows = term_rows - 2
+    else if arg_cols > term_cols || arg_rows > term_rows - 2
+        throw "requested grid " + arg_cols.as_string + "x" + arg_rows.as_string + " does not fit terminal " + term_cols.as_string + "x" + term_rows.as_string
+    endif
+
+    pos = recenter_grid(term_cols, term_rows, grid_cols, grid_rows)
+    grid_x = pos[0]
+    grid_y = pos[1]
+
+    hint_text = "Space/p pause | +/- speed | arrows/WASD pan | r reset | m ansi/ascii | q quit"
+    hint = add_widget(0, "label", map(
+        .x 1,
+        .y 1,
+        .width term_cols,
+        .height 1,
+        .align "center",
+        .style_role "muted",
+        .text hint_text
+    ))
+    status = add_widget(0, "status_bar", map(
+        .x 1,
+        .y term_rows,
+        .width term_cols,
+        .height 1
+    ))
+
+    palette = build_palette()
+    interior = rt::color_rgb(4, 7, 14)
+    ascii_bg = rt::color_rgb(8, 10, 16)
+    ramp = " .:-=+*#%@"
+
+    handles = build_grid(grid_cols, grid_rows, grid_x, grid_y)
+    cells = grid_cols * grid_rows
+    cache_fg = filled_ints(cells, -1)
+    cache_bg = filled_ints(cells, -1)
+    cache_glyph = filled_ints(cells, -1)
+
+    start_center_re = -0.5
+    start_center_im = 0.0
+    target_center_re = -0.1011
+    target_center_im = 0.9563
+    pan_offset_re = 0.0
+    pan_offset_im = 0.0
+    base_height = 2.8
+    zoom_rate = 0.35
+    max_phase = 16.0
+    phase = 0.0
+    paused = false
+    force_full = true
+    needs_redraw = true
+    last_status = ""
+    last_render_start = 0
+    fps_smoothed = 0.0
+    target_frame_ns = 16666667
+
+    quit = false
+    while not quit
+        frame_start = date::epoch_nano()
+
+        if not paused || force_full
+            zoom = math::pow(2.0, phase)
+            height_span = base_height / zoom
+            width_span = height_span * grid_cols.as_float / (grid_rows.as_float * 2.0)
+            pan_weight = phase / 6.0
+            if pan_weight > 1.0
+                pan_weight = 1.0
+            endif
+            center_re = start_center_re + (target_center_re - start_center_re) * pan_weight + pan_offset_re
+            center_im = start_center_im + (target_center_im - start_center_im) * pan_weight + pan_offset_im
+            effective_iter = max_iter + (phase * 3.0).as_int
+            if effective_iter < 4
+                effective_iter = 4
+            endif
+            re_step = width_span / grid_cols.as_float
+            re0 = center_re - width_span / 2.0 + re_step * 0.5
+            shift = (phase * 14.0).as_int % 256
+
+            if mode == "ansi"
+                im_step = height_span / (grid_rows.as_float * 2.0)
+                for r = 0 to grid_rows - 1
+                    ci_top = center_im + height_span / 2.0 - (r * 2 + 0.5) * im_step
+                    ci_bot = ci_top - im_step
+                    row_base = r * grid_cols
+                    for c = 0 to grid_cols - 1
+                        cr = re0 + c * re_step
+                        zr = 0.0
+                        zi = 0.0
+                        n = 0
+                        while n < effective_iter
+                            tr = zr * zr - zi * zi + cr
+                            ti = 2.0 * zr * zi + ci_top
+                            zr = tr
+                            zi = ti
+                            if zr * zr + zi * zi > 4.0
+                                break
+                            endif
+                            n = n + 1
+                        endwhile
+                        fg = interior
+                        if n < effective_iter
+                            fg = palette[(n * 9 + shift) % 256]
+                        endif
+                        zr = 0.0
+                        zi = 0.0
+                        n = 0
+                        while n < effective_iter
+                            tr = zr * zr - zi * zi + cr
+                            ti = 2.0 * zr * zi + ci_bot
+                            zr = tr
+                            zi = ti
+                            if zr * zr + zi * zi > 4.0
+                                break
+                            endif
+                            n = n + 1
+                        endwhile
+                        bg = interior
+                        if n < effective_iter
+                            bg = palette[(n * 9 + shift) % 256]
+                        endif
+                        i = row_base + c
+                        if force_full || cache_fg[i] != fg || cache_bg[i] != bg
+                            rt::set(handles[i], map(.text "▀", .fg fg, .bg bg))
+                            cache_fg[i] = fg
+                            cache_bg[i] = bg
+                            cache_glyph[i] = 0
+                        endif
+                    endfor
+                endfor
+            else
+                im_step = height_span / grid_rows.as_float
+                for r = 0 to grid_rows - 1
+                    ci = center_im + height_span / 2.0 - (r + 0.5) * im_step
+                    row_base = r * grid_cols
+                    for c = 0 to grid_cols - 1
+                        cr = re0 + c * re_step
+                        zr = 0.0
+                        zi = 0.0
+                        n = 0
+                        while n < effective_iter
+                            tr = zr * zr - zi * zi + cr
+                            ti = 2.0 * zr * zi + ci
+                            zr = tr
+                            zi = ti
+                            if zr * zr + zi * zi > 4.0
+                                break
+                            endif
+                            n = n + 1
+                        endwhile
+                        gi = 9
+                        fg = interior
+                        if n < effective_iter
+                            gi = (n * 9 / effective_iter).as_int
+                            if gi < 0
+                                gi = 0
+                            else if gi > 9
+                                gi = 9
+                            endif
+                            fg = palette[(n * 9 + shift) % 256]
+                        endif
+                        i = row_base + c
+                        if force_full || cache_fg[i] != fg || cache_glyph[i] != gi
+                            glyph = ramp[gi]
+                            rt::set(handles[i], map(.text glyph, .fg fg, .bg ascii_bg))
+                            cache_fg[i] = fg
+                            cache_bg[i] = ascii_bg
+                            cache_glyph[i] = gi
+                        endif
+                    endfor
+                endfor
+            endif
+            force_full = false
+
+            if last_render_start > 0
+                gap = frame_start - last_render_start
+                if gap > 0
+                    fps_inst = 1000000000.0 / gap.as_float
+                    if fps_smoothed <= 0.0
+                        fps_smoothed = fps_inst
+                    else
+                        fps_smoothed = fps_smoothed * 0.8 + fps_inst * 0.2
+                    endif
+                endif
+            endif
+            last_render_start = frame_start
+
+            state_word = paused ? "PAUSED" : "ZOOM"
+            status_text = "Mandelbrot | " + mode + " " + grid_cols.as_string + "x" + grid_rows.as_string
+            status_text = status_text + " | iter " + effective_iter.as_string
+            status_text = status_text + " | " + state_word
+            status_text = status_text + " | zoom " + "%.2g".format(zoom)
+            status_text = status_text + " | speed " + "%.2f".format(zoom_rate)
+            status_text = status_text + " | " + "%.1f".format(fps_smoothed) + " fps"
+            if status_text != last_status
+                rt::set(status, map(.text status_text))
+                last_status = status_text
+            endif
+            rt::render()
+            needs_redraw = false
+        endif
+
+        elapsed = date::epoch_nano() - frame_start
+        wait_ms = 0
+        if paused
+            wait_ms = 50
+        else if elapsed < target_frame_ns
+            wait_ms = ((target_frame_ns - elapsed) / 1000000).as_int
+            if wait_ms < 1
+                wait_ms = 1
+            endif
+        endif
+
+        ev = rt::poll(wait_ms)
+        now = date::epoch_nano()
+        dt_s = (now - frame_start).as_float / 1000000000.0
+
+        if not paused
+            phase = phase + dt_s * zoom_rate
+            if phase >= max_phase
+                phase = 0.0
+                pan_offset_re = 0.0
+                pan_offset_im = 0.0
+                force_full = true
+            endif
+        endif
+
+        if ev != nil
+            kind = ev["type"]
+            if kind == "resize"
+                term_cols = term_w()
+                term_rows = term_h()
+                if term_cols <= 0 || term_rows <= 0
+                    sz2 = rt::size()
+                    term_cols = sz2[0].as_int
+                    term_rows = sz2[1].as_int
+                endif
+                if term_cols < 24 || term_rows < 8
+                    quit = true
+                else
+                    if auto_size
+                        grid_cols = term_cols
+                        grid_rows = term_rows - 2
+                    else if grid_cols > term_cols || grid_rows > term_rows - 2
+                        throw "terminal too small for requested grid"
+                    endif
+                    foreach h in handles
+                        rt::remove(h)
+                    endfor
+                    pos = recenter_grid(term_cols, term_rows, grid_cols, grid_rows)
+                    grid_x = pos[0]
+                    grid_y = pos[1]
+                    handles = build_grid(grid_cols, grid_rows, grid_x, grid_y)
+                    cells = grid_cols * grid_rows
+                    cache_fg = filled_ints(cells, -1)
+                    cache_bg = filled_ints(cells, -1)
+                    cache_glyph = filled_ints(cells, -1)
+                    rt::set(hint, map(.width term_cols))
+                    rt::set(status, map(.y term_rows, .width term_cols))
+                    force_full = true
+                    last_status = ""
+                endif
+            else if kind == "key"
+                key = ev["key"]
+                ch = ""
+                if key == "char"
+                    ch = $lc ev["ch"]
+                endif
+                if key == "ctrl_c" || key == "escape" || ch == "q"
+                    quit = true
+                else if key == "space" || ch == "p" || (key == "char" && ch == " ")
+                    paused = not paused
+                    force_full = true
+                    needs_redraw = true
+                else if ch == "+" || ch == "="
+                    zoom_rate = zoom_rate * 1.25
+                    if zoom_rate > 4.0
+                        zoom_rate = 4.0
+                    endif
+                    force_full = true
+                    needs_redraw = true
+                else if ch == "-" || ch == "_"
+                    zoom_rate = zoom_rate / 1.25
+                    if zoom_rate < 0.03
+                        zoom_rate = 0.03
+                    endif
+                    force_full = true
+                    needs_redraw = true
+                else if ch == "r"
+                    phase = 0.0
+                    pan_offset_re = 0.0
+                    pan_offset_im = 0.0
+                    force_full = true
+                    needs_redraw = true
+                else if ch == "m"
+                    if mode == "ansi"
+                        mode = "ascii"
+                    else
+                        mode = "ansi"
+                    endif
+                    force_full = true
+                    needs_redraw = true
+                else if key == "up" || ch == "w"
+                    zoom = math::pow(2.0, phase)
+                    span = base_height / zoom
+                    pan_offset_im = pan_offset_im + span * 0.08
+                    force_full = true
+                    needs_redraw = true
+                else if key == "down" || ch == "s"
+                    zoom = math::pow(2.0, phase)
+                    span = base_height / zoom
+                    pan_offset_im = pan_offset_im - span * 0.08
+                    force_full = true
+                    needs_redraw = true
+                else if key == "left" || ch == "a"
+                    zoom = math::pow(2.0, phase)
+                    span = base_height / zoom
+                    width_span = span * grid_cols.as_float / (grid_rows.as_float * 2.0)
+                    pan_offset_re = pan_offset_re - width_span * 0.08
+                    force_full = true
+                    needs_redraw = true
+                else if key == "right" || ch == "d"
+                    zoom = math::pow(2.0, phase)
+                    span = base_height / zoom
+                    width_span = span * grid_cols.as_float / (grid_rows.as_float * 2.0)
+                    pan_offset_re = pan_offset_re + width_span * 0.08
+                    force_full = true
+                    needs_redraw = true
+                endif
+            endif
+        endif
+    endwhile
+catch err
+    rt::close()
+    println "mandelbrot error: ", err
+    throw err
+endtry
+rt::close()

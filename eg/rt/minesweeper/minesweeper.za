@@ -1,0 +1,644 @@
+#!/usr/bin/env za
+# RTUI example: Minesweeper.
+# Run: ./za eg/rt/minesweeper/minesweeper.za
+#
+# Start/options menu: Up/Down or W/S choose a difficulty (Beginner,
+# Intermediate, Expert, Quit); Enter/Space/left click selects.
+# In game:
+#   Arrows/WASD move cursor
+#   Enter/Space/left click reveal
+#   f or right click flag
+#   r restart current difficulty
+#   m or Escape return to menu
+#   q or Ctrl-C quit
+
+def add_widget(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+def zero_bools(n)
+    out = []
+    for i = 0 to n - 1
+        out = out.append(false)
+    endfor
+    return out
+end
+
+def zero_ints(n)
+    out = []
+    for i = 0 to n - 1
+        out = out.append(0)
+    endfor
+    return out
+end
+
+def set_handles_hidden(handles, hidden)
+    foreach h in handles
+        rt::set(h, map(.hidden hidden))
+    endfor
+end
+
+def neighbors(idx, rows, cols)
+    r = idx / cols
+    c = idx % cols
+    out = []
+    if r > 0
+        out = out.append(idx - cols)
+        if c > 0
+            out = out.append(idx - cols - 1)
+        endif
+        if c < cols - 1
+            out = out.append(idx - cols + 1)
+        endif
+    endif
+    if c > 0
+        out = out.append(idx - 1)
+    endif
+    if c < cols - 1
+        out = out.append(idx + 1)
+    endif
+    if r < rows - 1
+        out = out.append(idx + cols)
+        if c > 0
+            out = out.append(idx + cols - 1)
+        endif
+        if c < cols - 1
+            out = out.append(idx + cols + 1)
+        endif
+    endif
+    return out
+end
+
+def make_mines(rows, cols, mines_count, safe_idx)
+    total = rows * cols
+    choices = []
+    for i = 0 to total - 1
+        if i != safe_idx
+            choices = choices.append(i)
+        endif
+    endfor
+    i = choices.len - 1
+    while i > 0
+        j = math::rand(i + 1) - 1
+        tmp = choices[i]
+        choices[i] = choices[j]
+        choices[j] = tmp
+        i = i - 1
+    endwhile
+    mines = zero_bools(total)
+    for i = 0 to mines_count - 1
+        mines[choices[i]] = true
+    endfor
+    return mines
+end
+
+def compute_adjacent(rows, cols, mines)
+    adjacent = zero_ints(rows * cols)
+    for i = 0 to rows * cols - 1
+        n = 0
+        ns = neighbors(i, rows, cols)
+        foreach j in ns
+            if mines[j]
+                n = n + 1
+            endif
+        endfor
+        adjacent[i] = n
+    endfor
+    return adjacent
+end
+
+def index_of_handle(handles, id)
+    for i = 0 to handles.len - 1
+        if handles[i] == id
+            return i
+        endif
+    endfor
+    return -1
+end
+
+def make_palette()
+    return map(
+        .hidden_bg rt::color_rgb(28, 66, 108),
+        .hidden_fg rt::color_rgb(145, 195, 240),
+        .cursor_bg rt::color_rgb(255, 205, 90),
+        .cursor_fg rt::color_rgb(20, 24, 32),
+        .safe_bg rt::color_rgb(20, 24, 32),
+        .safe_fg rt::color_rgb(190, 200, 215),
+        .empty_fg rt::color_rgb(95, 108, 130),
+        .flag_fg rt::color_rgb(255, 196, 64),
+        .flag_bg rt::color_rgb(50, 64, 88),
+        .mine_bg rt::color_rgb(120, 34, 46),
+        .mine_fg rt::color_rgb(255, 120, 135),
+        .exploded_bg rt::color_rgb(210, 48, 60),
+        .exploded_fg rt::color_rgb(255, 240, 240)
+    )
+end
+
+def number_colors(palette)
+    return [
+        palette["safe_fg"],
+        rt::color_rgb(95, 170, 255),
+        rt::color_rgb(100, 210, 130),
+        rt::color_rgb(255, 115, 125),
+        rt::color_rgb(190, 130, 255),
+        rt::color_rgb(255, 175, 85),
+        rt::color_rgb(90, 215, 215),
+        rt::color_rgb(230, 230, 235),
+        rt::color_rgb(160, 170, 185)
+    ]
+end
+
+def create_board_widgets(rows, cols, x0, y0)
+    handles = []
+    for r = 0 to rows - 1
+        for c = 0 to cols - 1
+            id = add_widget(0, "label", map(
+                .x x0 + c * 2,
+                .y y0 + r,
+                .width 2,
+                .height 1,
+                .text "■ "
+            ))
+            handles = handles.append(id)
+        endfor
+    endfor
+    return handles
+end
+
+def cell_style(i, rows, cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+    glyph = "■ "
+    fg = palette["hidden_fg"]
+    bg = palette["hidden_bg"]
+    if revealed[i]
+        if mines[i]
+            glyph = "✹ "
+            fg = palette["mine_fg"]
+            bg = palette["mine_bg"]
+            if i == exploded
+                fg = palette["exploded_fg"]
+                bg = palette["exploded_bg"]
+            endif
+        else
+            n = adjacent[i]
+            if n == 0
+                glyph = "· "
+            else
+                glyph = n.as_string + " "
+            endif
+            fg = n == 0 ? palette["empty_fg"] : nums[n]
+            bg = palette["safe_bg"]
+        endif
+    else if flagged[i]
+        glyph = "⚑ "
+        fg = palette["flag_fg"]
+        bg = palette["flag_bg"]
+    else if show_mines && mines[i]
+        glyph = "✹ "
+        fg = palette["mine_fg"]
+        bg = palette["mine_bg"]
+    endif
+    if i == cursor
+        fg = palette["cursor_fg"]
+        bg = palette["cursor_bg"]
+    endif
+    return map(.text glyph, .fg fg, .bg bg)
+end
+
+def render_cell(handles, i, rows, cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+    style = cell_style(i, rows, cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+    rt::set(handles[i], style)
+end
+
+def render_board(handles, rows, cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+    for i = 0 to rows * cols - 1
+        render_cell(handles, i, rows, cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+    endfor
+end
+
+def board_status(message, mines_count, flags, moves, row, col)
+    rr = (row + 1).as_string
+    cc = (col + 1).as_string
+    suffix = " | Flags " + flags.as_string + "/" + mines_count.as_string + " | Moves " + moves.as_string + " | R" + rr + " C" + cc
+    if message != ""
+        return "Minesweeper | " + message + suffix
+    endif
+    return "Minesweeper" + suffix
+end
+
+def update_status(status, message, mines_count, flags, moves, row, col)
+    rt::set(status, map(.text board_status(message, mines_count, flags, moves, row, col)))
+end
+
+def update_menu_status(status, message)
+    if message != ""
+        rt::set(status, map(.text "Minesweeper | " + message))
+    else
+        rt::set(status, map(.text "Minesweeper | Select a difficulty"))
+    endif
+end
+
+math::seed(-1)
+rt::open()
+try
+    rt::theme_set(map(
+        .styles map(
+            .base map(.fg rt::color_rgb(220, 226, 240), .bg rt::color_rgb(14, 18, 26)),
+            .muted map(.fg rt::color_rgb(120, 132, 152), .bg rt::color_rgb(14, 18, 26)),
+            .accent map(.fg rt::color_rgb(110, 205, 255), .bg rt::color_rgb(14, 18, 26), .bold true),
+            .button map(.fg rt::color_rgb(215, 225, 240), .bg rt::color_rgb(36, 48, 70)),
+            .button_focus map(.fg rt::color_rgb(18, 22, 30), .bg rt::color_rgb(255, 205, 90), .bold true),
+            .status map(.fg rt::color_rgb(215, 225, 240), .bg rt::color_rgb(32, 44, 64))
+        )
+    ))
+    rt::set(0, map(.layout "absolute", .padding 0, .spacing 0))
+
+    sz = rt::size()
+    term_cols = sz[0].as_int
+    term_rows = sz[1].as_int
+    if term_cols < 46 || term_rows < 12
+        throw "terminal too small: menu needs at least 46x12"
+    endif
+
+    palette = make_palette()
+    nums = number_colors(palette)
+    menu_hint = "Up/Down or W/S choose | Enter/Space/click select | q quit"
+    game_hint = "Arrows/WASD move | Enter/Space/click reveal | f/right-click flag | r restart | m menu | q quit"
+
+    menu_opts = [
+        map(.name "Beginner", .label "Beginner  ·  9×9  ·  10 mines", .rows 9, .cols 9, .mines 10),
+        map(.name "Intermediate", .label "Intermediate  ·  16×16  ·  40 mines", .rows 16, .cols 16, .mines 40),
+        map(.name "Expert", .label "Expert  ·  16×30  ·  99 mines", .rows 16, .cols 30, .mines 99)
+    ]
+
+    hint = add_widget(0, "label", map(
+        .x 1,
+        .y 1,
+        .width term_cols,
+        .height 1,
+        .align "center",
+        .style_role "muted",
+        .text menu_hint
+    ))
+    status = add_widget(0, "status_bar", map(
+        .x 1,
+        .y term_rows,
+        .width term_cols,
+        .height 1
+    ))
+
+    menu_y0 = 2 + ((term_rows - 2 - 8) / 2).as_int
+    btn_w = 42
+    btn_x = ((term_cols - btn_w) / 2).as_int + 1
+    title = add_widget(0, "label", map(
+        .x 1,
+        .y menu_y0,
+        .width term_cols,
+        .height 1,
+        .align "center",
+        .style_role "accent",
+        .text "◆  MINESWEEPER  ◆"
+    ))
+    subtitle = add_widget(0, "label", map(
+        .x 1,
+        .y menu_y0 + 2,
+        .width term_cols,
+        .height 1,
+        .align "center",
+        .style_role "muted",
+        .text "Select a board size / difficulty"
+    ))
+
+    menu_buttons = []
+    for i = 0 to menu_opts.len
+        label_text = "Quit"
+        if i < menu_opts.len
+            label_text = menu_opts[i]["label"]
+        endif
+        id = add_widget(0, "button", map(
+            .x btn_x,
+            .y menu_y0 + 4 + i,
+            .width btn_w,
+            .min_width btn_w,
+            .height 1,
+            .text label_text
+        ))
+        menu_buttons = menu_buttons.append(id)
+    endfor
+    menu_handles = [title, subtitle]
+    foreach id in menu_buttons
+        menu_handles = menu_handles.append(id)
+    endfor
+
+    screen = "menu"
+    menu_index = 0
+    menu_message = ""
+    current_name = ""
+    current_rows = 9
+    current_cols = 9
+    current_mines = 10
+    board_x0 = 1
+    board_y0 = 2
+
+    cell_handles = []
+    revealed = []
+    flagged = []
+    mines = []
+    adjacent = []
+    mines_placed = false
+    game_over = false
+    won = false
+    show_mines = false
+    moves = 0
+    flag_count = 0
+    revealed_count = 0
+    message = ""
+    cursor = 0
+    cursor_row = 0
+    cursor_col = 0
+    exploded = -1
+
+    rt::focus(menu_buttons[0])
+    update_menu_status(status, menu_message)
+    rt::render()
+
+    quit = false
+    while not quit
+        ev = rt::poll(-1)
+        if ev == nil
+            continue
+        endif
+        kind = ev["type"]
+        changed = false
+
+        if screen == "menu"
+            if kind == "key"
+                key = ev["key"]
+                ch = ""
+                if key == "char"
+                    ch = $lc ev["ch"]
+                endif
+                if key == "ctrl_c" || key == "escape" || ch == "q"
+                    quit = true
+                else if key == "up" || ch == "w"
+                    menu_index = (menu_index - 1 + menu_buttons.len) % menu_buttons.len
+                    rt::focus(menu_buttons[menu_index])
+                    changed = true
+                else if key == "down" || ch == "s"
+                    menu_index = (menu_index + 1) % menu_buttons.len
+                    rt::focus(menu_buttons[menu_index])
+                    changed = true
+                endif
+            else if kind == "focus"
+                id = ev["widget"]
+                idx = index_of_handle(menu_buttons, id)
+                if idx >= 0
+                    menu_index = idx
+                endif
+            else if kind == "activate"
+                id = ev["widget"]
+                idx = index_of_handle(menu_buttons, id)
+                if idx == menu_buttons.len - 1
+                    quit = true
+                else if idx >= 0 && idx < menu_opts.len
+                    opt = menu_opts[idx]
+                    rows = opt["rows"]
+                    cols = opt["cols"]
+                    mines_count = opt["mines"]
+                    need_w = cols * 2 + 2
+                    need_h = rows + 3
+                    if term_cols < need_w || term_rows < need_h
+                        menu_message = opt["name"] + " needs terminal at least " + need_w.as_string + "x" + need_h.as_string + " (current " + term_cols.as_string + "x" + term_rows.as_string + ")"
+                        update_menu_status(status, menu_message)
+                        changed = true
+                    else
+                        screen = "game"
+                        menu_message = ""
+                        current_name = opt["name"]
+                        current_rows = rows
+                        current_cols = cols
+                        current_mines = mines_count
+                        board_x0 = ((term_cols - cols * 2) / 2).as_int + 1
+                        board_y0 = ((term_rows - 2 - rows) / 2).as_int + 2
+                        set_handles_hidden(menu_handles, true)
+                        rt::focus(-1)
+                        rt::set(hint, map(.text game_hint))
+                        cell_handles = create_board_widgets(rows, cols, board_x0, board_y0)
+                        total = rows * cols
+                        revealed = zero_bools(total)
+                        flagged = zero_bools(total)
+                        mines = zero_bools(total)
+                        adjacent = zero_ints(total)
+                        mines_placed = false
+                        game_over = false
+                        won = false
+                        show_mines = false
+                        moves = 0
+                        flag_count = 0
+                        revealed_count = 0
+                        message = ""
+                        exploded = -1
+                        cursor = (rows / 2).as_int * cols + (cols / 2).as_int
+                        cursor_row = cursor / cols
+                        cursor_col = cursor % cols
+                        render_board(cell_handles, rows, cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                        update_status(status, message, mines_count, flag_count, moves, cursor_row, cursor_col)
+                        changed = true
+                    endif
+                endif
+            endif
+        else
+            old_cursor = cursor
+            action = ""
+            if kind == "key"
+                key = ev["key"]
+                ch = ""
+                if key == "char"
+                    ch = $lc ev["ch"]
+                endif
+                if key == "ctrl_c" || ch == "q"
+                    quit = true
+                else if key == "escape" || ch == "m"
+                    foreach h in cell_handles
+                        rt::remove(h)
+                    endfor
+                    cell_handles = []
+                    set_handles_hidden(menu_handles, false)
+                    screen = "menu"
+                    menu_message = ""
+                    rt::set(hint, map(.text menu_hint))
+                    update_menu_status(status, menu_message)
+                    rt::focus(menu_buttons[menu_index])
+                    rt::render()
+                    continue
+                else if ch == "r"
+                    total = current_rows * current_cols
+                    revealed = zero_bools(total)
+                    flagged = zero_bools(total)
+                    mines = zero_bools(total)
+                    adjacent = zero_ints(total)
+                    mines_placed = false
+                    game_over = false
+                    won = false
+                    show_mines = false
+                    moves = 0
+                    flag_count = 0
+                    revealed_count = 0
+                    message = ""
+                    exploded = -1
+                    cursor = (current_rows / 2).as_int * current_cols + (current_cols / 2).as_int
+                    cursor_row = cursor / current_cols
+                    cursor_col = cursor % current_cols
+                    render_board(cell_handles, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                    update_status(status, message, current_mines, flag_count, moves, cursor_row, cursor_col)
+                    rt::render()
+                    continue
+                else if key == "up" || ch == "w"
+                    if cursor_row > 0
+                        cursor_row = cursor_row - 1
+                        cursor = cursor_row * current_cols + cursor_col
+                    endif
+                else if key == "down" || ch == "s"
+                    if cursor_row < current_rows - 1
+                        cursor_row = cursor_row + 1
+                        cursor = cursor_row * current_cols + cursor_col
+                    endif
+                else if key == "left" || ch == "a"
+                    if cursor_col > 0
+                        cursor_col = cursor_col - 1
+                        cursor = cursor_row * current_cols + cursor_col
+                    endif
+                else if key == "right" || ch == "d"
+                    if cursor_col < current_cols - 1
+                        cursor_col = cursor_col + 1
+                        cursor = cursor_row * current_cols + cursor_col
+                    endif
+                else if key == "enter" || key == "space" || (key == "char" && ch == " ")
+                    action = "reveal"
+                else if ch == "f"
+                    action = "flag"
+                endif
+            else if kind == "mouse"
+                if ev["action"] == "press"
+                    button = ev["button"]
+                    if button == 1 || button == 3
+                        mr = ev["row"]
+                        mc = ev["col"]
+                        if mc >= board_x0 && mc < board_x0 + current_cols * 2 && mr >= board_y0 && mr < board_y0 + current_rows
+                            rr = (mr - board_y0).as_int
+                            cc = ((mc - board_x0) / 2).as_int
+                            cursor = rr * current_cols + cc
+                            cursor_row = rr
+                            cursor_col = cc
+                            if button == 1
+                                action = "reveal"
+                            else
+                                action = "flag"
+                            endif
+                        endif
+                    endif
+                endif
+            endif
+
+            if action == "flag"
+                if not game_over && not revealed[cursor]
+                    if flagged[cursor]
+                        flagged[cursor] = false
+                        flag_count = flag_count - 1
+                        moves = moves + 1
+                        message = ""
+                        render_board(cell_handles, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                        update_status(status, message, current_mines, flag_count, moves, cursor_row, cursor_col)
+                        changed = true
+                    else if flag_count < current_mines
+                        flagged[cursor] = true
+                        flag_count = flag_count + 1
+                        moves = moves + 1
+                        message = ""
+                        render_board(cell_handles, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                        update_status(status, message, current_mines, flag_count, moves, cursor_row, cursor_col)
+                        changed = true
+                    endif
+                endif
+            else if action == "reveal"
+                if not game_over && not revealed[cursor] && not flagged[cursor]
+                    if not mines_placed
+                        mines = make_mines(current_rows, current_cols, current_mines, cursor)
+                        adjacent = compute_adjacent(current_rows, current_cols, mines)
+                        mines_placed = true
+                    endif
+                    moves = moves + 1
+                    message = ""
+                    if mines[cursor]
+                        revealed[cursor] = true
+                        game_over = true
+                        won = false
+                        show_mines = true
+                        exploded = cursor
+                        message = "Boom! Mine hit."
+                    else
+                        queue = [cursor]
+                        revealed[cursor] = true
+                        revealed_count = revealed_count + 1
+                        qi = 0
+                        while qi < queue.len
+                            cur = queue[qi]
+                            qi = qi + 1
+                            if adjacent[cur] == 0
+                                ns = neighbors(cur, current_rows, current_cols)
+                                foreach n in ns
+                                    if not revealed[n] && not mines[n] && not flagged[n]
+                                        revealed[n] = true
+                                        revealed_count = revealed_count + 1
+                                        queue = queue.append(n)
+                                    endif
+                                endfor
+                            endif
+                        endwhile
+                        if revealed_count == current_rows * current_cols - current_mines
+                            game_over = true
+                            won = true
+                            show_mines = true
+                            message = "You win!"
+                        endif
+                    endif
+                    render_board(cell_handles, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                    update_status(status, message, current_mines, flag_count, moves, cursor_row, cursor_col)
+                    changed = true
+                endif
+            endif
+
+            if cursor != old_cursor && action == ""
+                render_cell(cell_handles, old_cursor, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                render_cell(cell_handles, cursor, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                update_status(status, message, current_mines, flag_count, moves, cursor_row, cursor_col)
+                changed = true
+            else if cursor != old_cursor && action == "flag"
+                if game_over || revealed[cursor] || (not flagged[cursor] && flag_count >= current_mines)
+                    render_cell(cell_handles, old_cursor, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                    render_cell(cell_handles, cursor, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                    update_status(status, message, current_mines, flag_count, moves, cursor_row, cursor_col)
+                    changed = true
+                endif
+            else if cursor != old_cursor && action == "reveal"
+                if game_over || revealed[cursor] || flagged[cursor]
+                    render_cell(cell_handles, old_cursor, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                    render_cell(cell_handles, cursor, current_rows, current_cols, revealed, flagged, mines, adjacent, show_mines, cursor, exploded, palette, nums)
+                    update_status(status, message, current_mines, flag_count, moves, cursor_row, cursor_col)
+                    changed = true
+                endif
+            endif
+        endif
+
+        if changed
+            rt::render()
+        endif
+    endwhile
+catch err
+    rt::close()
+    println "minesweeper error: ", err
+    throw err
+endtry
+rt::close()

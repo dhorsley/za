@@ -181,8 +181,17 @@ language changes
       single-consumer model and rejects concurrent polling immediately with an
       error, keeping timeout semantics predictable.
     - Added example applications `eg/rt/sysmon/sysmon.za`,
-      `eg/rt/filebrowser/filebrowser.za`, and
-      `eg/rt/themegallery/themegallery.za`.
+      `eg/rt/filebrowser/filebrowser.za`,
+      `eg/rt/themegallery/themegallery.za`,
+      `eg/rt/minesweeper/minesweeper.za` (colour/Unicode Minesweeper with
+      difficulty menu, board-size presets, mouse/keyboard play, and restart),
+      and `eg/rt/mandelbrot/mandelbrot.za` (animated colour ANSI half-block
+      and ASCII Mandelbrot viewer with full-terminal auto-sizing, smooth
+      target panning, iteration-scaled continuous zoom, and pan/pause controls).
+    - Added the manual throughput/FPS benchmark
+      `eg/rt/fps/fps.za` for comparing terminal consoles against a known
+      per-frame payload of printable characters in `widgets`, `manual`, or
+      `both` modes.
 
   * `-L` long-name preferred-alias diagnostics
     - Added `za -L` to scan the main script and loaded modules for uses of

@@ -1,0 +1,336 @@
+#!/usr/bin/env za
+# RTUI manual throughput/FPS benchmark.
+# Run: ./za eg/rt/fps/fps.za [mode] [seconds] [cols] [rows]
+#   mode:    both (default), widgets, manual
+#   seconds: measurement duration per mode (default 3)
+#   cols rows: payload grid; default 80 24 (1,920 printable chars/frame).
+#              0 0 uses the full current terminal dimensions.
+# Controls: q, Escape, or Ctrl-C aborts the run.
+#
+# Every payload cell changes every frame so the renderer must emit the whole
+# known payload rather than skipping unchanged cells. "widgets" updates retained
+# row label widgets; "manual" uses rt::put(). Results are printed after the
+# terminal is restored.
+
+usage_text = `Usage: ./za eg/rt/fps/fps.za [mode] [seconds] [cols] [rows]
+  mode:     both (default), widgets, or manual
+  seconds:  measurement duration per mode (default 3)
+  cols rows: payload dimensions (default 80 24 = 1920 characters)
+             0 0 uses the full current terminal size`
+
+def build_frames(cols, rows)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    alen = alphabet.len
+    frames = []
+    for f = 0 to 3
+        lines = []
+        for r = 0 to rows - 1
+            line = ""
+            base = r * cols
+            for c = 0 to cols - 1
+                idx = (base + c + f) % alen
+                line = line + alphabet[idx]
+            endfor
+            lines = lines.append(line)
+        endfor
+        frames = frames.append(lines)
+    endfor
+    return frames
+end
+
+def poll_abort()
+    ev = rt::poll(0)
+    if ev == nil
+        return ""
+    endif
+    kind = ev["type"]
+    if kind == "resize"
+        return "terminal resized"
+    endif
+    if kind == "key"
+        key = ev["key"]
+        if key == "ctrl_c" || key == "escape"
+            return "key " + key
+        endif
+        if key == "char" && ev["ch"] == "q"
+            return "q"
+        endif
+    endif
+    return ""
+end
+
+def run_manual(seconds, cols, rows, x, y, frames)
+    for f = 0 to frames.len - 1
+        frame = frames[f]
+        for r = 0 to rows - 1
+            rt::put(y + r, x, frame[r])
+        endfor
+        rt::render()
+    endfor
+
+    duration_ns = (seconds * 1000000000.0).as_int
+    start = date::epoch_nano()
+    deadline = start + duration_ns
+    count = 0
+    sum_ns = 0
+    min_ns = 0
+    max_ns = 0
+    frame_pos = 0
+    aborted = ""
+
+    while true
+        frame_start = date::epoch_nano()
+        frame = frames[frame_pos]
+        for r = 0 to rows - 1
+            rt::put(y + r, x, frame[r])
+        endfor
+        rt::render()
+        frame_end = date::epoch_nano()
+
+        dt = frame_end - frame_start
+        if min_ns == 0 || dt < min_ns
+            min_ns = dt
+        endif
+        if dt > max_ns
+            max_ns = dt
+        endif
+        sum_ns = sum_ns + dt
+        count = count + 1
+        frame_pos = (frame_pos + 1) % frames.len
+
+        if frame_end >= deadline
+            break
+        endif
+        if (count % 8) == 0
+            reason = poll_abort()
+            if reason != ""
+                aborted = reason
+                break
+            endif
+        endif
+    endwhile
+
+    finish = date::epoch_nano()
+    return map(
+        .frames count,
+        .elapsed_ns finish - start,
+        .sum_ns sum_ns,
+        .min_ns min_ns,
+        .max_ns max_ns,
+        .aborted aborted
+    )
+end
+
+def run_widgets(seconds, cols, rows, x, y, frames)
+    rt::set(0, map(.layout "absolute"))
+    labels = []
+    for r = 0 to rows - 1
+        id = rt::create("label")
+        rt::set(id, map(.x x, .y y + r, .width cols, .height 1, .text frames[0][r]))
+        rt::add(0, id)
+        labels = labels.append(id)
+    endfor
+
+    updates = []
+    for f = 0 to frames.len - 1
+        frame = frames[f]
+        opts = []
+        for r = 0 to rows - 1
+            opts = opts.append(map(.text frame[r]))
+        endfor
+        updates = updates.append(opts)
+    endfor
+
+    for f = 0 to updates.len - 1
+        opts = updates[f]
+        for r = 0 to rows - 1
+            rt::set(labels[r], opts[r])
+        endfor
+        rt::render()
+    endfor
+
+    duration_ns = (seconds * 1000000000.0).as_int
+    start = date::epoch_nano()
+    deadline = start + duration_ns
+    count = 0
+    sum_ns = 0
+    min_ns = 0
+    max_ns = 0
+    frame_pos = 0
+    aborted = ""
+
+    while true
+        frame_start = date::epoch_nano()
+        opts = updates[frame_pos]
+        for r = 0 to rows - 1
+            rt::set(labels[r], opts[r])
+        endfor
+        rt::render()
+        frame_end = date::epoch_nano()
+
+        dt = frame_end - frame_start
+        if min_ns == 0 || dt < min_ns
+            min_ns = dt
+        endif
+        if dt > max_ns
+            max_ns = dt
+        endif
+        sum_ns = sum_ns + dt
+        count = count + 1
+        frame_pos = (frame_pos + 1) % updates.len
+
+        if frame_end >= deadline
+            break
+        endif
+        if (count % 8) == 0
+            reason = poll_abort()
+            if reason != ""
+                aborted = reason
+                break
+            endif
+        endif
+    endwhile
+
+    finish = date::epoch_nano()
+    return map(
+        .frames count,
+        .elapsed_ns finish - start,
+        .sum_ns sum_ns,
+        .min_ns min_ns,
+        .max_ns max_ns,
+        .aborted aborted
+    )
+end
+
+def error_text(err)
+    if key(err, "message")
+        msg = err["message"].as_string
+        if msg != ""
+            return msg
+        endif
+    endif
+    if key(err, "category")
+        cat = err["category"].as_string
+        if cat != ""
+            return cat
+        endif
+    endif
+    return err.as_string
+end
+
+def print_result(name, result, chars)
+    if result == nil
+        return
+    endif
+    frames = result["frames"]
+    aborted = result["aborted"]
+    if frames <= 0
+        println "  " + name + ": no frames measured" + (aborted != "" ? " (" + aborted + ")" : "")
+        return
+    endif
+    elapsed_s = result["elapsed_ns"].as_float / 1000000000.0
+    fps = frames.as_float / elapsed_s
+    chars_s = fps * chars.as_float
+    avg_ms = result["sum_ns"].as_float / frames.as_float / 1000000.0
+    min_ms = result["min_ns"].as_float / 1000000.0
+    max_ms = result["max_ns"].as_float / 1000000.0
+    line = format("  %s: %.2f fps | %.0f chars/s | %.3f ms/frame (min %.3f, max %.3f) | %d frames in %.3f s",
+        name, fps, chars_s, avg_ms, min_ms, max_ms, frames, elapsed_s)
+    if aborted != ""
+        line = line + " | aborted: " + aborted
+    endif
+    println line
+end
+
+args = argv()
+mode = "both"
+seconds = 3.0
+arg_cols = 80
+arg_rows = 24
+
+if args.len > 0
+    mode = $lc args[0].as_string
+    if mode == "help" || mode == "-h" || mode == "--help"
+        println usage_text
+        exit 0
+    endif
+endif
+if args.len > 1
+    seconds = args[1].as_float
+endif
+if args.len > 2
+    arg_cols = args[2].as_int
+endif
+if args.len > 3
+    arg_rows = args[3].as_int
+endif
+
+if mode != "both" && mode != "widgets" && mode != "manual"
+    println usage_text
+    exit 1
+endif
+if args.len > 4 || seconds <= 0
+    println usage_text
+    exit 1
+endif
+if (arg_cols <= 0) != (arg_rows <= 0)
+    println "cols and rows must both be positive, or both 0 for full terminal size"
+    exit 1
+endif
+
+rt::open()
+err_msg = ""
+term_cols = 0
+term_rows = 0
+payload_cols = 0
+payload_rows = 0
+manual_result = nil
+widget_result = nil
+
+try
+    sz = rt::size()
+    term_cols = sz[0].as_int
+    term_rows = sz[1].as_int
+    if arg_cols == 0
+        payload_cols = term_cols
+        payload_rows = term_rows
+    else
+        payload_cols = arg_cols
+        payload_rows = arg_rows
+    endif
+    if payload_cols > term_cols || payload_rows > term_rows
+        throw format("terminal is %dx%d but payload requires %dx%d; use smaller cols/rows or 0 0", term_cols, term_rows, payload_cols, payload_rows)
+    endif
+    if payload_cols < 1 || payload_rows < 1
+        throw "payload dimensions must be positive"
+    endif
+
+    payload_x = ((term_cols - payload_cols) / 2).as_int + 1
+    payload_y = ((term_rows - payload_rows) / 2).as_int + 1
+    frames = build_frames(payload_cols, payload_rows)
+
+    if mode == "both" || mode == "manual"
+        manual_result = run_manual(seconds, payload_cols, payload_rows, payload_x, payload_y, frames)
+    endif
+    if mode == "both" || mode == "widgets"
+        if manual_result == nil || manual_result["aborted"] == ""
+            widget_result = run_widgets(seconds, payload_cols, payload_rows, payload_x, payload_y, frames)
+        endif
+    endif
+catch err
+    err_msg = error_text(err)
+endtry
+rt::close()
+
+if err_msg != ""
+    println "RTUI FPS benchmark error: " + err_msg
+    exit 1
+endif
+
+payload_chars = payload_cols * payload_rows
+println ""
+println "RTUI FPS benchmark"
+println format("payload: %dx%d = %d printable ASCII characters/frame", payload_cols, payload_rows, payload_chars)
+println format("mode: %s | duration: %.3f s/mode | terminal: %dx%d", mode, seconds, term_cols, term_rows)
+print_result("manual", manual_result, payload_chars)
+print_result("widgets", widget_result, payload_chars)

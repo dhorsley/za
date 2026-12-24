@@ -308,6 +308,30 @@ func TestRTUIRealTerminalPTY(t *testing.T) {
 		}
 	}
 
+	// Manual RTUI FPS/throughput benchmark example smoke test.
+	fpsScript, err := filepath.Abs(filepath.Join("eg", "rt", "fps", "fps.za"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpsLog := filepath.Join(workDir, "fps.log")
+	fpsCmd := exec.Command(scriptBin, "-qec", "stty rows 20 cols 50; \""+exe+"\" \""+fpsScript+"\" both 0.15 20 4", fpsLog)
+	fpsCmd.Dir = workDir
+	fpsOut, err := fpsCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fps benchmark PTY run failed: %v\n%s", err, fpsOut)
+	}
+	fpsLogData, _ := os.ReadFile(fpsLog)
+	fpsText := string(fpsOut) + string(fpsLogData)
+	for _, want := range []string{
+		"\x1b[?1049l", "\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l",
+		"RTUI FPS benchmark", "payload: 20x4 = 80 printable ASCII characters/frame",
+		"manual:", "widgets:", "fps |", "chars/s",
+	} {
+		if !strings.Contains(fpsText, want) {
+			t.Fatalf("fps benchmark PTY output missing %q", want)
+		}
+	}
+
 	// Interactive filebrowser edit-box flow under a real PTY: open editor,
 	// save, cancel, long-file scrolling, and terminal/mouse restoration.
 	fbScript, err := filepath.Abs(filepath.Join("eg", "rt", "filebrowser", "filebrowser.za"))
@@ -464,6 +488,274 @@ func TestRTUIRealTerminalPTY(t *testing.T) {
 		if !strings.Contains(seen, want) {
 			t.Fatalf("filebrowser PTY screen history missing %q", want)
 		}
+	}
+}
+
+func TestRTUIMinesweeperPTY(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PTY integration test is Linux-only")
+	}
+	scriptBin, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("script(1) not available")
+	}
+	if _, err := os.Stat("go.mod"); err != nil {
+		t.Skip("PTY end-to-end test requires repository root")
+	}
+	gameScript, err := filepath.Abs(filepath.Join("eg", "rt", "minesweeper", "minesweeper.za"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	exe := filepath.Join(workDir, "za-minesweeper-pty")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build za test binary: %v\n%s", err, out)
+	}
+	logPath := filepath.Join(workDir, "minesweeper.log")
+	shellCmd := "stty rows 20 cols 52; \"" + exe + "\" \"" + gameScript + "\""
+	cmd := exec.Command(scriptBin, "-qec", shellCmd, logPath)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
+	var mu sync.Mutex
+	var out bytes.Buffer
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := stdout.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				out.Write(buf[:n])
+				mu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	screen := newPTYScreen(30, 100)
+	fed := 0
+	dsrCount := 0
+	waitGame := func(offset int, want string) int {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			text := out.String()
+			mu.Unlock()
+			if len(text) > fed {
+				screen.feed(text[fed:])
+				fed = len(text)
+			}
+			if c := strings.Count(text, "\x1b[6n"); c > dsrCount {
+				dsrCount = c
+				_, _ = stdin.Write([]byte("\x1b[1;1R"))
+			}
+			if len(text) > offset && strings.Contains(screen.text(), want) {
+				return len(text)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		mu.Lock()
+		text := out.String()
+		mu.Unlock()
+		t.Fatalf("minesweeper PTY timed out waiting for %q after offset %d\nscreen:\n%s\ntext:\n%q", want, offset, screen.text(), text)
+		return offset
+	}
+
+	off := waitGame(0, "MINESWEEPER")
+	if scr := screen.text(); !strings.Contains(scr, "Beginner") || !strings.Contains(scr, "Intermediate") ||
+		!strings.Contains(scr, "Expert") || !strings.Contains(scr, "Quit") {
+		t.Fatalf("minesweeper menu missing difficulty options: %q", scr)
+	}
+	// Selecting Expert in a 52x20 terminal must report a clear size error.
+	_, _ = stdin.Write([]byte("\x1b[B\x1b[B\r"))
+	off = waitGame(off, "needs terminal")
+	if scr := screen.text(); !strings.Contains(scr, "MINESWEEPER") {
+		t.Fatalf("minesweeper menu should remain after too-small difficulty: %q", scr)
+	}
+	// Move back to Beginner and start the game.
+	_, _ = stdin.Write([]byte("\x1b[A\x1b[A\r"))
+	off = waitGame(off, "Moves 0")
+	if scr := screen.text(); !strings.Contains(scr, "■") || !strings.Contains(scr, "R5 C5") {
+		t.Fatalf("minesweeper board did not start: %q", scr)
+	}
+	// Keyboard flag/unflag at the initial center cell.
+	_, _ = stdin.Write([]byte("f"))
+	off = waitGame(off, "Flags 1/10")
+	if scr := screen.text(); !strings.Contains(scr, "⚑") {
+		t.Fatalf("minesweeper keyboard flag missing Unicode flag glyph: %q", scr)
+	}
+	// Right-click the center tile (board x=18, y=6 for 52x20; center tile x=26, y=10).
+	_, _ = stdin.Write([]byte("\x1b[<2;26;10M"))
+	off = waitGame(off, "Flags 0/10")
+	if scr := screen.text(); strings.Contains(scr, "⚑") {
+		t.Fatalf("minesweeper right-click unflag failed: %q", scr)
+	}
+	// Left-click reveals the center cell; first reveal is guaranteed safe.
+	_, _ = stdin.Write([]byte("\x1b[<0;26;10M"))
+	off = waitGame(off, "Moves 3")
+	_, _ = stdin.Write([]byte("\x1b[C"))
+	off = waitGame(off, "R5 C6")
+	_, _ = stdin.Write([]byte("r"))
+	off = waitGame(off, "Moves 0")
+	if scr := screen.text(); strings.Contains(scr, "⚑") || !strings.Contains(scr, "R5 C5") {
+		t.Fatalf("minesweeper restart did not reset board/cursor: %q", scr)
+	}
+	_, _ = stdin.Write([]byte("m"))
+	off = waitGame(off, "Select a board size")
+	if scr := screen.text(); strings.Contains(scr, "■") {
+		t.Fatalf("minesweeper board still visible after returning to menu: %q", scr)
+	}
+	_ = off
+	_, _ = stdin.Write([]byte("q"))
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("minesweeper PTY failed: %v", err)
+	}
+	logData, _ := os.ReadFile(logPath)
+	for _, want := range []string{
+		"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l",
+		"\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?1049l",
+	} {
+		if !bytes.Contains(logData, []byte(want)) {
+			t.Fatalf("minesweeper PTY log missing restore sequence %q", want)
+		}
+	}
+}
+
+func TestRTUIMandelbrotPTY(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PTY integration test is Linux-only")
+	}
+	scriptBin, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("script(1) not available")
+	}
+	if _, err := os.Stat("go.mod"); err != nil {
+		t.Skip("PTY end-to-end test requires repository root")
+	}
+	mandelScript, err := filepath.Abs(filepath.Join("eg", "rt", "mandelbrot", "mandelbrot.za"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	exe := filepath.Join(workDir, "za-mandelbrot-pty")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build za test binary: %v\n%s", err, out)
+	}
+	logPath := filepath.Join(workDir, "mandelbrot.log")
+	shellCmd := "stty rows 20 cols 50; \"" + exe + "\" \"" + mandelScript + "\" ascii"
+	cmd := exec.Command(scriptBin, "-qec", shellCmd, logPath)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
+	var mu sync.Mutex
+	var out bytes.Buffer
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := stdout.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				out.Write(buf[:n])
+				mu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	screen := newPTYScreen(30, 100)
+	fed := 0
+	dsrCount := 0
+	waitMagic := func(offset int, want string) int {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			text := out.String()
+			mu.Unlock()
+			if len(text) > fed {
+				screen.feed(text[fed:])
+				fed = len(text)
+			}
+			if c := strings.Count(text, "\x1b[6n"); c > dsrCount {
+				dsrCount = c
+				_, _ = stdin.Write([]byte("\x1b[1;1R"))
+			}
+			if len(text) > offset && strings.Contains(screen.text(), want) {
+				return len(text)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		mu.Lock()
+		text := out.String()
+		mu.Unlock()
+		t.Fatalf("mandelbrot PTY timed out waiting for %q after offset %d\nscreen:\n%s\ntext:\n%q", want, offset, screen.text(), text)
+		return offset
+	}
+
+	off := waitMagic(0, "Mandelbrot | ascii 50x18")
+	if scr := screen.text(); !strings.Contains(scr, "| ZOOM") {
+		t.Fatalf("mandelbrot status wrong: %q", scr)
+	}
+	_, _ = stdin.Write([]byte("m"))
+	off = waitMagic(off, "Mandelbrot | ansi 50x18")
+	if scr := screen.text(); !strings.Contains(scr, "▀") {
+		t.Fatalf("mandelbrot ansi mode missing half-block output: %q", scr)
+	}
+	_, _ = stdin.Write([]byte(" "))
+	off = waitMagic(off, "PAUSED")
+	_, _ = stdin.Write([]byte(" "))
+	off = waitMagic(off, "| ZOOM")
+	_ = off
+	_, _ = stdin.Write([]byte("q"))
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("mandelbrot PTY failed: %v", err)
+	}
+	logData, _ := os.ReadFile(logPath)
+	for _, want := range []string{
+		"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l",
+		"\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?1049l",
+	} {
+		if !bytes.Contains(logData, []byte(want)) {
+			t.Fatalf("mandelbrot PTY log missing restore sequence %q", want)
+		}
+	}
+	if !bytes.Contains(logData, []byte("\x1b[38;")) && !bytes.Contains(logData, []byte("\x1b[48;")) {
+		t.Fatal("mandelbrot PTY log missing colour output")
 	}
 }
 

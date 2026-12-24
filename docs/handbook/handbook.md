@@ -3784,6 +3784,34 @@ Run the retained examples from the repository root:
   panel has an Edit Box tab (`e`) with a multiline `text_area` for typing and
   pasting UTF-8, combining marks, CJK/Hangul, and fullwidth text; the
   dashboard also previews multilingual and mixed-width content. Ctrl-C quits.
+- `./za eg/rt/minesweeper/minesweeper.za` — colour/Unicode Minesweeper game
+  with a start/options menu and Beginner (9×9, 10 mines), Intermediate
+  (16×16, 40 mines), and Expert (16×30, 99 mines) difficulties. The board
+  uses coloured Unicode cells (`■`, `⚑`, `✹`, `·`, and `1`–`8`) with a
+  highlighted cursor, first-click safety, flood reveal, flag handling, win/loss detection, and restart. In the menu use Up/Down or
+  W/S and Enter/Space or click to choose; in game use arrows/WASD to move,
+  Space/Enter or left click to reveal, `f` or right click to flag, `r` to
+  restart, `m` or Escape to return to the menu, and `q` or Ctrl-C to quit.
+- `./za eg/rt/mandelbrot/mandelbrot.za [mode] [cols rows] [max_iter]` —
+  animated colour Mandelbrot viewer. `ansi` (default) uses Unicode
+  half-block cells with separate foreground/background RGB colours for two
+  vertical samples per cell; `ascii` uses a coloured density ramp. Auto-size
+  fills the terminal width and height (minus the hint/status rows), using
+  `term_w()`/`term_h()`; explicit `cols rows` overrides are also supported.
+  The view starts on the full set, smoothly pans toward the Misiurewicz-style
+  target near `-0.1011+0.9563i`, zooms continuously with iteration depth
+  increasing automatically, and resets before detail becomes flat. `max_iter`
+  sets the base iteration limit (default 40). Controls: Space/`p` pause,
+  `+`/`-` zoom speed, Arrows/WASD pan, `r` reset, `m` toggle ANSI/ASCII,
+  and `q`/Escape/Ctrl-C quit.
+- `./za eg/rt/fps/fps.za [mode] [seconds] [cols] [rows]` — manual RTUI
+  throughput/FPS benchmark for comparing terminal consoles. `mode` is `both`
+  (default), `widgets`, or `manual`; each mode runs for `seconds` (default 3)
+  using a payload grid of `cols` by `rows` (default 80×24 = 1,920 printable
+  ASCII characters per frame; `0 0` uses the full current terminal size).
+  Every payload character changes each frame, so the reported FPS and
+  characters/sec reflect the full known load. Results print after the terminal
+  is restored. Press `q`, Escape, or Ctrl-C to abort early.
 
 Widget text is literal and control sequences are stripped. Embedded ANSI
 escape/OSC sequences, C0/C1 controls, and invalid UTF-8 cannot pass through as
