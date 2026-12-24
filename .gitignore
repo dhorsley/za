@@ -1,6 +1,7 @@
-za
-za.*
-za_test
+# Built interpreter binaries and test artifacts at repo root
+/za
+/za.*
+/za_test
 .*.swp
 
 # VS Code: extension build artifacts
