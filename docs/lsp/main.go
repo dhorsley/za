@@ -20,12 +20,12 @@ import (
 
 // FunctionLibrary holds all stdlib function metadata
 type FunctionLibrary struct {
-	Categories  map[string][]string            // category -> []function names
-	Descriptions map[string]string             // function -> description
-	Inputs      map[string]string              // function -> input params
-	Outputs     map[string]string              // function -> output type
-	ByName      map[string]*FunctionInfo       // quick lookup
-	mu          sync.RWMutex
+	Categories   map[string][]string      // category -> []function names
+	Descriptions map[string]string        // function -> description
+	Inputs       map[string]string        // function -> input params
+	Outputs      map[string]string        // function -> output type
+	ByName       map[string]*FunctionInfo // quick lookup
+	mu           sync.RWMutex
 }
 
 type FunctionInfo struct {
@@ -49,12 +49,14 @@ func LoadLibrary(zaPath string) (*FunctionLibrary, error) {
 	log.Println("[LSP] Loading Za library metadata...")
 	start := time.Now()
 
-	// Single Za invocation gets all metadata at once
+	// Single Za invocation gets all metadata at once; namespace-local
+	// functions are additive and keyed by their qualified names.
 	zaScript := `println json_encode(map(
 		.categories func_categories(),
 		.descriptions func_descriptions(),
 		.inputs func_inputs(),
-		.outputs func_outputs()
+		.outputs func_outputs(),
+		.namespace func_namespace_metadata()
 	))`
 
 	output, err := exec.Command(zaPath, "-c", "-e", zaScript).Output()
@@ -68,6 +70,14 @@ func LoadLibrary(zaPath string) (*FunctionLibrary, error) {
 		Descriptions map[string]string   `json:"descriptions"`
 		Inputs       map[string]string   `json:"inputs"`
 		Outputs      map[string]string   `json:"outputs"`
+		Namespace    []struct {
+			Category  string `json:"category"`
+			Name      string `json:"name"`
+			Qualified string `json:"qualified"`
+			In        string `json:"in"`
+			Out       string `json:"out"`
+			Action    string `json:"action"`
+		} `json:"namespace"`
 	}
 
 	if err := json.Unmarshal(output, &metadata); err != nil {
@@ -79,6 +89,31 @@ func LoadLibrary(zaPath string) (*FunctionLibrary, error) {
 	lib.Inputs = metadata.Inputs
 	lib.Outputs = metadata.Outputs
 
+	// func_categories() reports namespace categories with bare local names.
+	// Remove those bare entries from the merged category lists before indexing,
+	// then add qualified names from namespace metadata so completion/hover never
+	// collide with flat functions of the same spelling.
+	namespaceLocals := make(map[string]map[string]bool)
+	for _, f := range metadata.Namespace {
+		if f.Qualified == "" || f.Category == "" || f.Name == "" {
+			continue
+		}
+		if namespaceLocals[f.Category] == nil {
+			namespaceLocals[f.Category] = make(map[string]bool)
+		}
+		namespaceLocals[f.Category][f.Name] = true
+	}
+	for category, locals := range namespaceLocals {
+		functions := lib.Categories[category]
+		filtered := make([]string, 0, len(functions))
+		for _, name := range functions {
+			if !locals[name] {
+				filtered = append(filtered, name)
+			}
+		}
+		lib.Categories[category] = filtered
+	}
+
 	// Build ByName index for O(1) lookups
 	for category, functions := range lib.Categories {
 		for _, funcName := range functions {
@@ -89,6 +124,24 @@ func LoadLibrary(zaPath string) (*FunctionLibrary, error) {
 				Inputs:      lib.Inputs[funcName],
 				Outputs:     lib.Outputs[funcName],
 			}
+		}
+	}
+
+	// Merge namespace-local metadata under qualified names.
+	for _, f := range metadata.Namespace {
+		if f.Qualified == "" || f.Category == "" || f.Name == "" {
+			continue
+		}
+		lib.Categories[f.Category] = append(lib.Categories[f.Category], f.Qualified)
+		lib.Descriptions[f.Qualified] = f.Action
+		lib.Inputs[f.Qualified] = f.In
+		lib.Outputs[f.Qualified] = f.Out
+		lib.ByName[f.Qualified] = &FunctionInfo{
+			Name:        f.Qualified,
+			Category:    f.Category,
+			Description: f.Action,
+			Inputs:      f.In,
+			Outputs:     f.Out,
 		}
 	}
 
@@ -126,16 +179,16 @@ func (lib *FunctionLibrary) AllFunctions(category string) []*FunctionInfo {
 // ---- LSP Protocol Handler ----
 
 type LSPServer struct {
-	lib                *FunctionLibrary
-	documents          map[string]*Document
-	zaPath             string
-	pendingNotifs      []*JSONRPCMessage
-	timers             map[string]*time.Timer
-	fullTimers         map[string]*time.Timer
-	lastFullDiags      map[string][]Diagnostic
-	writer             *bufio.Writer
-	writeMu            sync.Mutex
-	mu                 sync.RWMutex
+	lib           *FunctionLibrary
+	documents     map[string]*Document
+	zaPath        string
+	pendingNotifs []*JSONRPCMessage
+	timers        map[string]*time.Timer
+	fullTimers    map[string]*time.Timer
+	lastFullDiags map[string][]Diagnostic
+	writer        *bufio.Writer
+	writeMu       sync.Mutex
+	mu            sync.RWMutex
 }
 
 const diagDebounceMs = 500
@@ -460,6 +513,21 @@ func getPrefixAtCursor(line string, char int) string {
 			break
 		}
 	}
+	// Include a category:: qualifier when completing a qualified name.
+	if start >= 2 && line[start-1] == ':' && line[start-2] == ':' {
+		catStart := start - 2
+		for catStart > 0 {
+			c := line[catStart-1]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+				catStart--
+			} else {
+				break
+			}
+		}
+		if catStart < start-2 {
+			start = catStart
+		}
+	}
 	return line[start:char]
 }
 
@@ -565,8 +633,8 @@ func (s *LSPServer) handleInitialize(msg *JSONRPCMessage) *JSONRPCMessage {
 		Result: map[string]interface{}{
 			"capabilities": map[string]interface{}{
 				"completionProvider": map[string]interface{}{
-					"resolveProvider": false,
-					"triggerCharacters": []string{".", "(", " ", "\"", "`"},
+					"resolveProvider":   false,
+					"triggerCharacters": []string{".", "(", " ", "\"", "`", ":"},
 				},
 				"signatureHelpProvider": map[string]interface{}{
 					"triggerCharacters": []string{"(", ","},
@@ -575,7 +643,7 @@ func (s *LSPServer) handleInitialize(msg *JSONRPCMessage) *JSONRPCMessage {
 				"definitionProvider":     true,
 				"referencesProvider":     true,
 				"documentSymbolProvider": true,
-				"textDocumentSync":     1, // FULL
+				"textDocumentSync":       1, // FULL
 			},
 		},
 	}
@@ -698,14 +766,14 @@ func (s *LSPServer) getFullDiagnostics(uri string, content string) []Diagnostic 
 
 	// Parse JSON output
 	var result struct {
-		Files   []struct {
+		Files []struct {
 			Path    string `json:"path"`
 			ParseMs int64  `json:"parse_ms"`
 			Status  string `json:"status"`
 			Error   string `json:"error,omitempty"`
 		} `json:"files"`
-		TotalMs int64  `json:"total_ms"`
-		Success bool   `json:"success"`
+		TotalMs int64 `json:"total_ms"`
+		Success bool  `json:"success"`
 	}
 
 	if err := json.Unmarshal(output, &result); err != nil {
@@ -946,35 +1014,35 @@ func (s *LSPServer) getStructuralDiagnostics(uri string, content string) []Diagn
 					blockStack = append(blockStack, "if")
 					blockLines = append(blockLines, i)
 				}
-		case lexer.C_For:
-			if !isBreakTarget(toks, lexer.C_For) {
-				blockStack = append(blockStack, "for")
+			case lexer.C_For:
+				if !isBreakTarget(toks, lexer.C_For) {
+					blockStack = append(blockStack, "for")
+					blockLines = append(blockLines, i)
+				}
+			case lexer.C_Foreach:
+				if !isBreakTarget(toks, lexer.C_Foreach) {
+					blockStack = append(blockStack, "foreach")
+					blockLines = append(blockLines, i)
+				}
+			case lexer.C_While:
+				if !isBreakTarget(toks, lexer.C_While) {
+					blockStack = append(blockStack, "while")
+					blockLines = append(blockLines, i)
+				}
+			case lexer.C_Struct:
+				blockStack = append(blockStack, "struct")
 				blockLines = append(blockLines, i)
-			}
-		case lexer.C_Foreach:
-			if !isBreakTarget(toks, lexer.C_Foreach) {
-				blockStack = append(blockStack, "foreach")
+			case lexer.C_Try:
+				blockStack = append(blockStack, "try")
 				blockLines = append(blockLines, i)
-			}
-		case lexer.C_While:
-			if !isBreakTarget(toks, lexer.C_While) {
-				blockStack = append(blockStack, "while")
+			case lexer.C_Case:
+				if !isBreakTarget(toks, lexer.C_Case) {
+					blockStack = append(blockStack, "case")
+					blockLines = append(blockLines, i)
+				}
+			case lexer.C_Test:
+				blockStack = append(blockStack, "test")
 				blockLines = append(blockLines, i)
-			}
-		case lexer.C_Struct:
-			blockStack = append(blockStack, "struct")
-			blockLines = append(blockLines, i)
-		case lexer.C_Try:
-			blockStack = append(blockStack, "try")
-			blockLines = append(blockLines, i)
-		case lexer.C_Case:
-			if !isBreakTarget(toks, lexer.C_Case) {
-				blockStack = append(blockStack, "case")
-				blockLines = append(blockLines, i)
-			}
-		case lexer.C_Test:
-			blockStack = append(blockStack, "test")
-			blockLines = append(blockLines, i)
 			case lexer.C_Enddef:
 				// Generic 'end'/'enddef' - pop any block
 				if len(blockStack) > 0 {
@@ -1330,7 +1398,16 @@ func (s *LSPServer) handleCompletion(msg *JSONRPCMessage) *JSONRPCMessage {
 
 	// Add stdlib functions (filtered)
 	for _, funcInfo := range s.lib.AllFunctions("") {
-		if prefix == "" || strings.HasPrefix(strings.ToLower(funcInfo.Name), prefixLower) {
+		nameLower := strings.ToLower(funcInfo.Name)
+		matched := prefix == "" || strings.HasPrefix(nameLower, prefixLower)
+		if !matched && !strings.Contains(prefixLower, "::") {
+			// Bare local prefixes also complete namespace-local functions;
+			// the label stays qualified so same-named candidates remain distinct.
+			if sep := strings.LastIndex(nameLower, "::"); sep != -1 && strings.HasPrefix(nameLower[sep+2:], prefixLower) {
+				matched = true
+			}
+		}
+		if matched {
 			items = append(items, CompletionItem{
 				Label:       funcInfo.Name,
 				Kind:        12, // Function
@@ -1439,7 +1516,7 @@ func (s *LSPServer) handleHover(msg *JSONRPCMessage) *JSONRPCMessage {
 		return &JSONRPCMessage{
 			JsonRPC: "2.0",
 			ID:      msg.ID,
-			Result: &Hover{Contents: content},
+			Result:  &Hover{Contents: content},
 		}
 	}
 
@@ -1449,7 +1526,7 @@ func (s *LSPServer) handleHover(msg *JSONRPCMessage) *JSONRPCMessage {
 		return &JSONRPCMessage{
 			JsonRPC: "2.0",
 			ID:      msg.ID,
-			Result: &Hover{Contents: content},
+			Result:  &Hover{Contents: content},
 		}
 	}
 
@@ -1524,11 +1601,21 @@ func (s *LSPServer) handleSignatureHelp(msg *JSONRPCMessage) *JSONRPCMessage {
 				for nameEnd > 0 && line[nameEnd-1] == ' ' {
 					nameEnd--
 				}
-				nameStart := nameEnd - 1
-				for nameStart >= 0 && isWordChar(rune(line[nameStart])) {
+				nameStart := nameEnd
+				for nameStart > 0 && isWordChar(rune(line[nameStart-1])) {
 					nameStart--
 				}
-				funcName = line[nameStart+1 : nameEnd]
+				if nameStart >= 2 && line[nameStart-1] == ':' && line[nameStart-2] == ':' {
+					catEnd := nameStart - 2
+					catStart := catEnd
+					for catStart > 0 && isWordChar(rune(line[catStart-1])) {
+						catStart--
+					}
+					if catStart < catEnd {
+						nameStart = catStart
+					}
+				}
+				funcName = line[nameStart:nameEnd]
 				break
 			}
 			parenDepth--
@@ -1722,8 +1809,8 @@ type DocumentSymbolParams struct {
 }
 
 type DocumentSymbol struct {
-	Name     string `json:"name"`
-	Kind     int    `json:"kind"`
+	Name     string   `json:"name"`
+	Kind     int      `json:"kind"`
 	Location Location `json:"location"`
 }
 
@@ -1778,6 +1865,27 @@ func extractWordAtPosition(line string, char int) string {
 	end := char
 	for end < len(line) && isWordChar(rune(line[end])) {
 		end++
+	}
+
+	// Extend across category::local qualifiers so hover and definition
+	// resolve namespace-local functions, not just the local fragment.
+	if start >= 2 && line[start-1] == ':' && line[start-2] == ':' {
+		catStart := start - 2
+		for catStart > 0 && isWordChar(rune(line[catStart-1])) {
+			catStart--
+		}
+		if catStart < start-2 {
+			start = catStart
+		}
+	}
+	if end+1 < len(line) && line[end] == ':' && line[end+1] == ':' {
+		localEnd := end + 2
+		for localEnd < len(line) && isWordChar(rune(line[localEnd])) {
+			localEnd++
+		}
+		if localEnd > end+2 {
+			end = localEnd
+		}
 	}
 
 	return line[start:end]

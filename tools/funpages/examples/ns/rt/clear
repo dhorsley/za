@@ -1,0 +1,5 @@
+rt::open()
+rt::clear()
+rt::put(1, 1, "manual mode")
+rt::render()
+rt::close()

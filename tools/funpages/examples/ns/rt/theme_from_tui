@@ -1,0 +1,3 @@
+# Convert a TUI style map into an RTUI theme map.
+converted = rt::theme_from_tui(map(.fg "#ffffff", .bg "#102030"))
+rt::theme_set(converted)

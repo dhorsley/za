@@ -1,0 +1,5 @@
+rt::open()
+panel = rt::create("panel")
+rt::add(0, panel)
+rt::remove(panel)
+rt::close()

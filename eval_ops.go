@@ -1702,6 +1702,11 @@ func accessArray(ident *[]Variable, obj any, field any) any {
 		return obj[field.(string)]
 	case map[string][]any:
 		return obj[field.(string)]
+	case map[string][]string:
+		if v, ok := obj[field.(string)]; ok {
+			return v
+		}
+		return nil
 	case map[string]any:
 		return obj[field.(string)]
 	default:
@@ -1709,6 +1714,24 @@ func accessArray(ident *[]Variable, obj any, field any) any {
 		r := reflect.ValueOf(obj)
 
 		switch r.Kind().String() {
+		case "map":
+			mapType := r.Type()
+			if mapType.Key().Kind() != reflect.String {
+				panic(fmt.Errorf("unsupported map key type %v", mapType.Key()))
+			}
+			key, ok := field.(string)
+			if !ok {
+				panic(fmt.Errorf("map sub-script '%v' must be a string", field))
+			}
+			keyVal := reflect.ValueOf(key)
+			if keyVal.Type() != mapType.Key() {
+				keyVal = keyVal.Convert(mapType.Key())
+			}
+			val := r.MapIndex(keyVal)
+			if !val.IsValid() {
+				return nil
+			}
+			return val.Interface()
 		case "slice":
 			ifield, invalid := GetAsInt(field)
 			if !invalid {

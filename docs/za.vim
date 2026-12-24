@@ -228,6 +228,7 @@ syntax match internal_functions "\(^|.\|\s*\)func_inputs\s*("he=e-1
 syntax match internal_functions "\(^|.\|\s*\)func_outputs\s*("he=e-1
 syntax match internal_functions "\(^|.\|\s*\)func_descriptions\s*("he=e-1
 syntax match internal_functions "\(^|.\|\s*\)func_categories\s*("he=e-1
+syntax match internal_functions "\(^|.\|\s*\)func_namespace_metadata\s*("he=e-1
 syntax match internal_functions "\(^|.\|\s*\)zainfo\s*("he=e-1
 syntax match internal_functions "\(^|.\|\s*\)wrap\s*("he=e-1
 syntax match internal_functions "\(^|.\|\s*\)permit\s*("he=e-1
@@ -255,6 +256,33 @@ syntax match tui_functions   "\(^|.\|\s*\)tui_radio\s*("he=e-1
 syntax match tui_functions   "\(^|.\|\s*\)tui_text\s*("he=e-1
 syntax match tui_functions "\(^|.\|\s*\)tui_table_select\s*("he=e-1
 syntax match tui_functions   "\(^|.\|\s*\)tui_input\s*("he=e-1
+
+syntax match rt_functions "\(^|.\|\s*\)rt::open\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::close\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::size\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::clear\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::put\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::render\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::invalidate\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::color_rgb\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::color_index\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::theme_default\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::theme_set\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::theme_get\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::create\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::set\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::get\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::add\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::remove\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::poll\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::focus\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::focused\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::post\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::submit\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::append\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::theme_from_tui\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::suspend\s*("he=e-1
+syntax match rt_functions "\(^|.\|\s*\)rt::resume\s*("he=e-1
 
 syntax match image_functions "\(^|.\|\s*\)svg_start\s*("he=e-1
 syntax match image_functions "\(^|.\|\s*\)svg_end\s*("he=e-1
@@ -1153,7 +1181,7 @@ syntax match zip_functions "\(^|.\|\s*\)entries\s*("he=e-1
 syntax match zip_functions "\(^|.\|\s*\)add\s*("he=e-1
 syntax match zip_functions "\(^|.\|\s*\)remove\s*("he=e-1
 
-syn cluster Functions       contains=list_functions,time_functions,conversion_functions,internal_functions,os_functions,package_functions,math_functions,file_functions,web_functions,db_functions,string_functions,image_functions,html_functions,network_functions,notify_functions,sum_functions,yaml_functions,zip_functions,uuid_functions,c_functions,metrics_functions,auto_functions,tui_functions
+syn cluster Functions       contains=list_functions,time_functions,conversion_functions,internal_functions,os_functions,package_functions,math_functions,file_functions,web_functions,db_functions,string_functions,image_functions,html_functions,network_functions,notify_functions,sum_functions,yaml_functions,zip_functions,uuid_functions,c_functions,metrics_functions,auto_functions,tui_functions,rt_functions
 syn cluster ArithParenList  contains=Float,Integer,Operator,SingleQuote,Variable,CtrlSeq,Paren,Functions
 
 " Arithmetic Parenthesized Expressions: {{{1
@@ -1212,6 +1240,7 @@ hi def link uuid_functions functionlist
 hi def link c_functions functionlist
 hi def link metrics_functions functionlist
 hi def link auto_functions functionlist
+hi def link rt_functions functionlist
 
 if !exists("g:sh_no_error")
  hi def link CondError      Error

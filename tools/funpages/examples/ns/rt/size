@@ -1,0 +1,4 @@
+rt::open()
+cols, rows = rt::size()
+println "{cols}x{rows}"
+rt::close()

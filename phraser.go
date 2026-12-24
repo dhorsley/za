@@ -656,10 +656,19 @@ func phraseParse(ctx context.Context, fs string, input string, start int, lineOf
 
 					}
 
-					// Only add phrases to function space if not inside try block
-					// but DO include try/endtry statements themselves for execution
-					// Include endtry in both parent and try block function spaces
-					if tryNest == 0 || phrase.Tokens[0].tokType == C_Try || phrase.Tokens[0].tokType == C_Endtry || phrase.Tokens[0].tokType == C_Doc {
+					// Only add phrases to function space if not inside try block.
+					// Include only this parse level's own top-level C_Try/C_Endtry
+					// phrases. Nested try/endtry markers belong to the enclosing try
+					// block function space (parsed recursively) and must not leak
+					// into ancestor spaces where they would be re-executed.
+					firstTokType := phrase.Tokens[0].tokType
+					// At phrase end tryNest has already been adjusted: a top-level
+					// C_Try leaves tryNest at 1, and a top-level C_Endtry leaves it
+					// at 0 (or -1 for the trailing endtry included in a recursively
+					// parsed try block slice).
+					topLevelTryMarker := (firstTokType == C_Try && tryNest == 1) ||
+						(firstTokType == C_Endtry && tryNest <= 0)
+					if tryNest == 0 || topLevelTryMarker || firstTokType == C_Doc {
 						// Attempt bytecode compilation (skip if ZA_BYTECODE=0).
 						if bcEnabled {
 							// Attempt full simple-assignment compilation (VM performs the store).

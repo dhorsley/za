@@ -1,0 +1,260 @@
+#!/usr/bin/env za
+# RTUI example: file browser with metadata preview and a simple RTUI edit box.
+# Run: ./za eg/rt/filebrowser/filebrowser.za [directory]
+# Controls: file selector Up/Down/Home/End/PageUp/PageDown, Enter navigates
+# directories or previews files, mouse selects rows. Refresh reloads the list.
+# Edit opens an RTUI multiline edit box (Ctrl-S saves, Esc cancels, Save/Cancel
+# buttons are reachable with Tab or mouse). Ctrl-C quits the browser.
+
+def add_widget(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+def human_size(n)
+    return if n >= 1073741824, "%.2f GiB".format(n.as_float / 1073741824.0)
+    return if n >= 1048576, "%.2f MiB".format(n.as_float / 1048576.0)
+    return if n >= 1024, "%.2f KiB".format(n.as_float / 1024.0)
+    return n.as_string + " B"
+end
+
+def full_path(dir, name)
+    on name == ".." do return dir == "/" ? "/" : dir + "/.."
+    return dir + (dir.has_end("/") ? "" : "/") + name
+end
+
+def read_text_file(path)
+    try
+        text = path.read_file
+        return map(.ok true, .text text, .error "")
+    catch err
+        return map(.ok false, .text "", .error err.as_string)
+    endtry
+end
+
+def write_text_file(path, text)
+    try
+        ok = text $out path
+        return map(.ok ok, .error ok ? "" : "write failed")
+    catch err
+        return map(.ok false, .error err.as_string)
+    endtry
+end
+
+def preview_file(path)
+    meta = "Path: " + path
+    preview = []
+    try
+        if path.is_dir
+            meta = meta + "\nType: directory"
+            preview = ["Directory selected. Press Enter in the browser to open it."]
+        else if path.is_file
+            size = path.file_size
+            meta = meta + "\nType: file\nSize: " + human_size(size) + " (" + size.as_string + " bytes)\nPermissions: " + "%o".format(path.perms)
+            if size > 500000
+                preview = ["File too large for inline preview (" + human_size(size) + "). Use Edit for small changes or an external viewer."]
+            else
+                content = path.read_file
+                all_lines = content.split("\n")
+                original = all_lines.len
+                if original > 300
+                    all_lines = all_lines[0:300]
+                    all_lines = all_lines.append("... truncated at 300 lines ...")
+                endif
+                preview = all_lines
+            endif
+        else
+            meta = meta + "\nType: special/unknown"
+            preview = ["No preview available."]
+        endif
+    catch err
+        meta = meta + "\nPreview error: " + err.as_string
+        preview = []
+    endtry
+    return map(.meta meta, .preview preview)
+end
+
+rt::open()
+try
+    rt::theme_set(map(
+        .styles: map(.panel_title: map(.fg: rt::color_rgb(120, 200, 255), .bold: true))
+    ))
+    rt::set(0, map(.layout "dock", .padding 1, .spacing 1))
+
+    args = argv()
+    candidate = args.len > 0 ? args[0].as_string : ""
+    start_dir = candidate.is_dir ? candidate : "."
+
+    normal_status = "Enter/click: browse/preview | Tab: buttons | Ctrl-C quit"
+    edit_status = "Edit: Ctrl-S save | Esc cancel | Tab: buttons | Ctrl-C quit"
+
+    status = add_widget(0, "status_bar", map(
+        .dock "bottom",
+        .height 1,
+        .text normal_status,
+        .detail "ready"
+    ))
+
+    top = add_widget(0, "container", map(.dock "top", .height 1, .layout "horizontal", .spacing 1, .expand false))
+    path_label = add_widget(top, "label", map(.text "Directory: " + start_dir, .expand true))
+    refresh_btn = add_widget(top, "button", map(.text "Refresh", .width 9, .height 1))
+    edit_btn = add_widget(top, "button", map(.text "Edit", .width 8, .height 1))
+
+    main = add_widget(0, "grid", map(.dock "fill", .columns 2, .spacing 1))
+
+    files_panel = add_widget(main, "panel", map(.title "Files", .border "default"))
+    filesel = add_widget(files_panel, "file_selector", map(.path start_dir, .expand true))
+
+    preview_panel = add_widget(main, "panel", map(.title "Preview", .border "default", .spacing 0))
+    meta_label = add_widget(preview_panel, "label", map(.text "Select a file to preview it."))
+    preview = add_widget(preview_panel, "log_view", map(.expand true, .follow false, .items ["No file selected."]))
+
+    # RTUI-native simple edit box, hidden until Edit is requested.
+    edit_view = add_widget(0, "panel", map(.dock "fill", .title "Edit", .border "default", .spacing 1, .hidden true))
+    edit_area = add_widget(edit_view, "text_area", map(.expand true, .max_length 0))
+    edit_buttons = add_widget(edit_view, "container", map(.layout "horizontal", .spacing 1, .height 1, .expand false))
+    edit_save_btn = add_widget(edit_buttons, "button", map(.text "Save (Ctrl-S)", .width 15, .height 1))
+    edit_cancel_btn = add_widget(edit_buttons, "button", map(.text "Cancel (Esc)", .width 14, .height 1))
+    edit_hint = add_widget(edit_buttons, "label", map(.text "Simple multiline edit box. Use an external editor for full editing.", .style_role "muted", .expand true))
+
+    current_file = ""
+    current_dir = start_dir
+    baseline_text = ""
+    editing = false
+    quit = false
+    rt::focus(filesel)
+
+    while not quit
+        ev = rt::poll(-1)
+        if ev == nil
+            break
+        endif
+        action = ""
+        case ev["type"]
+        is "key"
+            case ev["key"]
+            is "ctrl_c"
+                quit = true
+            is "ctrl_s"
+                on editing do action = "save"
+            is "escape"
+                on editing do action = "cancel"
+            is "char"
+                case ev["ch"]
+                is "q"
+                    on not editing do quit = true
+                endcase
+            endcase
+        is "navigate"
+            current_dir = ev["path"].as_string
+            current_file = ""
+            rt::set(path_label, map(.text "Directory: " + current_dir))
+            rt::set(meta_label, map(.text "Directory: " + current_dir))
+            rt::set(preview, map(.items ["Select a file to preview it."], .follow false))
+            rt::set(status, map(.detail "directory"))
+        is "select"
+            case ev["widget"]
+            is filesel
+                name = ev["value"].as_string
+                candidate = full_path(current_dir, name)
+                result = preview_file(candidate)
+                rt::set(meta_label, map(.text result["meta"].as_string))
+                rt::set(preview, map(.items result["preview"], .follow false))
+                current_file = candidate.is_file ? candidate : ""
+                rt::set(status, map(.detail "selected"))
+            endcase
+        is "submit"
+            on ev["widget"] == edit_area and editing do action = "save"
+        is "cancel"
+            on ev["widget"] == edit_area and editing do action = "cancel"
+        is "activate"
+            case ev["widget"]
+            is filesel
+                candidate = ev["value"].as_string
+                result = preview_file(candidate)
+                rt::set(meta_label, map(.text result["meta"].as_string))
+                rt::set(preview, map(.items result["preview"], .follow false))
+                current_file = candidate
+                rt::set(status, map(.detail "activated"))
+            is refresh_btn
+                info = rt::get(filesel)
+                current_dir = info["path"].as_string
+                rt::set(filesel, map(.path current_dir))
+                rt::set(path_label, map(.text "Directory: " + current_dir))
+                if current_file != ""
+                    result = preview_file(current_file)
+                    rt::set(meta_label, map(.text result["meta"].as_string))
+                    rt::set(preview, map(.items result["preview"], .follow false))
+                endif
+                rt::set(status, map(.detail "refreshed"))
+            is edit_btn
+                if current_file == ""
+                    rt::set(status, map(.detail "select a file"))
+                else
+                    rr = read_text_file(current_file)
+                    if not rr["ok"]
+                        rt::set(status, map(.text normal_status, .detail "read error"))
+                    else
+                        baseline_text = rr["text"].as_string
+                        rt::set(edit_area, map(.text baseline_text))
+                        rt::set(edit_view, map(.title "Edit: " + current_file))
+                        rt::set(top, map(.hidden true))
+                        rt::set(main, map(.hidden true))
+                        rt::set(edit_view, map(.hidden false))
+                        editing = true
+                        rt::set(status, map(.text edit_status, .detail "editing"))
+                        rt::focus(edit_area)
+                    endif
+                endif
+            is edit_save_btn
+                on editing do action = "save"
+            is edit_cancel_btn
+                on editing do action = "cancel"
+            endcase
+        endcase
+
+        case action
+        is "save"
+            edited = rt::get(edit_area)["text"].as_string
+            msg = "unchanged"
+            save_ok = true
+            if edited != baseline_text
+                wr = write_text_file(current_file, edited)
+                if wr["ok"]
+                    baseline_text = edited
+                    msg = "saved"
+                else
+                    save_ok = false
+                    rt::set(status, map(.text "Save error: " + wr["error"].as_string, .detail "editing"))
+                endif
+            endif
+            if save_ok
+                result = preview_file(current_file)
+                rt::set(meta_label, map(.text result["meta"].as_string))
+                rt::set(preview, map(.items result["preview"], .follow false))
+                rt::set(edit_view, map(.hidden true))
+                rt::set(top, map(.hidden false))
+                rt::set(main, map(.hidden false))
+                editing = false
+                current_dir = rt::get(filesel)["path"].as_string
+                rt::set(filesel, map(.path current_dir))
+                rt::focus(filesel)
+                rt::set(status, map(.text normal_status, .detail msg))
+            endif
+        is "cancel"
+            rt::set(edit_view, map(.hidden true))
+            rt::set(top, map(.hidden false))
+            rt::set(main, map(.hidden false))
+            editing = false
+            rt::focus(filesel)
+            rt::set(status, map(.text normal_status, .detail "edit cancelled"))
+        endcase
+    endwhile
+    rt::close()
+catch err
+    rt::close()
+    println "filebrowser error: ", err
+    throw err
+endtry

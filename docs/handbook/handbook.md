@@ -1829,6 +1829,15 @@ Explicit category-local shortened function aliases are registered directly to
 the same handler and do not change unqualified, `std::`, module, or C/FFI
 names. No automatic prefix stripping is used; all entries are static mappings.
 
+New native libraries can also register functions directly in a category
+namespace without creating a flat or `std::` name. These namespace-local
+functions are reached through the category name (or through the USE chain when
+that category is imported) and cannot collide with existing flat functions.
+The RTUI library uses this mechanism for `rt::open()`, `rt::create()`,
+`rt::render()`, and the rest of its API; in particular `rt::remove()` is
+distinct from `list::remove()`. Namespace-local functions do not have
+unqualified or `std::` spellings.
+
 For example, `db::query()` resolves to the canonical `db::db_query()`
 handler, and `html::escape()` resolves to `html_escape()`:
 
@@ -3404,7 +3413,382 @@ tui_screen(1)  # Switch to secondary screen
 The TUI system uses maps to configure display properties like position (Row, Col), size (Width, Height), content (Content, Data), and styling (Border, colours)
 
 
-### 38.15 Notification Operations
+### 38.15 Retained-Mode TUI (RTUI)
+
+RTUI provides an owned terminal session, retained cell-buffer renderer, widget
+tree with layout, progress bars, interactive controls, and a validated theme
+layer. Its functions live in the `rt` category namespace with short
+category-local names; they are not flat global functions or `std::` functions.
+
+Use qualified names in help and discovery: `help rt::open` shows one function,
+`help rt` lists the RTUI category, and `funcs("rt")` searches the category and
+qualified names. A bare name shared with a flat function (for example `help
+remove`) lists every matching candidate. `func_categories()` includes
+namespace categories such as `rt`, with each category mapped to its sorted
+bare local function names; the returned category lists can be indexed normally,
+for example `func_categories()["rt"]`. `func_inputs()`, `func_outputs()`, and
+`func_descriptions()` remain flat, while `func_namespace_metadata()` returns
+category-scoped maps with `category`, `name`, `qualified`, `in`, `out`, and
+`action` for tools and documentation generation.
+
+```za
+rt::open()
+try
+    rt::theme_set(map(
+        .styles: map(.brand: map(.fg: rt::color_rgb(120, 200, 255), .bold: true)),
+        .formats: map(.progress_percent: "{value}/{max} ({percent}%)")
+    ))
+    panel = rt::create("panel")
+    rt::set(panel, map(
+        .x: 2, .y: 2, .width: 40, .height: 8,
+        .layout: "vertical", .padding: 1, .spacing: 1,
+        .border: "default", .title: "Status"
+    ))
+    rt::add(0, panel)
+
+    label = rt::create("label")
+    rt::set(label, map(.text: "Wide glyph: 界  combining: e\u0301", .style_role: "brand"))
+    rt::add(panel, label)
+
+    progress = rt::create("progress")
+    rt::set(progress, map(.value: 42, .min: 0, .max: 100, .expand: true))
+    rt::add(panel, progress)
+
+    rt::render()
+catch err
+    rt::close()
+    throw err
+endtry
+rt::close()
+```
+
+#### Session and renderer functions
+
+| Function | Description |
+|---|---|
+| `rt::open()` | Enter raw mode, alternate screen, and hide cursor; one session only |
+| `rt::close()` | Restore terminal state; idempotent |
+| `rt::size()` | Return `[columns, rows]`, refreshing on terminal resize |
+| `rt::clear()` | Clear the desired cell buffer |
+| `rt::put(row, col, text)` | Place sanitized text at 1-based row/column (manual renderer mode) |
+| `rt::render()` | Compose widgets when active, otherwise emit changed manual cells |
+| `rt::invalidate()` | Force a full redraw on next render |
+
+#### Theme and color functions
+
+| Function | Description |
+|---|---|
+| `rt::color_rgb(r, g, b)` | Pack an RGB color (`0..255` components) |
+| `rt::color_index(index)` | Pack an indexed color (`0..255`) |
+| `rt::theme_default()` | Restore the built-in default theme |
+| `rt::theme_set(theme_map)` | Validate and apply a partial or complete theme over defaults |
+| `rt::theme_get()` | Return the active normalized theme map |
+
+Theme maps accept these optional sections:
+
+- `styles` (alias `colors`): semantic roles mapped to `fg`/`bg` packed colors
+  and boolean attributes `bold`, `dim`, `italic`, `underline`, `blink`,
+  `reverse`, `hidden`, and `crossed`. Default roles include `base`, `muted`,
+  `accent`, `success`, `warning`, `error`, `panel`, `panel_border`,
+  `panel_title`, `focused`, `selected`, `input`, `cursor`, `button`,
+  `button_focus`, `status`, `disabled`, `progress_fill`, `progress_empty`, and
+  `progress_label`. Roles are layered over `base`: when a role omits `fg` or
+  `bg`, the corresponding base color is inherited (set `base` colors to theme
+  the default text and background); explicit role colors and per-widget
+  `.fg`/`.bg` overrides win. Providing explicit `fg`/`bg` in a role style
+  clears any inherited `reverse` attribute unless `reverse` is also specified
+  (so colored cursors/selection/focus bars do not silently invert), and
+  `rt::theme_from_tui` clears the default reverse attributes when converting
+  explicit TUI highlight/selection colors.
+- `border_styles`: named border glyph sets using keys `tl`, `tr`, `bl`, `br`,
+  `tm`, `bm`, `lm`, `rm`, `iv`, and `ih`; a value can also be an existing style
+  name alias. Every glyph must be one printable single-cell glyph.
+- `borders`: widget/role to border-style names used when `border` is `default`
+  (built-ins include `panel`, `modal`, `focused`, and `default`). Built-in
+  border styles are `single`, `rounded`, `double`, `heavy`, `dashed`, `ascii`,
+  and `none`.
+- `glyphs`: flat named UI glyphs such as `selection`, `cursor`,
+  `checkbox_checked`, `arrow_up`, `divider_h`, and `tree_branch`, plus nested
+  `progress_h` and `progress_v` sets with `filled`, `partial`, `empty`, and
+  `head`.
+- `formats`: progress templates such as `progress_percent`, `progress_count`,
+  `progress_both`, and `progress_none`. Placeholders are `{percent}`,
+  `{value}`, `{max}`, `{remaining}`, and `{width}`.
+- `color_mode`: `auto`, `truecolor`, `256`, `16`, `mono`, or output color
+  quantization applied to theme/widget styles.
+
+Theme validation rejects unknown sections/keys, malformed or out-of-range
+colors, control-character glyphs/formats, non-single-cell border/bar glyphs,
+unknown border references, and unknown format placeholders. Failed updates
+leave the active theme unchanged.
+
+#### Widget functions
+
+| Function | Description |
+|---|---|
+| `rt::create(type)` | Create a widget: `label`, `panel`, `container`, `spacer`, `progress`, `button`, `checkbox`, `radio_group`, `select_list`, `input`, `status_bar`, `text_area`, `table`, `menu`, `dropdown`, `menubar` (alias `menu_bar`), `log_view`, `scroll_view`, `tabs`, `split_pane`, `modal`, `tree`, `grid`, `dock`, `file_selector`, `fuzzy_selector`, `command_palette`, or `chart`; returns handle |
+| `rt::set(handle, options)` | Validate and merge widget options; handle `0` is the root |
+| `rt::get(handle)` | Return normalized options plus last computed allocation geometry |
+| `rt::add(parent, child)` | Attach a widget under root `0` or another widget; cycles are rejected |
+| `rt::remove(handle)` | Detach and destroy a widget and its descendant subtree |
+| `rt::append(handle, value)` | Append an item to list-like widgets (`items`), append a row to a table, append text to an input/text area, or append a line to a log viewer |
+
+Widget options include absolute placement (`x`, `y`, `width`, `height`),
+minimum sizes (`min_width`, `min_height`), layout (`absolute`, `vertical`,
+`horizontal`, `grid`, `dock`), `padding` (integer or `top`/`right`/`bottom`/`left` map),
+`spacing`, `expand`, `align` (`left`/`center`/`right`), `valign`
+(`top`/`middle`/`bottom`), `hidden`, `enabled`, `focusable`, `border`
+(boolean, `default`, `none`, or theme border style name), `title`, `text`,
+`value`/`min`/`max`, `checked`, `items`, `selected`, `placeholder`,
+`detail`, `max_length`, `cursor`, `scroll`, `scroll_x`, `open`, `follow`, `headers`,
+`rows`, `ratio`, `columns`, `dock`, `path`, `values`, `chart`, `orientation`
+(`horizontal`/`vertical`), `direction`
+(`ltr`/`rtl`/`btt`/`ttb`), `format` (`percent`, `count`, `both`, `none`, or a
+validated template), and style selectors `style_role`, `border_role`,
+`title_role`, `fill_role`, `empty_role`, `label_role`, plus direct `fg`/`bg`
+and attribute overrides (`hidden_attr` selects the hidden text attribute).
+Containers and panels default to vertical layout, the root defaults to
+absolute layout, and panels draw a border by default.
+
+Interactive widget kinds are `button`, `checkbox`, `radio_group` (alias
+`radio`), `select_list` (aliases `select`, `list`), `input` (alias
+`text_input`), `text_area` (aliases `textarea`, `multiline`), `table`,
+`menu`, `dropdown`, `log_view` (alias `log`), `scroll_view` (alias `scroll`),
+`tabs` (alias `tab`), `tree`, and `split_pane` (alias `split`) containers.
+They are focusable by default (except containers where noted) and support
+`checked` (boolean), `items` (array), and `selected` (zero-based index)
+options. `rt::get()` includes these values plus `focused`, `allocated_x`,
+`allocated_y`, `allocated_width`, and `allocated_height`.
+
+#### Text entry and status widgets
+
+- `input`: single-line editing with `text`, `placeholder`, `max_length`,
+  `cursor`, and `selected` options. Left/Right/Home/End move the cursor over
+  grapheme clusters (a base glyph plus combining marks, variation selectors,
+  emoji modifiers, keycap suffixes, ZWJ sequences, or regional-indicator flag
+  pairs);
+  Shift+Left/Right extends a selection by cluster (Ctrl-A selects all);
+  Backspace/Delete delete the selection or adjacent cluster; printable
+  characters and bracketed paste insert text (single-line sanitized); Enter
+  emits `submit`.
+- `text_area`: simple multiline edit box with the same selection/deletion/
+  paste behavior plus Enter inserting a newline, Up/Down preserving display
+  column and grapheme boundaries across lines (including wide/emoji clusters),
+  Home/End per line, and PageUp/PageDown. It keeps the cursor visible by scrolling vertically
+  (`scroll`) and horizontally (`scroll_x`, in display columns) as needed.
+  Ctrl-S emits `submit` with the current text and Escape emits `cancel` with
+  the current text; `change`/`cursor` events continue to report edits and
+  cursor movement. Applications decide what save/cancel mean.
+- `status_bar` (alias `status`): fills content with the `status` style and
+  draws `text` left and optional `detail` right.
+- Editing changes emit `change` with `widget`, `value`/`text`, and `cursor`;
+  cursor-only moves emit `cursor` (including `selection_start`, and `row`/`col`
+  for `text_area`); Enter on `input` emits `submit`.
+
+#### Advanced widgets
+
+- `table`: `headers` and `rows` arrays, column-aligned rendering, `selected`
+  row navigation with Up/Down/Home/End/PageUp/PageDown, Enter activation, and
+  mouse row selection.
+- `menu`: vertical selectable menu with arrow/Home/End/Page navigation, Enter
+  activation, and mouse selection. `dropdown` displays the selected item with
+  an arrow; Enter/Space or click opens it, arrows change selection, and
+  Enter/Space or row click commits and closes.
+- `menubar` (alias `menu_bar`): horizontal menu bar with opaque dropdown
+  popups, nested submenus, separators, disabled entries, checkmarks, shortcut
+  display text, and commands. `items` is an array of top-level menu maps
+  (`label`, `items`); leaf items accept `label`, `command`/`value`,
+  `shortcut`, `enabled`, `checked`, `separator`, and nested `items`. Prefix a
+  label character with `&` to define a mnemonic accelerator (`&File` displays
+  `File`, activates with Alt+F, and underlines the mnemonic glyph); `&&`
+  displays a literal `&`; an explicit `.mnemonic` string overrides the label
+  marker. Matching is case-insensitive and works for UTF-8 labels. Alt+key
+  activates the matching top-level menu globally (even while an input or
+  another widget is focused, unless blocked by a modal), moves focus to the
+  menubar, and opens/switches/toggles that menu. Focused menubar uses
+  Left/Right to choose a top-level menu and Down/Enter/Space to open it. While
+  open: Up/Down/Home/End/Page keys navigate (skipping disabled entries and
+  separators), Enter/Space activates or opens submenus, Right opens submenus
+  or moves to the next top-level menu, Left closes a submenu or moves to the
+  previous top-level menu, item mnemonic characters activate/open their item
+  immediately, other typed letters select matching items by prefix, Escape
+  closes one level at a time, and Tab closes the popup. Mouse clicks
+  open/switch top-level menus, activate items, or dismiss on an outside click.
+  Popups are clipped/positioned within the terminal, drawn after normal
+  widgets, and scroll when long. Events: `open` (`widget`, `index`, `label`,
+  `path`, `indices`), `select` (`widget`, `index`, `selected`, `value`,
+  `path`, `indices`), `close` (`widget`, `reason`, `path`, `indices`), and
+  `activate` (`widget`, `label`, `command`/`value`, optional `shortcut`,
+  `checked`, `path`, `indices`).
+- `log_view`: `items` rendered as log lines; follows the tail by default
+  (`follow` true), with Up/Down/PageUp/PageDown/Home/End and wheel scrolling.
+- `scroll_view`: vertically lays out children in a scrollable viewport with
+  `scroll`/`scroll_max`, wheel/PageUp/PageDown/Home/End scrolling, and a
+  scrollbar using `scrollbar_track`/`scrollbar_thumb` glyphs.
+- `tabs`: `items` tab labels (or child titles) with child pages; only the
+  selected page is laid out/focused/rendered. Left/Right/Home/End and header
+  clicks change tabs and emit `select`.
+- `split_pane`: splits content between the first two children using
+  `orientation` (`horizontal` = side-by-side, `vertical` = stacked) and
+  `ratio` (0..1), drawing a divider glyph.
+- `tree`: nested `items` maps (`text`, optional `expanded`, recursive
+  `children`) or string leaves; Up/Down/Home/End select visible nodes,
+  Left/Right and Enter/Space expand/collapse branches, and clicks select.
+  Branch expansion emits `toggle`; selection emits `select` with `text`,
+  `value`, `index`, and `depth`.
+- `modal` (alias `dialog`): panel-like overlay that restricts focus to its
+  descendant widgets (plus itself if focusable). Adding/showing a modal saves
+  the previous focus and moves focus inside; removing/hiding it restores the
+  saved focus when still eligible. It uses the `modal` border role and title
+  styling.
+
+#### Input, event, focus, and async functions
+
+| Function | Description |
+|---|---|
+| `rt::poll([timeout_ms])` | Process queued updates/render changes, then return the next event map or `nil`. `0` is nonblocking; positive values wait that many milliseconds; negative values wait until an event, close, or task cancellation |
+| `rt::focus(handle)` | Assign keyboard focus to an eligible widget (or clear it with a negative handle); returns `true` on success and queues a `focus` event when changed |
+| `rt::focused()` | Return the focused widget handle, or `-1` when none is focused |
+| `rt::post(event_map[, timeout_ms])` | Enqueue an application event map (requiring a non-empty string `type`) on the bounded reliable event queue |
+| `rt::submit(handle, options[, timeout_ms])` | Enqueue a widget state update from foreground or background tasks. Updates for the same handle coalesce; `0` is nonblocking, positive waits up to the timeout, negative waits until space/close/cancel |
+| `rt::theme_from_tui(tui_style_map[, base_theme_map])` | Convert a TUI style map (`bg`, `fg`, `hi_bg`, `hi_fg`, `select_bg`, `select_fg`, `border` glyphs/colors) into a validated RTUI theme map suitable for `rt::theme_set` |
+| `rt::suspend()` | Leave raw mode, alternate screen, mouse, and cursor hidden state for running an external interactive command; marks the session suspended |
+| `rt::resume()` | Re-enter the RTUI terminal state after `rt::suspend`, invalidates buffers, and redraws |
+
+Interactive widgets use the theme's focus, selected, button, and disabled
+styles. Mouse reporting is enabled automatically when an RTUI session opens
+and disabled on close, suspend, and emergency restore. `Tab`/`Shift-Tab` move
+focus among visible, enabled, focusable widgets;
+arrow keys navigate lists/radio groups; `Home`/`End`/`PageUp`/`PageDown`
+navigate lists; `Enter` and space activate buttons/checkboxes or activate the
+current list selection. Mouse presses focus and activate/toggle/select the hit
+widget; wheel events move list selection. Selection changes produce `select`
+events, checkbox toggles produce `change`, buttons and Enter produce
+`activate`, and focus changes produce `focus` events.
+
+Event maps use `type` plus fields:
+
+- `key`: `key` (`char`, `enter`, `tab`, `shift_tab`, arrows, `home`, `end`,
+  `page_up`, `page_down`, `backspace`, `escape`, `ctrl_c`, etc.), `code`, and
+  for printable input `ch`, plus boolean `shift`, `alt`, `ctrl`.
+- `mouse`: `action` (`press`, `release`, `move`, `wheel_up`, `wheel_down`),
+  `button`, one-based `row`/`col`, and modifiers.
+- `paste`: `text`.
+- `focus`: `widget`, `old_widget`.
+- `activate`: `widget`, and for list widgets `index`/`selected`/`value`.
+- `change`: `widget`, and for checkboxes `checked`/`value`; for input/text
+  areas `value`/`text` and `cursor`.
+- `cursor`: `widget`, `cursor`, optional `selection_start`, and for
+  `text_area` `row`/`col`.
+- `submit`: `widget`, `value`/`text`.
+- `cancel`: `widget`, `value`/`text` (emitted by `text_area` on Escape).
+- `select`: `widget`, `index`, `selected`, `value`; tree selections also carry
+  `text` and `depth`.
+- `toggle`: `widget`, `index`/`selected`, `expanded`, `text`/`value`.
+- `open`/`close`: `widget`, `open` (dropdown; menubar open/close also include
+  `path`/`indices`, and menubar close includes a `reason`).
+- `scroll`: `widget`, `scroll`, and for log views `follow`.
+- `resize`: `width`, `height` (emitted when terminal dimensions change).
+- Application-posted maps retain their fields; posted events are bounded at
+  256 entries and never silently discarded (overflow errors or uses the
+  requested backpressure wait).
+
+`rt::poll()` drains pending `rt::submit()` updates before waiting, applies
+them in submission order (coalesced updates keep the latest value per option),
+skips updates for widgets destroyed before processing, and redraws when state
+is dirty. `rt::render()` and `rt::get()` also drain pending updates
+synchronously. Update and event queues are bounded at 256 entries; blocked
+producers wake on queue space, session close, or task cancellation. Session
+shutdown clears queued work and releases blocked producers and polls.
+
+`rt::poll()` uses a single session-owned input reader/wait path and returns
+`nil` on timeout, controlled session close, or task cancellation. Terminal
+resize detection refreshes buffers before emitting a `resize` event. In async
+tasks, cancellation stops waiting promptly and a blocked `rt::submit()` or
+`rt::post()` returns a cancellation error.
+
+#### Layouts and optional widgets
+
+- `grid`: container with `columns` (default 2) and `spacing`; distributes
+  available content width/height across rows/columns, giving remainder cells
+  to early columns/rows.
+- `dock`: container whose children declare `dock` as `top`, `bottom`, `left`,
+  `right`, or `fill`; children consume strips from the remaining content area
+  in child order, with spacing between strips.
+- `file_selector` (alias `file_picker`): directory browser using `path`.
+  `items` lists `..`, directories with trailing `/`, and files; Up/Down/Home/
+  End/PageUp/PageDown and clicking select rows; Enter on a directory updates
+  `path` and emits `navigate`; Enter on a file emits `activate` with its full
+  path; typed characters jump to matching entries.
+- `fuzzy_selector` (alias `fuzzy`): editable fuzzy query in `text` filters
+  `items` by case-insensitive subsequence; typed characters/Backspace/Ctrl-U/
+  Escape update the query (`change` events with `query`/`count`), Up/Down
+  select filtered items, and Enter emits `activate` with the selected value.
+- `command_palette` (alias `palette`): fuzzy selector whose items may be maps
+  with `label` and `command` (or `text`/`value`); activation includes
+  `command`/`label` when present.
+- `chart`: plots numeric `values` using `chart` = `bar` (vertical blocks),
+  `sparkline` (one-row block ramp), or `line` (dot plot), using `fill_role`.
+- Controlled suspension: `rt::suspend()` restores the terminal for external
+  interactive commands and marks the RTUI session suspended (render/poll
+  report a suspended-session error); `rt::resume()` re-enters raw/alternate/
+  cursor state and redraws. Closing while suspended leaves the terminal
+  restored. Use this handoff to run a real external editor when an application
+  needs full editing features; RTUI itself intentionally provides only the
+  simple `text_area` edit box.
+- TUI compatibility: `rt::theme_from_tui` accepts existing TUI style maps,
+  including `[#bN]`/`[#N]`/numeric color codes and border glyph maps, and
+  returns a complete RTUI theme map with matching base/focused/selected colors
+  and border style roles.
+
+#### Example applications
+
+Run the retained examples from the repository root:
+
+- `./za eg/rt/sysmon/sysmon.za` — interactive process and resource monitor
+  with a live process table, filtering, process details, and confirmed
+  SIGINT/SIGTERM/SIGKILL delivery. Use Tab/Shift-Tab to move focus, type to
+  filter, arrows/Home/End/Page keys to browse, `p` to pause, `r` to refresh,
+  and Ctrl-C or `q` to quit.
+- `./za eg/rt/filebrowser/filebrowser.za [directory]` — directory browser
+  with metadata/preview and a simple RTUI edit box. Enter/click selects or
+  navigates, Refresh reloads, and Edit opens the selected text file in a
+  scrollable `text_area` view with title/status bars. Ctrl-S or the Save
+  button writes changes and returns to the browser; Escape or Cancel discards
+  changes; Tab reaches the action buttons. Ctrl-C or `q` quits. For full
+  editing features, hand off to an external editor through `rt::suspend()` /
+  `rt::resume()`.
+- `./za eg/rt/themegallery/themegallery.za` — live RTUI theme gallery. Select
+  a theme in the list or press `n`/`p` to cycle Default, Midnight, Paper,
+  Amber CRT, Mono Slate, and Legacy TUI themes. `d` restores the default
+  theme, `m` opens a themed modal that continues to respond to `n`/`p`, and
+  Escape closes it. The preview shows semantic styles, controls, progress
+  format templates, charts, collections, border styles, glyphs, and color
+  modes (`auto`, `truecolor`, `256`, `16`, `mono`) including a theme converted
+  with `rt::theme_from_tui()`. Semantic role samples use distinct background
+  tints per theme (attribute-based in `mono` mode). A top `menubar` provides
+  File/Themes/Help dropdowns with commands, shortcuts, separators, disabled
+  entries, nested Presets submenu, active-theme checkmarks, and Alt/item
+  mnemonic accelerators. The Controls
+  panel has an Edit Box tab (`e`) with a multiline `text_area` for typing and
+  pasting UTF-8, combining marks, CJK/Hangul, and fullwidth text; the
+  dashboard also previews multilingual and mixed-width content. Ctrl-C quits.
+
+Widget text is literal and control sequences are stripped. Embedded ANSI
+escape/OSC sequences, C0/C1 controls, and invalid UTF-8 cannot pass through as
+terminal commands. Combining marks, variation selectors, emoji skin-tone
+modifiers, keycap suffixes, tag characters, and ZWJ sequences stay attached to
+their grapheme cluster; regional-indicator pairs form one flag cluster; East
+Asian wide/fullwidth glyphs and emoji-presentation glyphs occupy two cells;
+widgets are clipped to their parent content rectangles. Normal terminal output (`println`, `pf`, logging, and
+blocking immediate-mode TUI/input functions) must not be used while an RTUI
+session owns the terminal. Creating/using widgets switches rendering to
+composed widget frames; a manual `rt::put` workflow remains available when no
+widgets are used. RTUI requires an interactive terminal: it works on Unix-like
+terminals and on Windows consoles with virtual-terminal support, and returns an
+error outside a TTY or when raw/VT mode cannot be enabled.
+
+### 38.16 Notification Operations
 
 Za provides 7 builtin file system notification library functions.
 
@@ -3453,7 +3837,7 @@ Supported event types for ev_mask:
 - "chmod"  - Permission changes
 
 
-### 38.16 Error Handling and Logging
+### 38.17 Error Handling and Logging
 
 Robust error handling and logging are essential for reliable system administration:
 
@@ -3491,7 +3875,7 @@ log critical: "System out of memory"
 
 These representative idioms demonstrate the flexibility of Za's standard library categories for system administration tasks. Each category provides specialized tools that can be combined to create comprehensive automation solutions.
 
-### 38.17 INI Configuration File Operations
+### 38.18 INI Configuration File Operations
 
 INI files provide simple configuration management for applications and services. The INI library, where possible, preserves comments, blank lines, and formatting while reading and writing configuration files.
 
@@ -3711,7 +4095,7 @@ config.ini_write("/etc/myapp/config.ini")
 
 See `eg/initest` for a complete example of INI manipulation.
 
-### 38.18 UUID Generation and Validation
+### 38.19 UUID Generation and Validation
 
 UUID generation and validation are essential for distributed systems, logging, and unique identifiers:
 

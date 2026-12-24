@@ -211,6 +211,25 @@ func suggestFunction(unknownWord string) string {
 		}
 	}
 
+	// Check namespace-local standard-library functions. Match both the
+	// qualified name and its local part, suggesting the qualified call form.
+	for _, f := range sortedStdNamespaceFunctions() {
+		dQualified := calculateLevenshteinDistance(
+			str.ToLower(unknownWord),
+			str.ToLower(f.Qualified))
+		dLocal := calculateLevenshteinDistance(
+			str.ToLower(unknownWord),
+			str.ToLower(f.Name))
+		distance := dQualified
+		if dLocal < distance {
+			distance = dLocal
+		}
+		if distance <= 2 && distance < minDistance {
+			minDistance = distance
+			bestMatch = f.Qualified
+		}
+	}
+
 	// Check user-defined functions from numlookup
 	// These are stored as "namespace::function_name", we want just the function name
 
@@ -911,6 +930,11 @@ func ihelp(ns string, hargs []string) {
 		foundFunction := false
 
 		cmd := str.ToLower(hargs[0])
+		// `help rt::open` lexes as separate tokens (rt, ::, open). Reassemble
+		// qualified function names so help can resolve them explicitly.
+		if len(hargs) >= 3 && hargs[1] == "::" {
+			cmd = str.ToLower(hargs[0] + "::" + hargs[2])
+		}
 		var cmdMatchList []string
 		funcMatchList := ""
 
@@ -952,20 +976,49 @@ func ihelp(ns string, hargs []string) {
 				}
 			}
 
-			// check for stdlib if not a keyword.
-			if _, exists := slhelp[cmd]; exists {
-				lhs := slhelp[cmd].out
+			// Check flat stdlib and namespace-local functions. Qualified names
+			// such as rt::open are resolved explicitly; ambiguous bare names
+			// show every matching entry (flat and namespace-local).
+			addFunctionMatch := func(displayName string, help LibHelp) {
+				if funcMatchList != "" {
+					funcMatchList += "\n"
+				}
+				lhs := help.out
 				colour := "2"
-				if slhelp[cmd].out != "" {
+				if help.out != "" {
 					lhs += " = "
 					colour = "3"
 				}
-				params := slhelp[cmd].in
-				funcMatchList += sf(sparkle("[#"+colour+"]%s%s(%s)[#-]\n"), lhs, cmd, params)
-				funcMatchList += sparkle(sf("[#4]%s[#-]", slhelp[cmd].action))
+				params := help.in
+				funcMatchList += sf(sparkle("[#"+colour+"]%s%s(%s)[#-]\n"), lhs, displayName, params)
+				funcMatchList += sparkle(sf("[#4]%s[#-]", help.action))
 				foundFunction = true
+			}
+			if h, exists := slhelp[cmd]; exists {
+				addFunctionMatch(cmd, h)
+			}
+			if _, _, isQualified := parseQualifiedStdFunction(cmd); isQualified {
+				if info, ok := lookupNamespaceFunctionHelp(cmd); ok {
+					addFunctionMatch(info.Qualified, info.Help)
+				}
 			} else {
-				// pf("(no match):%s\n",cmd)
+				namespaceMatches := make([]stdNamespaceFunctionInfo, 0)
+				for _, f := range sortedStdNamespaceFunctions() {
+					if f.Name == cmd {
+						namespaceMatches = append(namespaceMatches, f)
+					}
+				}
+				if len(namespaceMatches) == 0 {
+					// Category lookup: help rt lists rt::* functions.
+					for _, f := range sortedStdNamespaceFunctions() {
+						if f.Category == cmd {
+							namespaceMatches = append(namespaceMatches, f)
+						}
+					}
+				}
+				for _, f := range namespaceMatches {
+					addFunctionMatch(f.Qualified, f.Help)
+				}
 			}
 
 			if foundFunction || foundCommand {
@@ -1109,6 +1162,7 @@ func showEnhancedExpectArgsErrorWithCallArgs(parser *leparser, line int16, enhan
 	// to prevent corrupted state propagation
 	evalChainCount := len(errorChain)
 	if evalChainCount > 3 {
+		rtuiRestoreAtExit()
 		os.Exit(ERR_EVAL)
 	}
 
@@ -1166,6 +1220,7 @@ func showEnhancedErrorWithCallArgs(parser *leparser, line int16, err error, ifs 
 	// Check if we're in a deep recursive call chain - if so, exit immediately
 	// to prevent corrupted state propagation (this overrides permit_error_exit)
 	if evalChainCount > 3 {
+		rtuiRestoreAtExit()
 		os.Exit(ERR_EVAL)
 	}
 
@@ -1230,8 +1285,8 @@ func showSourceContext(parser *leparser, line int16, ifs uint32) {
 func showFunctionInfo(functionName string) {
 	pf("\n[#7]Function Information:[#-]\n")
 
-	// Look up function info using existing slhelp[]
-	if helpInfo, exists := slhelp[functionName]; exists {
+	// Look up function info across flat and namespace-local stdlib metadata.
+	if helpInfo, exists := lookupFunctionHelpAny(functionName); exists {
 		pf("  %s(%s) -> %s\n", functionName, helpInfo.in, helpInfo.out)
 		pf("  Description: %s\n", helpInfo.action)
 	} else {

@@ -20,6 +20,7 @@ contexts:
     - include: keyword_type
     - include: function_params
     - include: function_definition
+    - include: rt_function_call
     - include: function_call
     - include: function
     - include: expr
@@ -34,6 +35,9 @@ contexts:
   function:
     - match: \b(de(f|fine)?|en(d|ddef)?)\b
       scope: storage.function.za
+  rt_function_call:
+    - match: '\b(?:rt::open|rt::close|rt::size|rt::clear|rt::put|rt::render|rt::invalidate|rt::color_rgb|rt::color_index|rt::theme_default|rt::theme_set|rt::theme_get|rt::create|rt::set|rt::get|rt::add|rt::remove|rt::poll|rt::focus|rt::focused|rt::post|rt::submit|rt::append|rt::theme_from_tui|rt::suspend|rt::resume)\s*(?=\()'
+      scope: support.function.any-method
   function_call:
     - match: '(([sgbwtl]|)?:?[0-9a-zA-Z_#]+)(?=\()'
       scope: support.function.any-method

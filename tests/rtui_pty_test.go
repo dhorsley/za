@@ -1,0 +1,377 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestRTUIRealTerminalPTY(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PTY integration test is Linux-only in Stage 1")
+	}
+	scriptBin, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("script(1) not available")
+	}
+	if _, err := os.Stat("go.mod"); err != nil {
+		t.Skip("PTY end-to-end test requires repository root")
+	}
+	workDir := t.TempDir()
+	exe := filepath.Join(workDir, "za-rtui-pty")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build za test binary: %v\n%s", err, out)
+	}
+
+	normalScript := filepath.Join(workDir, "normal.za")
+	if err := os.WriteFile(normalScript, []byte(
+		"rt::open()\n"+
+			"l = rt::create(\"label\")\n"+
+			"rt::set(l, map(.text \"PTY界\", .x 1, .y 1, .width 8, .height 1))\n"+
+			"rt::add(0, l)\n"+
+			"rt::render()\n"+
+			"rt::close()\n"+
+			"println \"RESTORED\"\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runScript := func(scriptPath string) (string, error) {
+		logPath := filepath.Join(workDir, filepath.Base(scriptPath)+".log")
+		cmd := exec.Command(scriptBin, "-qec", "stty rows 8 cols 20; \""+exe+"\" \""+scriptPath+"\"", logPath)
+		cmd.Dir = workDir
+		out, err := cmd.CombinedOutput()
+		logData, _ := os.ReadFile(logPath)
+		return string(out) + string(logData), err
+	}
+	out, err := runScript(normalScript)
+	if err != nil {
+		t.Fatalf("normal PTY run failed: %v\n%s", err, out)
+	}
+	for _, want := range []string{"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "PTY界", "\x1b[?25l", "\x1b[?25h", "\x1b[?1000l", "\x1b[?1049l", "RESTORED"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("normal PTY output missing %q\n%q", want, out)
+		}
+	}
+
+	throwScript := filepath.Join(workDir, "throw.za")
+	if err := os.WriteFile(throwScript, []byte(
+		"rt::open()\n"+
+			"rt::put(1, 1, \"ERR\")\n"+
+			"rt::render()\n"+
+			"throw \"boom\"\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runScript(throwScript)
+	if err == nil {
+		t.Fatalf("throw PTY run unexpectedly succeeded: %s", out)
+	}
+	for _, want := range []string{"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l", "\x1b[?25h", "\x1b[?1000l", "\x1b[?1049l"} {
+		if !bytes.Contains([]byte(out), []byte(want)) {
+			t.Fatalf("throw PTY output missing restore sequence %q\n%q", want, out)
+		}
+	}
+
+	// Interactive filebrowser edit-box flow under a real PTY: open editor,
+	// save, cancel, long-file scrolling, and terminal/mouse restoration.
+	fbScript, err := filepath.Abs(filepath.Join("eg", "rt", "filebrowser", "filebrowser.za"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbDir := filepath.Join(workDir, "filebrowser-dir")
+	if err := os.MkdirAll(fbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notePath := filepath.Join(fbDir, "a.txt")
+	if err := os.WriteFile(notePath, []byte("first\nsecond\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	longPath := filepath.Join(fbDir, "long.txt")
+	var longContent strings.Builder
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&longContent, "line%02d\n", i)
+	}
+	if err := os.WriteFile(longPath, []byte(longContent.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fbLog := filepath.Join(workDir, "filebrowser.log")
+	resizeMarker := filepath.Join(workDir, "resize-marker")
+	fbShell := "stty rows 24 cols 90; ( while [ ! -f \"" + resizeMarker + "\" ]; do sleep 0.02; done; stty rows 18 cols 70 < /dev/tty ) >/dev/null 2>&1 & \"" + exe + "\" \"" + fbScript + "\" \"" + fbDir + "\""
+	fbCmd := exec.Command(scriptBin, "-qec", fbShell, fbLog)
+	fbCmd.Dir = workDir
+	fbCmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	fbStdin, err := fbCmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbStdout, err := fbCmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fbCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if fbCmd.Process != nil {
+			_ = fbCmd.Process.Kill()
+		}
+	}()
+	var fbMu sync.Mutex
+	var fbOut bytes.Buffer
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := fbStdout.Read(buf)
+			if n > 0 {
+				fbMu.Lock()
+				fbOut.Write(buf[:n])
+				fbMu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	dsrCount := 0
+	waitFB := func(offset int, want string) int {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			fbMu.Lock()
+			text := fbOut.String()
+			fbMu.Unlock()
+			if c := strings.Count(text, "\x1b[6n"); c > dsrCount {
+				dsrCount = c
+				_, _ = fbStdin.Write([]byte("\x1b[1;1R"))
+			}
+			if len(text) > offset {
+				if idx := strings.Index(text[offset:], want); idx >= 0 {
+					return offset + idx + len(want)
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		fbMu.Lock()
+		text := fbOut.String()
+		fbMu.Unlock()
+		t.Fatalf("filebrowser PTY timed out waiting for %q after offset %d\n%q", want, offset, text)
+		return offset
+	}
+	waitFile := func(path, want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if data, rerr := os.ReadFile(path); rerr == nil && string(data) == want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		data, _ := os.ReadFile(path)
+		t.Fatalf("file %s content = %q, want %q", path, string(data), want)
+	}
+	off := waitFB(0, "Directory:")
+	_, _ = fbStdin.Write([]byte("\x1b[B"))
+	off = waitFB(off, "Size: 13 B")
+	_, _ = fbStdin.Write([]byte("\x1b[<0;85;2M\x1b[<0;85;2m"))
+	off = waitFB(off, "Edit: ")
+	off = waitFB(off, "Save (Ctrl-S)")
+	off = waitFB(off, "Cancel (Esc)")
+	_, _ = fbStdin.Write([]byte("X\x13"))
+	waitFile(notePath, "first\nsecond\nX")
+	off = waitFB(off, "Directory:")
+	// Cancel with Escape after editing.
+	_, _ = fbStdin.Write([]byte("\x1b[<0;85;2M\x1b[<0;85;2m"))
+	off = waitFB(off, "Edit: ")
+	_, _ = fbStdin.Write([]byte("Y\x1b"))
+	waitFile(notePath, "first\nsecond\nX")
+	off = waitFB(off, "Directory:")
+	off = waitFB(off, "edit cancelled")
+	// Select long.txt, open the edit box, and confirm it scrolls to the cursor
+	// at the end of the file rather than showing the first lines.
+	_, _ = fbStdin.Write([]byte("\x1b[B"))
+	off = waitFB(off, "Size: 280 B")
+	_, _ = fbStdin.Write([]byte("\x1b[<0;85;2M\x1b[<0;85;2m"))
+	off = waitFB(off, "Edit: ")
+	off = waitFB(off, "line39")
+	// Resize the PTY while the edit box has focus; the edit view must relayout
+	// and remain usable for the save below.
+	if err := os.WriteFile(resizeMarker, []byte("resize"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	off = waitFB(off, "Edit: ")
+	_, _ = fbStdin.Write([]byte("END\x13"))
+	waitFile(longPath, longContent.String()+"END")
+	off = waitFB(off, "Directory:")
+	_ = off
+	_, _ = fbStdin.Write([]byte("\x03"))
+	_ = fbStdin.Close()
+	if err := fbCmd.Wait(); err != nil {
+		t.Fatalf("filebrowser interactive PTY failed: %v", err)
+	}
+	logData, _ := os.ReadFile(fbLog)
+	for _, want := range []string{"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l", "\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?1049l", "Directory:", "Edit: ", "first", "Save (Ctrl-S)"} {
+		if !bytes.Contains(logData, []byte(want)) {
+			t.Fatalf("filebrowser PTY log missing %q\n%q", want, string(logData))
+		}
+	}
+}
+
+func TestRTUIThemeGalleryPTY(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PTY integration test is Linux-only")
+	}
+	scriptBin, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("script(1) not available")
+	}
+	if _, err := os.Stat("go.mod"); err != nil {
+		t.Skip("PTY end-to-end test requires repository root")
+	}
+	galleryScript, err := filepath.Abs(filepath.Join("eg", "rt", "themegallery", "themegallery.za"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	exe := filepath.Join(workDir, "za-theme-pty")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build za test binary: %v\n%s", err, out)
+	}
+	logPath := filepath.Join(workDir, "themegallery.log")
+	resizeMarker := filepath.Join(workDir, "resize-marker")
+	shellCmd := "stty rows 30 cols 100; ( while [ ! -f \"" + resizeMarker + "\" ]; do sleep 0.02; done; stty rows 24 cols 90 < /dev/tty ) >/dev/null 2>&1 & \"" + exe + "\" \"" + galleryScript + "\""
+	cmd := exec.Command(scriptBin, "-qec", shellCmd, logPath)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
+	var mu sync.Mutex
+	var out bytes.Buffer
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := stdout.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				out.Write(buf[:n])
+				mu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	dsrCount := 0
+	waitFor := func(offset int, want string) int {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			text := out.String()
+			mu.Unlock()
+			if c := strings.Count(text, "\x1b[6n"); c > dsrCount {
+				dsrCount = c
+				_, _ = stdin.Write([]byte("\x1b[1;1R"))
+			}
+			if len(text) > offset {
+				if idx := strings.Index(text[offset:], want); idx >= 0 {
+					return offset + idx + len(want)
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		mu.Lock()
+		text := out.String()
+		mu.Unlock()
+		t.Fatalf("themegallery PTY timed out waiting for %q after offset %d\n%q", want, offset, text)
+		return offset
+	}
+
+	off := waitFor(0, "RTUI Theme Gallery")
+	_, _ = stdin.Write([]byte("n"))
+	off = waitFor(off, "theme: Midnight")
+	_, _ = stdin.Write([]byte("n"))
+	off = waitFor(off, "theme: Paper")
+	_, _ = stdin.Write([]byte("n"))
+	off = waitFor(off, "theme: Amber CRT")
+	_, _ = stdin.Write([]byte("n"))
+	off = waitFor(off, "theme: Mono Slate")
+	_, _ = stdin.Write([]byte("n"))
+	off = waitFor(off, "theme: Legacy TUI")
+	_, _ = stdin.Write([]byte("p"))
+	off = waitFor(off, "theme: Mono Slate")
+	_, _ = stdin.Write([]byte("d"))
+	off = waitFor(off, "theme: Default")
+
+	// Exercise the menubar: Alt+F opens File globally, switch to Themes, open
+	// the Presets submenu, choose Midnight, then restore Default from the app key.
+	_, _ = stdin.Write([]byte("\x1bf"))
+	off = waitFor(off, "ault Theme")
+	_, _ = stdin.Write([]byte("\x1b[C"))
+	off = waitFor(off, "isabled Sample")
+	_, _ = stdin.Write([]byte("\x1b[C"))
+	off = waitFor(off, "egacy TUI")
+	_, _ = stdin.Write([]byte("\x1b[B"))
+	_, _ = stdin.Write([]byte("\r"))
+	off = waitFor(off, "theme: Midnight")
+	_, _ = stdin.Write([]byte("d"))
+	off = waitFor(off, "theme: Default")
+
+	_, _ = stdin.Write([]byte("m"))
+	off = waitFor(off, "Theme Dialog")
+	_, _ = stdin.Write([]byte("n"))
+	off = waitFor(off, "theme: Midnight")
+	if err := os.WriteFile(resizeMarker, []byte("resize"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	off = waitFor(off, "Theme Dialog")
+	_, _ = stdin.Write([]byte("\x1b"))
+	off = waitFor(off, "RTUI Theme Gallery")
+	_, _ = stdin.Write([]byte("e"))
+	off = waitFor(off, "Paste or type UTF-8 below:")
+	pasteText := "PASTE界🚀e\u0301\n次行🇺🇸"
+	_, _ = stdin.Write([]byte("\x1b[200~" + pasteText + "\x1b[201~"))
+	off = waitFor(off, "PASTE界")
+	off = waitFor(off, "次行🇺🇸")
+	_, _ = stdin.Write([]byte("\x03"))
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("themegallery PTY failed: %v", err)
+	}
+	_ = off
+	logData, _ := os.ReadFile(logPath)
+	for _, want := range []string{
+		"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l",
+		"\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?1049l",
+		"RTUI Theme Gallery", "主题画廊", "Semantic Roles", "Unicode & Charts",
+		"UTF-8: café Привет 日本語 한글", "Combining: e\u0301 a\u0308 n\u0303 · ＡＢ",
+		"Theme Dialog", "mode: truecolor", "mode: 256", "mode: 16", "mode: mono",
+		"Paste or type UTF-8 below:", "Emoji: 🐨 🍎 🚀 ✨ 🏴󠁧󠁢󠁥󠁮󠁧󠁿",
+		"PASTE界🚀", "次行🇺🇸",
+		"ault Theme", "isabled Sample",
+	} {
+		if !bytes.Contains(logData, []byte(want)) {
+			t.Fatalf("themegallery PTY log missing %q", want)
+		}
+	}
+}

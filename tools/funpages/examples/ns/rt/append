@@ -1,0 +1,6 @@
+rt::open()
+view = rt::create("log_view")
+rt::add(0, view)
+rt::append(view, "first line")
+rt::append(view, "second line")
+rt::close()

@@ -1,0 +1,5 @@
+rt::open()
+panel = rt::create("panel")
+info = rt::get(panel)
+println info.type
+rt::close()

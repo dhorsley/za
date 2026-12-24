@@ -1,0 +1,5 @@
+rt::open()
+status = rt::create("status_bar")
+rt::set(status, map(.text "Ready", .detail "idle"))
+rt::add(0, status)
+rt::close()

@@ -1,0 +1,5 @@
+rt::open()
+rt::suspend()
+# Run an external interactive command here.
+rt::resume()
+rt::close()

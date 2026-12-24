@@ -140,7 +140,10 @@ func (p *leparser) next() Token {
 }
 
 func (p *leparser) peek() Token {
-	if p.pos+1 == p.len {
+	// Default release builds disable Go bounds checks (-B), so guard slice
+	// access manually: malformed/incomplete expressions can leave p.pos at
+	// or past the end of the current token slice.
+	if p.pos+1 >= p.len || p.pos+1 < 0 || int(p.pos+1) >= len(p.tokens) {
 		return Token{tokType: EOF}
 	}
 	return p.tokens[p.pos+1]
@@ -555,7 +558,12 @@ binloop1:
 	for {
 
 		// pf("[cprec->%d tokprec->%d]\n",prec,p.prectable[p.peek().tokType])
-		if prec >= p.prectable[p.peek().tokType] && p.pos < p.len && !p.namespacing {
+		if p.pos >= p.len && !p.namespacing {
+			panic(fmt.Errorf("Incomplete expression, terminates early"))
+		}
+		peeked := p.peek()
+		if peeked.tokType >= 0 && peeked.tokType < END_STATEMENTS &&
+			prec >= p.prectable[peeked.tokType] && p.pos < p.len && !p.namespacing {
 			break
 		}
 
@@ -1402,6 +1410,34 @@ func (p *leparser) accessArray(left any, right Token) any {
 		defer func() { p.in_range = false }()
 	}
 
+	// String-keyed native maps use bracket subscripting by key value.
+	if mv := reflect.ValueOf(left); mv.IsValid() && mv.Kind() == reflect.Map && mv.Type().Key().Kind() == reflect.String {
+		var mkey string
+		if right.tokType == SYM_DOT {
+			t := p.next()
+			mkey = t.tokText
+		} else {
+			if p.peek().tokType != RightSBrace {
+				dp, err := p.dparse(0, false)
+				if err != nil {
+					panic(fmt.Errorf("map key could not be evaluated"))
+				}
+				switch dp.(type) {
+				case string:
+					mkey = dp.(string)
+				default:
+					mkey = sf("%v", dp)
+				}
+			}
+			if p.peek().tokType != RightSBrace {
+				panic(fmt.Errorf("end of map key brace missing"))
+			}
+			// swallow right brace
+			p.next()
+		}
+		return accessArray(p.ident, left, mkey)
+	}
+
 	switch left := left.(type) {
 
 	case []tui:
@@ -1434,36 +1470,6 @@ func (p *leparser) accessArray(left any, right Token) any {
 		p.rangelen = len(left)
 	case []*CPointerValue:
 		p.rangelen = len(left)
-
-	case map[string]any, map[string][]any, map[string]alloc_info, map[string]tui, map[string]string, map[string]int:
-
-		// check for key
-		var mkey string
-		if right.tokType == SYM_DOT {
-			t := p.next()
-			mkey = t.tokText
-		} else {
-			if p.peek().tokType != RightSBrace {
-				dp, err := p.dparse(0, false)
-				if err != nil {
-					panic(fmt.Errorf("map key could not be evaluated"))
-				}
-				switch dp.(type) {
-				case string:
-					mkey = dp.(string)
-				default:
-					mkey = sf("%v", dp)
-				}
-			}
-			if p.peek().tokType != RightSBrace {
-				panic(fmt.Errorf("end of map key brace missing"))
-			}
-			// swallow right brace
-			p.next()
-		}
-		return accessArray(p.ident, left, mkey)
-
-		// end map case
 
 	case uint, int, float64, float32, uint8, uint64, int64, *big.Int, *big.Float:
 		// just allow these through. handled as a clamp operation later.
@@ -3488,6 +3494,33 @@ func vsetElement(tok *Token, fs uint32, ident *[]Variable, name string, el any, 
 		}
 		(*ident)[bin].IValue.(map[string][]any)[key] = value.([]any)
 		// pf("(vse-aa) set %v[%v] (key:%v) to %+v\n",name,el,key,(*ident)[bin].IValue.(map[string][]any)[key])
+		return
+
+	case map[string][]string:
+		var key string
+		switch el.(type) {
+		case int:
+			key = intToString(el.(int))
+		case float64:
+			key = strconv.FormatFloat(el.(float64), 'f', -1, 64)
+		case uint:
+			key = strconv.FormatUint(uint64(el.(uint)), 10)
+		case string:
+			key = el.(string)
+		}
+		converted, err := convertAssignmentValue(reflect.TypeOf([]string{}), value)
+		if err != nil {
+			panic(err)
+		}
+		if converted == nil {
+			(*ident)[bin].IValue.(map[string][]string)[key] = nil
+		} else {
+			sv, ok := converted.([]string)
+			if !ok {
+				panic(fmt.Errorf("Cannot convert value of type %T to []string", value))
+			}
+			(*ident)[bin].IValue.(map[string][]string)[key] = sv
+		}
 		return
 
 	case map[string]any:

@@ -1,0 +1,3 @@
+# Pack a true-colour value for use in theme maps.
+orange = rt::color_rgb(255, 128, 0)
+println orange

@@ -76,10 +76,31 @@ var totfunc int
 fi=func_inputs()
 fo=func_outputs()
 fd=func_descriptions()
+nsmeta=func_namespace_metadata()
 
-# get all categories
+# Namespace-local metadata is looked up by category + local name so bare
+# names in func_categories() remain collision-safe (remove/append/resume).
+nsdata=map()
+foreach m in nsmeta
+    nsdata[m.qualified]=m
+endfor
 
+catfuncs=map()
 foreach c in func_categories()
+    catfuncs[key_c]=[]
+    foreach i in c
+        catfuncs[key_c]=catfuncs[key_c].append(i)
+    endfor
+endfor
+
+# get all categories in a stable order
+
+catnames=keys(catfuncs)
+sort(catnames)
+
+for ci=0 to catnames.len-1
+    key_c=catnames[ci]
+    c=catfuncs[key_c]
 
     header=wh1()+"\n"
     header+=wh2("{key_c} functions")
@@ -101,28 +122,43 @@ foreach c in func_categories()
 
         totfunc++
 
-        pageindex=pageindex+wli(wa(i,`href="#{i}"`))+"\n"
+        q=key_c+"::"+i
+        nsflag=key(ref nsdata,q)
+        disp=i
+        if nsflag
+            m=nsdata[q]
+            inp=m.in.cc_clean
+            out=m.out.cc_clean
+            desc=m.action.html_escape.cc_clean
+            disp=q
+        else
+            inp=fi[i].cc_clean
+            out=fo[i].cc_clean
+            desc=fd[i].html_escape.cc_clean
+        endif
 
-        inp=fi[i].cc_clean
-        out=fo[i].cc_clean
-        desc=fd[i].html_escape.cc_clean
+        pageindex=pageindex+wli(wa(disp,`href="#{disp}"`))+"\n"
 
         if out!=""
-            fnline=cc_clean(`[#7]{out} = {i}({inp})[#-]`)
+            fnline=cc_clean(`[#7]{out} = {disp}({inp})[#-]`)
         else
-            fnline=cc_clean(`[#6]{i}({inp})[#-]`)
+            fnline=cc_clean(`[#6]{disp}({inp})[#-]`)
         endif
 
         body+=wdiv(
-            wdiv( wa("",`id="{i}"`)+wh3(fnline) , `class="ttableft"` ) +
+            wdiv( wa("",`id="{disp}"`)+wh3(fnline) , `class="ttableft"` ) +
             wdiv( wa("top",`href="#" onclick="document.body.scrollTop=0;document.documentElement.scrollTop=0;event.preventDefault()"`),`class="ttabright"`),
           `class="ttab hdbg"`
         )
 
         body+=wp(`{desc}`)
 
-        if is_file("{egpages}/{i}")
-            f=$in "{egpages}/{i}"
+        egfile=egpages+"/"+i
+        if nsflag
+            egfile=egpages+"/ns/"+key_c+"/"+i
+        endif
+        if is_file(egfile)
+            f=$in egfile
             interpol(false)
             f=f.html_escape.replace("{","&#123;").replace("}","&#125;")
             interpol(true)
@@ -176,8 +212,8 @@ endfor
 indices=""
 
 scat=[]
-foreach c in func_categories()
-    scat=scat.append(key_c)
+foreach c in catnames
+    scat=scat.append(c)
 endfor
 sort(scat)
 

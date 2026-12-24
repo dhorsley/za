@@ -1,0 +1,5 @@
+rt::open()
+rt::clear()
+rt::put(1, 1, "hello")
+rt::render()
+rt::close()

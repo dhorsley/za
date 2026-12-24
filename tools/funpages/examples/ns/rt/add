@@ -1,0 +1,7 @@
+rt::open()
+panel = rt::create("panel")
+label = rt::create("label")
+rt::set(label, map(.text "child"))
+rt::add(panel, label)
+rt::add(0, panel)
+rt::close()

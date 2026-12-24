@@ -517,6 +517,7 @@ func task(caller uint32, base uint32, endClose bool, callname string, iargs ...a
 // finish : flag the machine state as okay or in error and
 // optionally terminates execution.
 func finish(hard bool, i int) {
+	rtuiRestoreAtExit()
 	if permit_error_exit {
 
 		if logWorkerRunning {

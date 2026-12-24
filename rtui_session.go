@@ -1,0 +1,780 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+)
+
+type rtuiTerminal interface {
+	size() (int, int, error)
+	write([]byte) error
+	enterRaw() error
+	leaveRaw() error
+	enterAlt() error
+	leaveAlt() error
+	enableMouse() error
+	disableMouse() error
+	hideCursor() error
+	showCursor() error
+}
+
+type rtuiRealTerminal struct {
+	raw          bool
+	alt          bool
+	mouse        bool
+	cursorHidden bool
+	platform     rtuiTerminalPlatformState
+}
+
+func newRTUIRealTerminal() *rtuiRealTerminal {
+	return &rtuiRealTerminal{}
+}
+
+func (t *rtuiRealTerminal) size() (int, int, error) {
+	w, h, err := GetSize(1)
+	if err != nil {
+		return 0, 0, fmt.Errorf("rtui: cannot determine terminal size: %w", err)
+	}
+	if w <= 0 || h <= 0 {
+		return 0, 0, fmt.Errorf("rtui: invalid terminal size %dx%d", w, h)
+	}
+	return w, h, nil
+}
+
+func (t *rtuiRealTerminal) write(p []byte) error {
+	for len(p) > 0 {
+		n, err := os.Stdout.Write(p)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return errors.New("rtui: short terminal write")
+		}
+		p = p[n:]
+	}
+	return nil
+}
+
+type rtuiSession struct {
+	mu             sync.Mutex
+	term           rtuiTerminal
+	renderer       *rtuiRenderer
+	theme          *rtuiTheme
+	root           *rtuiWidget
+	widgets        map[int]*rtuiWidget
+	nextWidgetID   int
+	widgetMode     bool
+	renderDirty    bool
+	focusID        int
+	modalPrevFocus map[int]int
+	inputBuf       []byte
+	partialSince   time.Time
+	queueMu        sync.Mutex
+	updates        []rtuiWidgetUpdate
+	events         []map[string]any
+	notifyCh       chan struct{}
+	closedCh       chan struct{}
+	queueClosed    bool
+	pollGate       chan struct{}
+	raw            bool
+	alt            bool
+	mouse          bool
+	cursorHidden   bool
+	suspended      bool
+	closed         bool
+}
+
+var (
+	rtuiGlobalMu sync.Mutex
+	rtuiActive   *rtuiSession
+)
+
+var errRTUINotOpen = errors.New("rtui session is not open")
+var errRTUIAlreadyOpen = errors.New("rtui session is already open")
+
+func rtuiOpenWithTerminal(term rtuiTerminal) error {
+	if term == nil {
+		return errors.New("rtui: nil terminal")
+	}
+	rtuiGlobalMu.Lock()
+	defer rtuiGlobalMu.Unlock()
+	if rtuiActive != nil {
+		return errRTUIAlreadyOpen
+	}
+	w, h, err := term.size()
+	if err != nil {
+		return err
+	}
+	if w <= 0 || h <= 0 {
+		return fmt.Errorf("rtui: invalid terminal size %dx%d", w, h)
+	}
+	s := &rtuiSession{
+		term: term, renderer: newRTUIRenderer(w, h), theme: defaultRTUITheme(),
+		focusID: -1, modalPrevFocus: make(map[int]int),
+		notifyCh: make(chan struct{}), closedCh: make(chan struct{}),
+		pollGate: make(chan struct{}, 1),
+	}
+	s.pollGate <- struct{}{}
+	s.ensureRootLocked()
+	if err := term.enterRaw(); err != nil {
+		return fmt.Errorf("rtui: enter raw mode: %w", err)
+	}
+	s.raw = true
+	if err := term.enterAlt(); err != nil {
+		_ = s.closeLocked()
+		return fmt.Errorf("rtui: enter alternate screen: %w", err)
+	}
+	s.alt = true
+	if err := term.hideCursor(); err != nil {
+		_ = s.closeLocked()
+		return fmt.Errorf("rtui: hide cursor: %w", err)
+	}
+	s.cursorHidden = true
+	if err := term.enableMouse(); err != nil {
+		_ = s.closeLocked()
+		return fmt.Errorf("rtui: enable mouse reporting: %w", err)
+	}
+	s.mouse = true
+	rtuiActive = s
+	return nil
+}
+
+func rtuiOpen() error {
+	return rtuiOpenWithTerminal(newRTUIRealTerminal())
+}
+
+func (s *rtuiSession) closeLocked() error {
+	if s == nil || s.closed {
+		return nil
+	}
+	var firstErr error
+	record := func(err error) {
+		if firstErr == nil && err != nil {
+			firstErr = err
+		}
+	}
+	if s.mouse {
+		record(s.term.disableMouse())
+		s.mouse = false
+	}
+	if s.alt || s.cursorHidden {
+		record(s.term.write([]byte("\x1b[0m")))
+	}
+	if s.cursorHidden {
+		record(s.term.showCursor())
+		s.cursorHidden = false
+	}
+	if s.alt {
+		record(s.term.leaveAlt())
+		s.alt = false
+	}
+	if s.raw {
+		record(s.term.leaveRaw())
+		s.raw = false
+	}
+	atlock.Lock()
+	row = 1
+	col = 1
+	atlock.Unlock()
+	s.closed = true
+	s.closeQueues()
+	s.renderer = nil
+	s.root = nil
+	s.widgets = nil
+	s.theme = nil
+	s.widgetMode = false
+	s.modalPrevFocus = nil
+	s.suspended = false
+	return firstErr
+}
+
+func rtuiCloseSession() error {
+	rtuiGlobalMu.Lock()
+	s := rtuiActive
+	rtuiActive = nil
+	rtuiGlobalMu.Unlock()
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closeLocked()
+}
+
+func rtuiRestoreAtExit() {
+	rtuiGlobalMu.Lock()
+	s := rtuiActive
+	rtuiActive = nil
+	rtuiGlobalMu.Unlock()
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	_ = s.closeLocked()
+	s.mu.Unlock()
+}
+
+func rtuiWithSession(fn func(*rtuiSession) error) error {
+	rtuiGlobalMu.Lock()
+	s := rtuiActive
+	rtuiGlobalMu.Unlock()
+	if s == nil {
+		return errRTUINotOpen
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errRTUINotOpen
+	}
+	return fn(s)
+}
+
+func (s *rtuiSession) refreshSizeLocked() error {
+	w, h, err := s.term.size()
+	if err != nil {
+		return err
+	}
+	if w <= 0 || h <= 0 {
+		return fmt.Errorf("rtui: invalid terminal size %dx%d", w, h)
+	}
+	if w != s.renderer.width || h != s.renderer.height {
+		s.renderer.resize(w, h)
+	}
+	return nil
+}
+
+func rtuiSessionSize() (int, int, error) {
+	var w, h int
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		if err := s.refreshSizeLocked(); err != nil {
+			return err
+		}
+		w, h = s.renderer.width, s.renderer.height
+		return nil
+	})
+	return w, h, err
+}
+
+func rtuiSessionClear() error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		if err := s.refreshSizeLocked(); err != nil {
+			return err
+		}
+		s.renderer.clear()
+		s.renderDirty = true
+		return nil
+	})
+}
+
+func rtuiSessionInvalidate() error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		s.renderer.invalidate()
+		s.renderDirty = true
+		return nil
+	})
+}
+
+func rtuiSessionPut(row, col int, text string) (int, error) {
+	var placed int
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		if err := s.refreshSizeLocked(); err != nil {
+			return err
+		}
+		placed = s.renderer.putText(row-1, col-1, text)
+		s.renderDirty = true
+		return nil
+	})
+	return placed, err
+}
+
+func (s *rtuiSession) renderLocked() error {
+	if s.suspended {
+		return errors.New("rtui session is suspended")
+	}
+	if err := s.refreshSizeLocked(); err != nil {
+		return err
+	}
+	s.drainPendingUpdatesLocked()
+	if s.widgetMode {
+		s.ensureFocusLocked()
+		s.renderer.focusID = s.focusID
+		s.renderer.clear()
+		s.root.rect = rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height}
+		rtuiLayoutWidget(s.root, s.theme)
+		s.renderer.drawWidgetTree(s.root, s.theme, rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height})
+		if mb := s.activeMenubarLocked(); mb != nil {
+			s.renderer.drawMenubarOverlay(mb, s.theme, rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height})
+		}
+	}
+	if err := s.renderer.renderFrame(func(p []byte) error {
+		return s.term.write(p)
+	}); err != nil {
+		return err
+	}
+	s.renderDirty = false
+	return nil
+}
+
+func (s *rtuiSession) renderIfDirtyLocked() error {
+	if !s.renderDirty {
+		return nil
+	}
+	return s.renderLocked()
+}
+
+func rtuiSessionRender() error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		return s.renderLocked()
+	})
+}
+
+func rtuiSessionThemeDefault() error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		s.theme = defaultRTUITheme()
+		s.renderDirty = true
+		s.renderer.invalidate()
+		return nil
+	})
+}
+
+func rtuiSessionThemeSet(m map[string]any) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		theme, err := rtuiBuildTheme(m)
+		if err != nil {
+			return err
+		}
+		s.theme = theme
+		s.renderDirty = true
+		s.renderer.invalidate()
+		return nil
+	})
+}
+
+func rtuiSessionThemeGet() (map[string]any, error) {
+	var out map[string]any
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		out = s.theme.toMap()
+		return nil
+	})
+	return out, err
+}
+
+func rtuiSessionCreateWidget(kind string) (int, error) {
+	var id int
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		var err error
+		id, err = s.createWidgetLocked(kind)
+		return err
+	})
+	return id, err
+}
+
+func rtuiSessionSetWidget(handle int, opts map[string]any) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		w, err := s.findWidgetLocked(handle)
+		if err != nil {
+			return err
+		}
+		beforeTop := s.activeModalLocked()
+		wasFileSelector := w.kind == "file_selector"
+		oldPath := w.path
+		if err := w.applyOptions(opts, s.theme); err != nil {
+			return err
+		}
+		if wasFileSelector {
+			if oldPath != w.path {
+				w.selected = 0
+			}
+			rtuiFileSelectorRefresh(w)
+		}
+		if w.kind == "menubar" {
+			if w.hidden || !w.enabled {
+				w.open = false
+				w.menuPath = nil
+			} else if w.open {
+				rtuiMenuEnsureState(w)
+			}
+		}
+		s.afterModalChangeLocked(beforeTop)
+		s.widgetMode = true
+		s.renderDirty = true
+		s.renderer.invalidate()
+		return nil
+	})
+}
+
+func rtuiSessionGetWidget(handle int) (map[string]any, error) {
+	var out map[string]any
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		if err := s.refreshSizeLocked(); err != nil {
+			return err
+		}
+		s.drainPendingUpdatesLocked()
+		w, err := s.findWidgetLocked(handle)
+		if err != nil {
+			return err
+		}
+		s.ensureFocusLocked()
+		s.root.rect = rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height}
+		rtuiLayoutWidget(s.root, s.theme)
+		out = w.optionsMap()
+		out["focused"] = s.focusID == w.id
+		return nil
+	})
+	return out, err
+}
+
+func rtuiSessionAddWidget(parent, child int) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		return s.addWidgetLocked(parent, child)
+	})
+}
+
+func rtuiSessionRemoveWidget(handle int) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		return s.removeWidgetLocked(handle)
+	})
+}
+
+func rtuiSessionActive() bool {
+	rtuiGlobalMu.Lock()
+	active := rtuiActive != nil
+	rtuiGlobalMu.Unlock()
+	return active
+}
+
+const (
+	rtuiMaxQueuedUpdates = 256
+	rtuiMaxQueuedEvents  = 256
+)
+
+type rtuiWidgetUpdate struct {
+	handle int
+	opts   map[string]any
+}
+
+func rtuiActiveSession() *rtuiSession {
+	rtuiGlobalMu.Lock()
+	s := rtuiActive
+	rtuiGlobalMu.Unlock()
+	return s
+}
+
+func (s *rtuiSession) queueNotifyLocked() {
+	if s.notifyCh == nil || s.queueClosed {
+		return
+	}
+	close(s.notifyCh)
+	s.notifyCh = make(chan struct{})
+}
+
+func (s *rtuiSession) closeQueues() {
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
+	if s.queueClosed {
+		return
+	}
+	s.queueClosed = true
+	s.updates = nil
+	s.events = nil
+	if s.notifyCh != nil {
+		close(s.notifyCh)
+	}
+	if s.closedCh != nil {
+		close(s.closedCh)
+	}
+}
+
+func rtuiCloneValue(v any) (any, error) {
+	switch x := v.(type) {
+	case nil, string, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64:
+		return x, nil
+	case map[string]any:
+		return rtuiCloneOptionsMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			cloned, err := rtuiCloneValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = cloned
+		}
+		return out, nil
+	case []string:
+		out := make([]string, len(x))
+		copy(out, x)
+		return out, nil
+	default:
+		return nil, fmt.Errorf("unsupported queued value type %T", v)
+	}
+}
+
+func rtuiCloneOptionsMap(m map[string]any) (map[string]any, error) {
+	if m == nil {
+		return nil, errors.New("options map cannot be nil")
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		cloned, err := rtuiCloneValue(v)
+		if err != nil {
+			return nil, fmt.Errorf("option %q: %w", k, err)
+		}
+		out[k] = cloned
+	}
+	return out, nil
+}
+
+// drainPendingUpdatesLocked applies queued asynchronous widget updates while
+// the caller holds s.mu. Stale updates for destroyed widgets are ignored.
+func (s *rtuiSession) drainPendingUpdatesLocked() bool {
+	s.queueMu.Lock()
+	if len(s.updates) == 0 {
+		s.queueMu.Unlock()
+		return false
+	}
+	updates := s.updates
+	s.updates = nil
+	s.queueNotifyLocked()
+	s.queueMu.Unlock()
+
+	changed := false
+	for _, update := range updates {
+		w, err := s.findWidgetLocked(update.handle)
+		if err != nil {
+			continue
+		}
+		if err := w.applyOptions(update.opts, s.theme); err != nil {
+			continue
+		}
+		changed = true
+	}
+	if changed {
+		s.widgetMode = true
+		s.renderDirty = true
+	}
+	return changed
+}
+
+func (s *rtuiSession) queueWaitChan() <-chan struct{} {
+	s.queueMu.Lock()
+	ch := s.notifyCh
+	s.queueMu.Unlock()
+	return ch
+}
+
+func (s *rtuiSession) enqueueEventLocked(ev map[string]any) bool {
+	if ev == nil {
+		return false
+	}
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
+	if s.queueClosed || len(s.events) >= rtuiMaxQueuedEvents {
+		return false
+	}
+	s.events = append(s.events, ev)
+	s.queueNotifyLocked()
+	return true
+}
+
+func (s *rtuiSession) popQueuedEvent() (map[string]any, bool) {
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
+	if len(s.events) == 0 {
+		return nil, false
+	}
+	ev := s.events[0]
+	s.events[0] = nil
+	s.events = s.events[1:]
+	if len(s.events) == 0 {
+		s.events = nil
+	}
+	s.queueNotifyLocked()
+	return ev, true
+}
+
+func (s *rtuiSession) submitUpdate(handle int, opts map[string]any, timeoutMs int) error {
+	if s == nil {
+		return errRTUINotOpen
+	}
+	cloned, err := rtuiCloneOptionsMap(opts)
+	if err != nil {
+		return err
+	}
+	// Validate against the live widget/theme without mutating state.
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errRTUINotOpen
+	}
+	w, err := s.findWidgetLocked(handle)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	check := *w
+	if err := check.applyOptions(cloned, s.theme); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
+
+	ctx := currentTaskContext()
+	var deadline time.Time
+	if timeoutMs > 0 {
+		deadline = time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	}
+	for {
+		s.queueMu.Lock()
+		if s.queueClosed {
+			s.queueMu.Unlock()
+			return errors.New("rtui session is closed")
+		}
+		// Coalesce replaceable state updates for the same widget.
+		for i := range s.updates {
+			if s.updates[i].handle == handle {
+				if s.updates[i].opts == nil {
+					s.updates[i].opts = make(map[string]any)
+				}
+				for k, v := range cloned {
+					s.updates[i].opts[k] = v
+				}
+				s.queueNotifyLocked()
+				s.queueMu.Unlock()
+				return nil
+			}
+		}
+		if len(s.updates) < rtuiMaxQueuedUpdates {
+			s.updates = append(s.updates, rtuiWidgetUpdate{handle: handle, opts: cloned})
+			s.queueNotifyLocked()
+			s.queueMu.Unlock()
+			return nil
+		}
+		waitCh := s.notifyCh
+		s.queueMu.Unlock()
+
+		if timeoutMs == 0 {
+			return errors.New("rtui update queue is full")
+		}
+		var timerCh <-chan time.Time
+		if timeoutMs > 0 {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return errors.New("rtui update queue is full")
+			}
+			// The shared initial timer may already have fired; use a fresh wait.
+			t := time.NewTimer(remaining)
+			timerCh = t.C
+			select {
+			case <-waitCh:
+				t.Stop()
+				continue
+			case <-s.closedCh:
+				t.Stop()
+				return errors.New("rtui session is closed")
+			case <-ctx.Done():
+				t.Stop()
+				return errors.New("rtui update submission cancelled")
+			case <-timerCh:
+				t.Stop()
+				return errors.New("rtui update queue is full")
+			}
+		}
+		select {
+		case <-waitCh:
+			continue
+		case <-s.closedCh:
+			return errors.New("rtui session is closed")
+		case <-ctx.Done():
+			return errors.New("rtui update submission cancelled")
+		}
+	}
+}
+
+func rtuiSessionSubmit(handle int, opts map[string]any, timeoutMs int) error {
+	return rtuiActiveSession().submitUpdate(handle, opts, timeoutMs)
+}
+
+func (s *rtuiSession) postEvent(ev map[string]any, timeoutMs int) error {
+	if s == nil {
+		return errRTUINotOpen
+	}
+	cloned, err := rtuiCloneOptionsMap(ev)
+	if err != nil {
+		return err
+	}
+	typ, ok := cloned["type"].(string)
+	if !ok || typ == "" {
+		return errors.New("event map requires a non-empty string \"type\"")
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return errRTUINotOpen
+	}
+
+	ctx := currentTaskContext()
+	var deadline time.Time
+	if timeoutMs > 0 {
+		deadline = time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	}
+	for {
+		s.queueMu.Lock()
+		if s.queueClosed {
+			s.queueMu.Unlock()
+			return errors.New("rtui session is closed")
+		}
+		if len(s.events) < rtuiMaxQueuedEvents {
+			s.events = append(s.events, cloned)
+			s.queueNotifyLocked()
+			s.queueMu.Unlock()
+			return nil
+		}
+		waitCh := s.notifyCh
+		s.queueMu.Unlock()
+
+		if timeoutMs == 0 {
+			return errors.New("rtui event queue is full")
+		}
+		if timeoutMs > 0 {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return errors.New("rtui event queue is full")
+			}
+			t := time.NewTimer(remaining)
+			select {
+			case <-waitCh:
+				t.Stop()
+				continue
+			case <-s.closedCh:
+				t.Stop()
+				return errors.New("rtui session is closed")
+			case <-ctx.Done():
+				t.Stop()
+				return errors.New("rtui event submission cancelled")
+			case <-t.C:
+				t.Stop()
+				return errors.New("rtui event queue is full")
+			}
+		}
+		select {
+		case <-waitCh:
+			continue
+		case <-s.closedCh:
+			return errors.New("rtui session is closed")
+		case <-ctx.Done():
+			return errors.New("rtui event submission cancelled")
+		}
+	}
+}
+
+func rtuiSessionPostEvent(ev map[string]any, timeoutMs int) error {
+	return rtuiActiveSession().postEvent(ev, timeoutMs)
+}

@@ -1,0 +1,248 @@
+#!/usr/bin/env za
+# RTUI example: interactive process and resource monitor.
+# Run: ./za eg/rt/sysmon/sysmon.za
+# Controls:
+#   Tab / Shift-Tab move focus; type in the filter field to filter processes;
+#   arrows/Home/End/Page keys navigate the process table; select a process to
+#   inspect it; Tab to INT/TERM/KILL buttons and press Enter/Space to request a
+#   signal (requires modal confirmation); p toggles pause; r refreshes now;
+#   Ctrl-C (or q while not typing in filter) quits.
+
+def add_widget(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+def build_rows(filter)
+    procs = ps_list()
+    rows = []
+    pids = []
+    needle = $lc filter
+    foreach p in procs
+        hay = (p.Name + " " + p.PID.as_string + " " + p.Command).lower
+        continue if needle != "" and not (needle in hay)
+        rss_mb = "%.1f".format(p.MemoryRSS.as_float / 1048576.0)
+        cpu_s = "%.2f".format(p.UserTime.as_float + p.SystemTime.as_float)
+        rows = rows.append([p.PID.as_string, p.Name, p.State, rss_mb, cpu_s, p.Command])
+        pids = pids.append(p.PID)
+    endfor
+    return map(.rows rows, .pids pids)
+end
+
+def proc_detail(pid)
+    texts = "Process no longer exists."
+    try
+        p = ps_info(pid)
+        on p == nil do return texts
+        rss_mb = "%.1f".format(p.MemoryRSS.as_float / 1048576.0)
+        texts = (
+            "PID: " + p.PID.as_string + "\n" +
+            "Name: " + p.Name + "\n" +
+            "State: " + p.State + "\n" +
+            "PPID: " + p.PPID.as_string + "\n" +
+            "Threads: " + p.Threads.as_string + "\n" +
+            "RSS: " + rss_mb + " MB\n" +
+            "Command: " + p.Command
+        )
+    catch err
+        texts = "Process no longer exists."
+    endtry
+    return texts
+end
+
+rt::open()
+try
+    rt::theme_set(map(
+        .styles: map(
+            .accent: map(.fg: rt::color_rgb(120, 200, 255), .bold: true),
+            .panel_title: map(.fg: rt::color_rgb(120, 200, 255), .bold: true)
+        )
+    ))
+    rt::set(0, map(.layout "dock", .padding 1, .spacing 1))
+
+    status = add_widget(0, "status_bar", map(
+        .dock "bottom",
+        .height 1,
+        .text "Tab focus | filter | p pause | r refresh | ctrl-c quit",
+        .detail "starting"
+    ))
+
+    metrics = add_widget(0, "grid", map(.dock "top", .columns 3, .spacing 1, .height 5))
+    mem_panel = add_widget(metrics, "panel", map(.title "Memory", .border "default", .spacing 0))
+    mem_bar = add_widget(mem_panel, "progress", map(.min 0, .max 100, .value 0, .format "percent", .height 1))
+    mem_label = add_widget(mem_panel, "label", map(.text "measuring..."))
+
+    load_panel = add_widget(metrics, "panel", map(.title "CPU Load", .border "default", .spacing 0))
+    load_bar = add_widget(load_panel, "progress", map(.min 0, .max 100, .value 0, .format "percent", .height 1))
+    load_label = add_widget(load_panel, "label", map(.text "measuring..."))
+
+    info_panel = add_widget(metrics, "panel", map(.title "System", .border "default", .spacing 0))
+    info_label = add_widget(info_panel, "label", map(.text "host: " + hostname() + "\nos: " + os() + "\ncores: " + get_cores().as_string))
+
+    main = add_widget(0, "grid", map(.dock "fill", .columns 2, .spacing 1))
+
+    list_panel = add_widget(main, "panel", map(.title "Processes", .border "default", .spacing 0))
+    filter_in = add_widget(list_panel, "input", map(.placeholder "Filter by name, pid, or command...", .height 1, .max_length 120))
+    table = add_widget(list_panel, "table", map(.headers ["PID", "Name", "State", "RSS MB", "CPU s", "Command"], .rows [], .expand true))
+
+    detail_panel = add_widget(main, "panel", map(.title "Process Details", .border "default", .spacing 1))
+    detail = add_widget(detail_panel, "label", map(.text "Select a process in the table to inspect it."))
+    actions = add_widget(detail_panel, "container", map(.layout "horizontal", .spacing 1, .height 1, .expand false))
+    btn_int = add_widget(actions, "button", map(.text "SIGINT", .width 10, .height 1))
+    btn_term = add_widget(actions, "button", map(.text "SIGTERM", .width 10, .height 1))
+    btn_kill = add_widget(actions, "button", map(.text "SIGKILL", .width 10, .height 1))
+    hint = add_widget(detail_panel, "label", map(.text "Signals require confirmation. Use with care; SIGKILL cannot be caught.", .style_role "muted"))
+
+    modal = add_widget(0, "modal", map(.x 12, .y 6, .width 48, .height 8, .title "Confirm signal", .hidden true))
+    modal_msg = add_widget(modal, "label", map(.text "Confirm?"))
+    modal_actions = add_widget(modal, "container", map(.layout "horizontal", .spacing 1, .height 1, .expand false))
+    modal_ok = add_widget(modal_actions, "button", map(.text "Send", .width 8, .height 1))
+    modal_cancel = add_widget(modal_actions, "button", map(.text "Cancel", .width 10, .height 1))
+
+    rt::focus(table)
+    filter_text = ""
+    selected_pid = 0
+    pids = []
+    pending_pid = 0
+    pending_signal = ""
+    paused = false
+    refresh = true
+    next_refresh = 0
+    quit = false
+    tick = 0
+
+    while not quit
+        if refresh
+            res = sys_resources()
+            loads = sys_load()
+            cores = get_cores()
+            cores = cores[1:]
+            mem_pct = 0f
+            on res.MemoryTotal > 0 do mem_pct = res.MemoryUsed.as_float * 100.0 / res.MemoryTotal.as_float
+            mem_pct = mem_pct[0f:100f]
+            mem_pct_int = mem_pct.as_int
+            mem_total_mb = res.MemoryTotal / 1024 / 1024
+            load1 = 0f
+            on loads.key("load_1min") do load1 = loads["load_1min"].as_float
+            cpu_pct = load1 * 100.0 / cores.as_float
+            cpu_pct = cpu_pct[:100f]
+            uptime = res.Uptime.as_int
+            rt::set(mem_bar, map(.value mem_pct_int))
+            rt::set(mem_label, map(.text "used " + mem_pct_int.as_string + "% of " + mem_total_mb.as_string + " MB"))
+            rt::set(load_bar, map(.value cpu_pct.as_int))
+            rt::set(load_label, map(.text "load1 " + "%.2f".format(load1) + " / " + cores.as_string + " cores"))
+            result = build_rows(filter_text)
+            rows = result["rows"]
+            pids = result["pids"]
+            rt::set(table, map(.rows rows))
+            chosen = 0
+            if selected_pid != 0
+                for i = 0 to pids.len - 1
+                    if pids[i] == selected_pid
+                        chosen = i
+                    endif
+                endfor
+            endif
+            if pids.len > 0
+                selected_pid = pids[chosen]
+                rt::set(table, map(.selected chosen))
+                rt::set(detail, map(.text proc_detail(selected_pid)))
+            else
+                selected_pid = 0
+                rt::set(detail, map(.text "No matching processes."))
+            endif
+            mode = paused ? "paused" : "running"
+            rt::set(status, map(.detail mode + " | processes: " + pids.len.as_string + " | tick " + tick.as_string))
+            rt::set(info_label, map(.text "host: " + hostname() + "\nos: " + os() + "\ncores: " + cores.as_string + "   uptime: " + uptime.as_string + "s"))
+            refresh = false
+            tick = tick + 1
+            next_refresh = epoch_nano_time() + 1000 * 1000000
+        endif
+
+        if paused
+            ev = rt::poll(-1)
+        else
+            remaining = ((next_refresh - epoch_nano_time()) / 1000000).as_int
+            remaining = remaining[1:]
+            ev = rt::poll(remaining)
+            if epoch_nano_time() >= next_refresh
+                refresh = true
+            endif
+        endif
+
+        if ev != nil
+            case ev["type"]
+            is "key"
+                case ev["key"]
+                is "ctrl_c"
+                    quit = true
+                is "char"
+                    case ev["ch"]
+                    is "q"
+                        quit = true
+                    is "p"
+                        paused = not paused
+                        refresh = not paused
+                    is "r"
+                        refresh = true
+                    is "/"
+                        rt::focus(filter_in)
+                    endcase
+                endcase
+            is "change"
+                case ev["widget"]
+                is filter_in
+                    filter_text = ev["value"]
+                    refresh = true
+                endcase
+            is "select"
+                case ev["widget"]
+                is table
+                    idx = ev["index"]
+                    if idx >= 0 and idx < pids.len
+                        selected_pid = pids[idx]
+                        rt::set(detail, map(.text proc_detail(selected_pid)))
+                        rt::set(status, map(.detail "selected pid " + selected_pid.as_string))
+                    endif
+                endcase
+            is "activate"
+                signal = ""
+                case ev["widget"]
+                is btn_int
+                    signal = "SIGINT"
+                is btn_term
+                    signal = "SIGTERM"
+                is btn_kill
+                    signal = "SIGKILL"
+                is modal_ok
+                    sent = send_signal(pending_pid, pending_signal)
+                    rt::set(modal, map(.hidden true))
+                    result_msg = sent ? pending_signal + " sent to " + pending_pid.as_string : "signal failed for " + pending_pid.as_string
+                    rt::set(status, map(.detail result_msg))
+                    refresh = true
+                is modal_cancel
+                    rt::set(modal, map(.hidden true))
+                    rt::set(status, map(.detail "signal cancelled"))
+                endcase
+                if signal != ""
+                    if selected_pid == 0
+                        rt::set(status, map(.detail "select a process first"))
+                    else
+                        pending_pid = selected_pid
+                        pending_signal = signal
+                        rt::set(modal, map(.title "Confirm " + signal))
+                        rt::set(modal_msg, map(.text "Send " + signal + " to PID " + pending_pid.as_string + "?"))
+                        rt::set(modal, map(.hidden false))
+                    endif
+                endif
+            endcase
+        endif
+    endwhile
+    rt::close()
+catch err
+    rt::close()
+    println "sysmon error: ", err
+    throw err
+endtry

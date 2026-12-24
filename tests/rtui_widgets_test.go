@@ -1,0 +1,404 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRTUITheme(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	themeMap, err := rtuiSessionThemeGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := themeMap["styles"].(map[string]any)["base"]; !ok {
+		t.Fatalf("default theme missing base style: %#v", themeMap)
+	}
+	if got := themeMap["formats"].(map[string]any)["progress_percent"]; got != "{percent}%" {
+		t.Fatalf("default percent format = %#v", got)
+	}
+	if got := themeMap["glyphs"].(map[string]any)["progress_h"].(map[string]any)["filled"]; got != "█" {
+		t.Fatalf("default progress glyph = %#v", got)
+	}
+
+	err = rtuiSessionThemeSet(map[string]any{
+		"styles": map[string]any{
+			"accent": map[string]any{"fg": int(rtuiColorRGB(10, 20, 30)), "bold": true},
+		},
+		"borders":       map[string]any{"panel": "ascii"},
+		"border_styles": map[string]any{"custom": map[string]any{"tl": "*", "br": "*"}},
+		"glyphs": map[string]any{
+			"progress_h": map[string]any{"filled": "#", "empty": "-"},
+			"selection":  ">",
+		},
+		"formats":    map[string]any{"progress_percent": "{value}!{percent}%"},
+		"color_mode": "16",
+	})
+	if err != nil {
+		t.Fatalf("theme set: %v", err)
+	}
+	themeMap, err = rtuiSessionThemeGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if themeMap["color_mode"] != "16" {
+		t.Fatalf("color_mode = %#v", themeMap["color_mode"])
+	}
+	if themeMap["borders"].(map[string]any)["panel"] != "ascii" {
+		t.Fatalf("panel border role = %#v", themeMap["borders"])
+	}
+	custom := themeMap["border_styles"].(map[string]any)["custom"].(map[string]any)
+	if custom["tl"] != "*" || custom["br"] != "*" || custom["tr"] != "┐" {
+		t.Fatalf("custom border merge wrong: %#v", custom)
+	}
+	if themeMap["glyphs"].(map[string]any)["selection"] != ">" {
+		t.Fatalf("selection glyph not updated")
+	}
+	if themeMap["formats"].(map[string]any)["progress_percent"] != "{value}!{percent}%" {
+		t.Fatalf("format not updated")
+	}
+
+	before, _ := rtuiSessionThemeGet()
+	if err := rtuiSessionThemeSet(map[string]any{"glyphs": map[string]any{"progress_h": map[string]any{"filled": "\x1b[31m"}}}); err == nil {
+		t.Fatal("control sequence glyph should be rejected")
+	}
+	if err := rtuiSessionThemeSet(map[string]any{"formats": map[string]any{"progress_percent": "{bogus}"}}); err == nil {
+		t.Fatal("unknown format placeholder should be rejected")
+	}
+	if err := rtuiSessionThemeSet(map[string]any{"borders": map[string]any{"panel": "no_such_border"}}); err == nil {
+		t.Fatal("unknown border style should be rejected")
+	}
+	after, _ := rtuiSessionThemeGet()
+	if after["formats"].(map[string]any)["progress_percent"] != before["formats"].(map[string]any)["progress_percent"] {
+		t.Fatal("failed theme update changed active theme")
+	}
+
+	// Color quantization helpers.
+	st := rtuiStyle{fg: rtuiColorRGB(255, 0, 0), bg: rtuiColorRGB(0, 0, 255)}
+	if got := rtuiQuantizeStyle(st, "mono"); got.fg != 0 || got.bg != 0 {
+		t.Fatalf("mono quantization = %+v", got)
+	}
+	if got := rtuiQuantizeStyle(st, "16"); got.fg != rtuiColorIndexed(9) || got.bg != rtuiColorIndexed(12) {
+		t.Fatalf("16-color quantization = %+v", got)
+	}
+	if got := rtuiQuantizeStyle(rtuiStyle{fg: rtuiColorRGB(0, 255, 0)}, "256"); got.fg != rtuiColorIndexed(46) {
+		t.Fatalf("256-color quantization = %#v", got)
+	}
+
+	if err := rtuiSessionThemeDefault(); err != nil {
+		t.Fatal(err)
+	}
+	themeMap, _ = rtuiSessionThemeGet()
+	if themeMap["formats"].(map[string]any)["progress_percent"] != "{percent}%" {
+		t.Fatal("theme_default did not restore defaults")
+	}
+}
+
+func TestRTUIWidgetHierarchyAndLayout(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(24, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	panel, err := rtuiSessionCreateWidget("panel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(panel, map[string]any{
+		"x": 2, "y": 2, "width": 18, "height": 9,
+		"layout": "vertical", "padding": 1, "spacing": 1,
+		"border": "default", "title": "Status",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, panel); err != nil {
+		t.Fatal(err)
+	}
+	label, err := rtuiSessionCreateWidget("label")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(label, map[string]any{"text": "Hello", "align": "center"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(panel, label); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := rtuiSessionCreateWidget("progress")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(progress, map[string]any{
+		"value": 50, "min": 0, "max": 100, "expand": true, "format": "percent",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(panel, progress); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(fake.writes, "")
+	for _, want := range []string{"╭", "╮", "Status", "Hello", "█", "░", "50%"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("widget render missing %q: %q", want, out)
+		}
+	}
+
+	pm, err := rtuiSessionGetWidget(panel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pm["allocated_x"] != 2 || pm["allocated_y"] != 2 || pm["allocated_width"] != 18 || pm["allocated_height"] != 9 {
+		t.Fatalf("panel allocation = %#v", pm)
+	}
+	lm, err := rtuiSessionGetWidget(label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Panel: 2,2 18x9 -> padding1 -> 3,3 16x7 -> border -> 4,4 14x5.
+	if lm["allocated_x"] != 4 || lm["allocated_y"] != 4 || lm["allocated_width"] != 14 || lm["allocated_height"] != 1 {
+		t.Fatalf("label allocation = %#v", lm)
+	}
+	prm, err := rtuiSessionGetWidget(progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prm["allocated_x"] != 4 || prm["allocated_y"] != 6 || prm["allocated_width"] != 14 || prm["allocated_height"] != 3 {
+		t.Fatalf("progress allocation = %#v", prm)
+	}
+
+	// Invalid options and handles fail without corrupting state.
+	if err := rtuiSessionSetWidget(progress, map[string]any{"bogus": 1}); err == nil {
+		t.Fatal("unknown option should fail")
+	}
+	if err := rtuiSessionSetWidget(progress, map[string]any{"width": -1}); err == nil {
+		t.Fatal("negative width should fail")
+	}
+	if got, _ := rtuiSessionGetWidget(progress); got["bogus"] != nil {
+		t.Fatal("failed set mutated options")
+	}
+	if err := rtuiSessionAddWidget(progress, panel); err == nil {
+		t.Fatal("hierarchy cycle should fail")
+	}
+	if err := rtuiSessionAddWidget(0, 999); err == nil {
+		t.Fatal("unknown widget handle should fail")
+	}
+	if err := rtuiSessionRemoveWidget(0); err == nil {
+		t.Fatal("removing root should fail")
+	}
+
+	// Theme switch forces full redraw and updates border/glyph/formats.
+	if err := rtuiSessionThemeSet(map[string]any{
+		"borders": map[string]any{"panel": "ascii"},
+		"glyphs": map[string]any{
+			"progress_h": map[string]any{"filled": "#", "empty": ".", "partial": ""},
+		},
+		"formats": map[string]any{"progress_percent": "{value}/{max}"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beforeWrites := len(fake.writes)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.writes) <= beforeWrites {
+		t.Fatal("theme render wrote nothing")
+	}
+	themed := fake.writes[len(fake.writes)-1]
+	for _, want := range []string{"\x1b[2J", "+", "#", ".", "50/100"} {
+		if !strings.Contains(themed, want) {
+			t.Fatalf("themed render missing %q: %q", want, themed)
+		}
+	}
+
+	// Removing parent destroys descendants.
+	if err := rtuiSessionRemoveWidget(panel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtuiSessionGetWidget(label); err == nil {
+		t.Fatal("descendant label survived parent removal")
+	}
+	if _, err := rtuiSessionGetWidget(progress); err == nil {
+		t.Fatal("descendant progress survived parent removal")
+	}
+}
+
+func TestRTUIWidgetHorizontalAndVerticalProgress(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(20, 8)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	cont, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(cont, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 6, "layout": "horizontal",
+		"spacing": 1, "border": "single",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, cont)
+	a, _ := rtuiSessionCreateWidget("label")
+	rtuiSessionSetWidget(a, map[string]any{"text": "A", "width": 3, "height": 4, "align": "right"})
+	rtuiSessionAddWidget(cont, a)
+	b, _ := rtuiSessionCreateWidget("progress")
+	if err := rtuiSessionSetWidget(b, map[string]any{
+		"orientation": "vertical", "value": 75, "min": 0, "max": 100,
+		"width": 4, "height": 4, "format": "percent", "expand": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(cont, b)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	am, _ := rtuiSessionGetWidget(a)
+	if am["allocated_x"] != 2 || am["allocated_y"] != 2 || am["allocated_width"] != 3 || am["allocated_height"] != 4 {
+		t.Fatalf("horizontal layout label allocation = %#v", am)
+	}
+	bm, _ := rtuiSessionGetWidget(b)
+	if bm["allocated_x"] != 6 || bm["allocated_y"] != 2 || bm["allocated_width"] != 4 || bm["allocated_height"] != 4 {
+		t.Fatalf("horizontal layout progress allocation = %#v", bm)
+	}
+	joined := strings.Join(fake.writes, "")
+	for _, want := range []string{"A", "█", "░", "75%"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("horizontal/vertical progress output missing %q", want)
+		}
+	}
+}
+
+func TestRTUIWidgetThemeColorMode(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(10, 2)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	if err := rtuiSessionThemeSet(map[string]any{
+		"styles":     map[string]any{"base": map[string]any{"fg": int(rtuiColorRGB(255, 0, 0)), "bg": int(rtuiColorRGB(0, 0, 255))}},
+		"color_mode": "mono",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := rtuiSessionCreateWidget("label")
+	rtuiSessionSetWidget(l, map[string]any{"text": "x", "x": 1, "y": 1, "width": 1, "height": 1})
+	rtuiSessionAddWidget(0, l)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(fake.writes, "")
+	if strings.Contains(out, "\x1b[31m") || strings.Contains(out, "\x1b[38;2;") {
+		t.Fatalf("mono mode emitted color escapes: %q", out)
+	}
+}
+
+func TestRTUIWidgetCustomThemeClearAndColorHandlers(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(16, 5)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	if err := rtuiSessionThemeSet(map[string]any{
+		"styles": map[string]any{
+			"brand": map[string]any{"fg": int(rtuiColorRGB(255, 0, 0)), "bold": true},
+		},
+		"border_styles": map[string]any{
+			"stars": map[string]any{
+				"tl": "*", "tr": "*", "bl": "*", "br": "*",
+				"tm": "-", "bm": "-", "lm": "|", "rm": "|", "iv": "+", "ih": "+",
+			},
+		},
+		"borders": map[string]any{"panel": "stars"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	panel, _ := rtuiSessionCreateWidget("panel")
+	if err := rtuiSessionSetWidget(panel, map[string]any{
+		"x": 2, "y": 2, "width": 10, "height": 3,
+		"border": "default", "title": "T",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, panel)
+	label, _ := rtuiSessionCreateWidget("label")
+	if err := rtuiSessionSetWidget(label, map[string]any{"text": "Hi", "style_role": "brand"}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(panel, label)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(fake.writes, "")
+	for _, want := range []string{"*", "|", "-", "T", "Hi", "\x1b[1;38;2;255;0;0m"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("custom theme output missing %q: %q", want, out)
+		}
+	}
+
+	// Removing the last widget switches to an empty composed frame rather than
+	// leaving the old widget tree on screen.
+	if err := rtuiSessionRemoveWidget(panel); err != nil {
+		t.Fatal(err)
+	}
+	before := len(fake.writes)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.writes) <= before {
+		t.Fatal("clearing the last widget wrote nothing")
+	}
+	cleared := fake.writes[len(fake.writes)-1]
+	if strings.Contains(cleared, "Hi") || strings.Contains(cleared, "T") {
+		t.Fatalf("cleared frame retained widget text: %q", cleared)
+	}
+
+	// Exercise the public color helper handlers through the rt namespace.
+	rgbFn, ok := lookupActiveStdCategoryFunction("rt::color_rgb")
+	if !ok || rgbFn == nil {
+		t.Fatal("rt::color_rgb not registered")
+	}
+	ret, err := rgbFn("rt", 0, nil, 1, 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ret != int(rtuiColorRGB(1, 2, 3)) {
+		t.Fatalf("rt::color_rgb = %#v", ret)
+	}
+	if _, err := rgbFn("rt", 0, nil, 256, 0, 0); err == nil {
+		t.Fatal("out-of-range color component should fail")
+	}
+	indexFn, ok := lookupActiveStdCategoryFunction("rt::color_index")
+	if !ok || indexFn == nil {
+		t.Fatal("rt::color_index not registered")
+	}
+	ret, err = indexFn("rt", 0, nil, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ret != int(rtuiColorIndexed(200)) {
+		t.Fatalf("rt::color_index = %#v", ret)
+	}
+	if _, err := indexFn("rt", 0, nil, 256); err == nil {
+		t.Fatal("out-of-range color index should fail")
+	}
+}

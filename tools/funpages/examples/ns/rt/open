@@ -1,0 +1,4 @@
+# Open an RTUI session and close it again.
+if rt::open()
+    rt::close()
+endif

@@ -1,0 +1,6 @@
+rt::open()
+button = rt::create("button")
+rt::set(button, map(.text "Press"))
+rt::add(0, button)
+rt::focus(button)
+rt::close()

@@ -1,0 +1,6 @@
+rt::open()
+button = rt::create("button")
+rt::add(0, button)
+rt::focus(button)
+println rt::focused()
+rt::close()

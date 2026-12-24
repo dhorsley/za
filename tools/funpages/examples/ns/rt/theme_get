@@ -1,0 +1,2 @@
+t = rt::theme_get()
+println t.base

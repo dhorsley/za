@@ -1,0 +1,3 @@
+# Close an active RTUI session; calling close again is harmless.
+rt::open()
+rt::close()

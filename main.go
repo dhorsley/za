@@ -472,6 +472,8 @@ const PrecedenceInvalid = -100
 
 func main() {
 
+	defer rtuiRestoreAtExit()
+
 	// lineWrap=true // currently disabled - it breaks up ansi sequences. will re-enable when dealt with.
 
 	initBytecodeDebug()

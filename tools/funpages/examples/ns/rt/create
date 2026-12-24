@@ -1,0 +1,5 @@
+rt::open()
+label = rt::create("label")
+rt::set(label, map(.text "Hello", .row 1, .col 1))
+rt::add(0, label)
+rt::close()

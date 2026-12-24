@@ -1,0 +1,671 @@
+#!/usr/bin/env za
+# RTUI example: live theme gallery.
+# Run: ./za eg/rt/themegallery/themegallery.za
+# Controls:
+#   Up/Down/Home/End or click a theme in the list to switch live.
+#   n/p cycles themes; d restores the default theme; m toggles the dialog.
+#   n/p still switch themes while the dialog is open; Esc closes it.
+#   Tab/Shift-Tab moves focus; Ctrl-C quits.
+
+def add_widget(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+def rgb(r, g, b)
+    return rt::color_rgb(r, g, b)
+end
+
+def idx(n)
+    return rt::color_index(n)
+end
+
+def theme_midnight()
+    return map(
+        .color_mode "truecolor",
+        .styles map(
+            .base map(.fg rgb(216, 222, 233), .bg rgb(24, 28, 38)),
+            .muted map(.fg rgb(125, 137, 158), .bg rgb(24, 28, 38)),
+            .accent map(.fg rgb(122, 162, 247), .bg rgb(34, 48, 78), .bold true),
+            .success map(.fg rgb(158, 206, 106), .bg rgb(32, 54, 38)),
+            .warning map(.fg rgb(224, 175, 104), .bg rgb(61, 48, 30)),
+            .error map(.fg rgb(247, 118, 142), .bg rgb(65, 34, 44)),
+            .panel map(.fg rgb(216, 222, 233), .bg rgb(24, 28, 38)),
+            .panel_border map(.fg rgb(72, 82, 110)),
+            .panel_title map(.fg rgb(122, 162, 247), .bg rgb(24, 28, 38), .bold true),
+            .focused map(.fg rgb(24, 28, 38), .bg rgb(122, 162, 247), .bold true),
+            .selected map(.fg rgb(24, 28, 38), .bg rgb(158, 206, 106), .bold true),
+            .input map(.fg rgb(226, 232, 240), .bg rgb(17, 21, 29)),
+            .cursor map(.fg rgb(24, 28, 38), .bg rgb(224, 175, 104)),
+            .button map(.fg rgb(216, 222, 233), .bg rgb(47, 55, 75)),
+            .button_focus map(.fg rgb(24, 28, 38), .bg rgb(224, 175, 104), .bold true),
+            .status map(.fg rgb(216, 222, 233), .bg rgb(43, 52, 73)),
+            .disabled map(.fg rgb(92, 102, 124), .bg rgb(24, 28, 38), .dim true),
+            .progress_fill map(.fg rgb(158, 206, 106)),
+            .progress_empty map(.fg rgb(58, 66, 88)),
+            .progress_label map(.fg rgb(216, 222, 233))
+        ),
+        .border_styles map(
+            .night map(
+                .tl "╭", .tr "╮", .bl "╰", .br "╯",
+                .tm "─", .bm "─", .lm "│", .rm "│",
+                .iv "┼", .ih "┼"
+            )
+        ),
+        .borders map(.panel "night", .modal "double", .focused "heavy", .default "single"),
+        .glyphs map(
+            .selection "▸",
+            .cursor "▏",
+            .checkbox_checked "[✓]",
+            .checkbox_unchecked "[ ]",
+            .radio_on "(●)",
+            .radio_off "(○)",
+            .arrow_up "▲",
+            .arrow_down "▼",
+            .arrow_left "◀",
+            .arrow_right "▶",
+            .tree_branch "├─",
+            .tree_last "└─",
+            .progress_h map(.filled "█", .partial "▓", .empty "░", .head "█"),
+            .progress_v map(.filled "█", .partial "▒", .empty "░", .head "▄")
+        ),
+        .formats map(
+            .progress_percent "{percent}%",
+            .progress_count "{value}/{max}",
+            .progress_both "{percent}% ({value}/{max})",
+            .progress_none ""
+        )
+    )
+end
+
+def theme_paper()
+    return map(
+        .color_mode "256",
+        .styles map(
+            .base map(.fg idx(235), .bg idx(230)),
+            .muted map(.fg idx(243), .bg idx(230)),
+            .accent map(.fg idx(24), .bg idx(153), .bold true),
+            .success map(.fg idx(22), .bg idx(194)),
+            .warning map(.fg idx(94), .bg idx(223)),
+            .error map(.fg idx(88), .bg idx(224), .bold true),
+            .panel map(.fg idx(235), .bg idx(230)),
+            .panel_border map(.fg idx(245)),
+            .panel_title map(.fg idx(25), .bg idx(230), .bold true),
+            .focused map(.fg idx(255), .bg idx(25), .bold true),
+            .selected map(.fg idx(230), .bg idx(25), .bold true),
+            .input map(.fg idx(235), .bg idx(255)),
+            .cursor map(.fg idx(230), .bg idx(25)),
+            .button map(.fg idx(235), .bg idx(253)),
+            .button_focus map(.fg idx(255), .bg idx(25), .bold true),
+            .status map(.fg idx(255), .bg idx(24)),
+            .disabled map(.fg idx(245), .bg idx(230), .dim true),
+            .progress_fill map(.fg idx(28)),
+            .progress_empty map(.fg idx(250)),
+            .progress_label map(.fg idx(235))
+        ),
+        .borders map(.panel "dashed", .modal "double", .focused "heavy", .default "single"),
+        .glyphs map(
+            .selection "→",
+            .cursor "_",
+            .checkbox_checked "[✓]",
+            .checkbox_unchecked "[ ]",
+            .radio_on "(●)",
+            .radio_off "(○)",
+            .arrow_up "↑",
+            .arrow_down "↓",
+            .arrow_left "←",
+            .arrow_right "→",
+            .tree_branch "├─",
+            .tree_last "└─",
+            .progress_h map(.filled "█", .partial "▒", .empty "░", .head "█"),
+            .progress_v map(.filled "█", .partial "▓", .empty "░", .head "▄")
+        ),
+        .formats map(
+            .progress_percent "{percent}%",
+            .progress_count "{value} of {max}",
+            .progress_both "{percent}% [{value}/{max}]",
+            .progress_none ""
+        )
+    )
+end
+
+def theme_amber()
+    return map(
+        .color_mode "16",
+        .styles map(
+            .base map(.fg idx(3), .bg idx(0)),
+            .muted map(.fg idx(8), .bg idx(0)),
+            .accent map(.fg idx(11), .bg idx(4), .bold true),
+            .success map(.fg idx(15), .bg idx(2), .bold true),
+            .warning map(.fg idx(0), .bg idx(3), .underline true),
+            .error map(.fg idx(15), .bg idx(1), .bold true),
+            .panel map(.fg idx(3), .bg idx(0)),
+            .panel_border map(.fg idx(3)),
+            .panel_title map(.fg idx(11), .bg idx(0), .bold true),
+            .focused map(.fg idx(0), .bg idx(3), .bold true),
+            .selected map(.fg idx(0), .bg idx(11), .bold true),
+            .input map(.fg idx(11), .bg idx(0)),
+            .cursor map(.fg idx(0), .bg idx(11)),
+            .button map(.fg idx(3), .bg idx(8)),
+            .button_focus map(.fg idx(0), .bg idx(3), .bold true),
+            .status map(.fg idx(0), .bg idx(3)),
+            .disabled map(.fg idx(8), .bg idx(0), .dim true),
+            .progress_fill map(.fg idx(3)),
+            .progress_empty map(.fg idx(8)),
+            .progress_label map(.fg idx(3))
+        ),
+        .borders map(.panel "dashed", .modal "double", .focused "heavy", .default "single"),
+        .glyphs map(
+            .selection ">",
+            .cursor "_",
+            .checkbox_checked "[*]",
+            .checkbox_unchecked "[ ]",
+            .radio_on "(*)",
+            .radio_off "( )",
+            .arrow_up "^",
+            .arrow_down "v",
+            .arrow_left "<",
+            .arrow_right ">",
+            .tree_branch "|-",
+            .tree_last "`-",
+            .progress_h map(.filled "=", .partial "-", .empty ".", .head "#"),
+            .progress_v map(.filled "|", .partial ":", .empty ".", .head "!")
+        ),
+        .formats map(
+            .progress_percent "{percent}%",
+            .progress_count "count {value} of {max}",
+            .progress_both "{percent}% ({value}/{max})",
+            .progress_none ""
+        )
+    )
+end
+
+def theme_mono()
+    return map(
+        .color_mode "mono",
+        .styles map(
+            .base map(.fg rgb(230, 230, 230), .bg rgb(0, 0, 0)),
+            .muted map(.dim true),
+            .accent map(.bold true, .underline true),
+            .success map(.bold true),
+            .warning map(.underline true),
+            .error map(.reverse true, .bold true),
+            .panel map(.fg rgb(230, 230, 230), .bg rgb(0, 0, 0)),
+            .panel_border map(.bold true),
+            .panel_title map(.bold true, .underline true),
+            .focused map(.reverse true, .bold true),
+            .selected map(.reverse true, .underline true),
+            .input map(.underline true),
+            .cursor map(.reverse true),
+            .button map(.underline true),
+            .button_focus map(.reverse true, .bold true),
+            .status map(.reverse true),
+            .disabled map(.dim true),
+            .progress_fill map(.bold true),
+            .progress_empty map(.dim true),
+            .progress_label map()
+        ),
+        .border_styles map(
+            .blocks map(
+                .tl "+", .tr "+", .bl "+", .br "+",
+                .tm "=", .bm "=", .lm "|", .rm "|",
+                .iv "+", .ih "+"
+            )
+        ),
+        .borders map(.panel "blocks", .modal "blocks", .focused "blocks", .default "blocks"),
+        .glyphs map(
+            .selection ">",
+            .cursor "_",
+            .checkbox_checked "[x]",
+            .checkbox_unchecked "[ ]",
+            .radio_on "(o)",
+            .radio_off "( )",
+            .arrow_up "^",
+            .arrow_down "v",
+            .arrow_left "<",
+            .arrow_right ">",
+            .tree_branch "|-",
+            .tree_last "`-",
+            .scrollbar_track ".",
+            .scrollbar_thumb "#",
+            .progress_h map(.filled "#", .partial "+", .empty ".", .head "#"),
+            .progress_v map(.filled "|", .partial ":", .empty ".", .head "|")
+        ),
+        .formats map(
+            .progress_percent "{percent}%",
+            .progress_count "{value}/{max}",
+            .progress_both "{percent}% [{value}/{max}]",
+            .progress_none ""
+        )
+    )
+end
+
+def tui_legacy_style()
+    return map(
+        .bg "0",
+        .fg "7",
+        .hi_bg "[#b1]",
+        .hi_fg "[#6]",
+        .select_bg "1",
+        .select_fg "7",
+        .border map(
+            .tl "*", .tr "*", .bl "*", .br "*",
+            .tm "-", .bm "-", .lm "|", .rm "|",
+            .iv "+", .ih "+", .fg "7", .bg "0"
+        )
+    )
+end
+
+def tui_legacy_base()
+    return map(
+        .styles map(
+            .cursor map(.fg idx(0), .bg idx(7), .reverse false),
+            .accent map(.fg idx(6), .bg idx(4), .bold true),
+            .success map(.fg idx(15), .bg idx(2), .bold true),
+            .warning map(.fg idx(0), .bg idx(3), .underline true),
+            .error map(.fg idx(15), .bg idx(1), .bold true)
+        )
+    )
+end
+
+def theme_catalog()
+    return [
+        map(
+            .name "Default",
+            .kind "default",
+            .description "Built-in RTUI theme with\nauto color mode and\ndefault glyphs/borders.",
+            .theme map(
+                .styles map(
+                    .accent map(.bg idx(17)),
+                    .success map(.bg idx(22)),
+                    .warning map(.bg idx(58)),
+                    .error map(.bg idx(52))
+                )
+            )
+        ),
+        map(
+            .name "Midnight",
+            .kind "theme",
+            .description "Dark navy truecolor theme\nwith custom border glyphs\nand custom progress bars.",
+            .theme theme_midnight()
+        ),
+        map(
+            .name "Paper",
+            .kind "theme",
+            .description "Light 256-color theme with\ndashed panel borders and\nalternate bar formats.",
+            .theme theme_paper()
+        ),
+        map(
+            .name "Amber CRT",
+            .kind "theme",
+            .description "Retro 16-color amber theme\nwith compact ASCII glyphs\nand custom progress labels.",
+            .theme theme_amber()
+        ),
+        map(
+            .name "Mono Slate",
+            .kind "theme",
+            .description "Monochrome mode using\nattributes and ASCII box\ndrawing instead of color.",
+            .theme theme_mono()
+        ),
+        map(
+            .name "Legacy TUI",
+            .kind "tui",
+            .description "Converted from a legacy\nTUI style map using\nrt::theme_from_tui().",
+            .tui tui_legacy_style(),
+            .tui_base tui_legacy_base()
+        )
+    ]
+end
+
+def main_menu_items(theme_index)
+    return [
+        map(
+            .label "&File",
+            .items [
+                map(.label "De&fault Theme", .command "default", .shortcut "d"),
+                map(.label "&Next Theme", .command "next", .shortcut "n"),
+                map(.label "&Previous Theme", .command "prev", .shortcut "p"),
+                map(.separator true),
+                map(.label "Theme &Dialog", .command "dialog", .shortcut "m"),
+                map(.separator true),
+                map(.label "&Quit", .command "quit", .shortcut "Ctrl-C")
+            ]
+        ),
+        map(
+            .label "&Themes",
+            .items [
+                map(
+                    .label "&Presets",
+                    .items [
+                        map(.label "&Default", .command "theme:default", .checked theme_index == 0),
+                        map(.label "&Midnight", .command "theme:midnight", .checked theme_index == 1),
+                        map(.label "&Paper", .command "theme:paper", .checked theme_index == 2),
+                        map(.label "&Amber CRT", .command "theme:amber", .checked theme_index == 3),
+                        map(.label "M&ono Slate", .command "theme:mono", .checked theme_index == 4),
+                        map(.label "&Legacy TUI", .command "theme:tui", .checked theme_index == 5)
+                    ]
+                ),
+                map(.separator true),
+                map(.label "&Edit Box", .command "tab:edit", .shortcut "e"),
+                map(.label "&Controls", .command "tab:controls"),
+                map(.label "&Disabled Sample", .command "noop", .enabled false)
+            ]
+        ),
+        map(
+            .label "&Help",
+            .items [
+                map(.label "&Open Dialog", .command "dialog"),
+                map(.label "&About Theme", .command "about")
+            ]
+        )
+    ]
+end
+
+def apply_theme(entry)
+    try
+        case entry["kind"]
+        is "default"
+            rt::theme_default()
+            rt::theme_set(entry["theme"])
+        is "tui"
+            rt::theme_set(rt::theme_from_tui(entry["tui"], entry["tui_base"]))
+        or
+            rt::theme_set(entry["theme"])
+        endcase
+        return map(.ok true, .error "")
+    catch err
+        return map(.ok false, .error err.as_string)
+    endtry
+end
+
+def activate_theme(index, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar)
+    entry = entries[index]
+    result = apply_theme(entry)
+    if not result["ok"]
+        rt::set(status, map(.detail "theme error: " + result["error"].as_string))
+        return false
+    endif
+    info = rt::theme_get()
+    styles = info["styles"]
+    border_styles = info["border_styles"]
+    glyphs = info["glyphs"]
+    formats = info["formats"]
+    meta_text = "mode: " + info["color_mode"].as_string
+    meta_text = meta_text + "\nstyles: " + styles.len.as_string + " | borders: " + border_styles.len.as_string
+    meta_text = meta_text + "\nglyphs: " + glyphs.len.as_string + " | formats: " + formats.len.as_string
+    rt::set(theme_list, map(.selected index))
+    rt::set(theme_desc, map(.text entry["description"].as_string))
+    rt::set(theme_meta, map(.text meta_text))
+    rt::set(theme_badge, map(.text entry["name"].as_string))
+    rt::set(menubar, map(.items main_menu_items(index)))
+    rt::set(status, map(.detail "theme: " + entry["name"].as_string))
+    return true
+end
+
+rt::open()
+try
+    rt::set(0, map(.padding 1, .spacing 1))
+    shell = add_widget(0, "dock", map(.spacing 1))
+
+    status = add_widget(shell, "status_bar", map(
+        .dock "bottom",
+        .height 1,
+        .text "Themes: n/p | d default | m dialog | e edit | Ctrl-C quit",
+        .detail "starting"
+    ))
+
+    menubar = add_widget(shell, "menubar", map(
+        .dock "top",
+        .height 1,
+        .selected 0,
+        .items main_menu_items(0)
+    ))
+
+    header = add_widget(shell, "container", map(
+        .dock "top",
+        .height 1,
+        .layout "horizontal",
+        .spacing 1,
+        .expand false
+    ))
+    title = add_widget(header, "label", map(.text "RTUI Theme Gallery 主题画廊", .style_role "accent", .expand true))
+    theme_badge = add_widget(header, "label", map(.text "Default", .style_role "muted"))
+
+    entries = theme_catalog()
+    theme_names = []
+    foreach entry in entries
+        theme_names = theme_names.append(entry["name"])
+    endfor
+
+    themes_panel = add_widget(shell, "panel", map(
+        .dock "left",
+        .width 28,
+        .title "Themes",
+        .style_role "panel",
+        .spacing 1
+    ))
+    theme_list = add_widget(themes_panel, "select_list", map(
+        .items theme_names,
+        .selected 0,
+        .expand true
+    ))
+    theme_desc = add_widget(themes_panel, "label", map(.text "Select a theme.", .style_role "muted"))
+    theme_meta = add_widget(themes_panel, "label", map(.text "", .style_role "muted"))
+    sidebar_actions = add_widget(themes_panel, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 1,
+        .expand false
+    ))
+    default_btn = add_widget(sidebar_actions, "button", map(.text "Default", .width 9, .height 1))
+    dialog_btn = add_widget(sidebar_actions, "button", map(.text "Dialog", .width 8, .height 1))
+
+    main = add_widget(shell, "grid", map(.dock "fill", .columns 2, .spacing 1))
+
+    roles_panel = add_widget(main, "panel", map(.title "Semantic Roles", .style_role "panel", .spacing 0))
+    role_specs = [
+        map(.text "base: primary text", .style_role "base"),
+        map(.text "muted: secondary text", .style_role "muted"),
+        map(.text "accent: headings and focus", .style_role "accent"),
+        map(.text "success: all systems go", .style_role "success"),
+        map(.text "warning: review needed", .style_role "warning"),
+        map(.text "error: something failed", .style_role "error"),
+        map(.text "disabled: unavailable", .style_role "disabled")
+    ]
+    foreach spec in role_specs
+        add_widget(roles_panel, "label", spec)
+    endfor
+
+    controls_panel = add_widget(main, "panel", map(.title "Controls", .style_role "panel", .spacing 0))
+    preview_tabs = add_widget(controls_panel, "tabs", map(
+        .items ["Controls", "Edit Box"],
+        .selected 0,
+        .expand true
+    ))
+    controls_page = add_widget(preview_tabs, "container", map(.spacing 0))
+    sample_input = add_widget(controls_page, "input", map(
+        .text "UTF-8 输入 café",
+        .placeholder "Type here... 输入",
+        .height 1
+    ))
+    sample_checkbox = add_widget(controls_page, "checkbox", map(.text "Enable 特效", .checked true))
+    sample_radio = add_widget(controls_page, "radio_group", map(
+        .items ["Compact 紧凑", "Comfortable 舒适"],
+        .selected 1
+    ))
+    sample_dropdown = add_widget(controls_page, "dropdown", map(
+        .items ["Rounded 圆角", "Double 双层", "ASCII 字符"],
+        .selected 1
+    ))
+    control_buttons = add_widget(controls_page, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 1,
+        .expand false
+    ))
+    sample_btn = add_widget(control_buttons, "button", map(.text "Apply", .width 9, .height 1))
+    disabled_btn = add_widget(control_buttons, "button", map(.text "Disabled", .width 10, .height 1, .enabled false))
+
+    edit_page = add_widget(preview_tabs, "container", map(.spacing 0))
+    edit_area = add_widget(edit_page, "text_area", map(
+        .expand true,
+        .max_length 0,
+        .text "Paste or type UTF-8 below:\ncafé Привет 日本語 한글\ne\u0301 a\u0308 n\u0303 · ＡＢ 主题\nEmoji: 🐨 🍎 🚀 ✨ 🏴󠁧󠁢󠁥󠁮󠁧󠁿\n"
+    ))
+
+    progress_panel = add_widget(main, "panel", map(.title "Unicode & Charts", .style_role "panel", .spacing 0))
+    progress_percent = add_widget(progress_panel, "progress", map(.min 0, .max 100, .value 72, .format "percent"))
+    progress_count = add_widget(progress_panel, "progress", map(.min 0, .max 12, .value 5, .format "count"))
+    progress_both = add_widget(progress_panel, "progress", map(.min 0, .max 100, .value 43, .format "both"))
+    spark = add_widget(progress_panel, "chart", map(
+        .chart "sparkline",
+        .values [0, 2, 4, 3, 5, 6, 4, 7, 8, 6, 9, 5, 4, 6],
+        .height 1
+    ))
+    utf_label = add_widget(progress_panel, "label", map(.text "UTF-8: café Привет 日本語 한글"))
+    combining_label = add_widget(progress_panel, "label", map(.text "Combining: e\u0301 a\u0308 n\u0303 · ＡＢ"))
+
+    collections_panel = add_widget(main, "panel", map(.title "Collections & Glyphs", .style_role "panel", .spacing 0))
+    sample_table = add_widget(collections_panel, "table", map(
+        .headers ["項目", "点数"],
+        .rows [["日本語", "10"], ["한글", "25"]],
+        .selected 1,
+        .height 3
+    ))
+    sample_tree = add_widget(collections_panel, "tree", map(
+        .items [
+            map(.text "根 Root", .expanded true, .children [map(.text "子 Child")]),
+            map(.text "café e\u0301")
+        ],
+        .selected 2,
+        .height 3
+    ))
+
+    modal = add_widget(0, "modal", map(
+        .x 8,
+        .y 4,
+        .width 68,
+        .height 10,
+        .title "Theme Dialog",
+        .style_role "panel",
+        .spacing 1,
+        .padding 1,
+        .hidden true
+    ))
+    modal_msg = add_widget(modal, "label", map(
+        .text "This dialog is themed by the active theme.\nTry n / p while it is open, or close it with Esc."
+    ))
+    modal_buttons = add_widget(modal, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 1,
+        .expand false
+    ))
+    modal_next = add_widget(modal_buttons, "button", map(.text "Next Theme", .width 13, .height 1))
+    modal_close = add_widget(modal_buttons, "button", map(.text "Close", .width 9, .height 1))
+
+    active_index = 0
+    activate_theme(0, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar)
+    rt::focus(theme_list)
+
+    quit = false
+    while not quit
+        ev = rt::poll(-1)
+        if ev == nil
+            break
+        endif
+        case ev["type"]
+        is "key"
+            case ev["key"]
+            is "ctrl_c"
+                quit = true
+            is "escape"
+                rt::set(modal, map(.hidden true))
+            is "char"
+                case ev["ch"]
+                is "n"
+                    next = (active_index + 1) % entries.len
+                    on activate_theme(next, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = next
+                is "p"
+                    prev = (active_index - 1 + entries.len) % entries.len
+                    on activate_theme(prev, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = prev
+                is "d"
+                    on activate_theme(0, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 0
+                is "m"
+                    rt::set(modal, map(.hidden false))
+                is "e"
+                    rt::set(preview_tabs, map(.selected 1))
+                    rt::focus(edit_area)
+                    rt::set(status, map(.detail "edit box"))
+                endcase
+            endcase
+        is "select"
+            case ev["widget"]
+            is theme_list
+                index = ev["index"]
+                on activate_theme(index, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = index
+            is preview_tabs
+                rt::set(status, map(.detail ev["index"] == 1 ? "edit box" : "controls"))
+            endcase
+        is "activate"
+            case ev["widget"]
+            is default_btn
+                on activate_theme(0, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 0
+            is dialog_btn
+                rt::set(modal, map(.hidden false))
+            is modal_next
+                next = (active_index + 1) % entries.len
+                on activate_theme(next, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = next
+            is modal_close
+                rt::set(modal, map(.hidden true))
+            is sample_btn
+                rt::set(status, map(.detail "sample action clicked"))
+            is menubar
+                command = ev["command"].as_string
+                case command
+                is "default"
+                    on activate_theme(0, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 0
+                is "next"
+                    next = (active_index + 1) % entries.len
+                    on activate_theme(next, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = next
+                is "prev"
+                    prev = (active_index - 1 + entries.len) % entries.len
+                    on activate_theme(prev, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = prev
+                is "dialog"
+                    rt::set(modal, map(.hidden false))
+                is "quit"
+                    quit = true
+                is "theme:default"
+                    on activate_theme(0, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 0
+                is "theme:midnight"
+                    on activate_theme(1, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 1
+                is "theme:paper"
+                    on activate_theme(2, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 2
+                is "theme:amber"
+                    on activate_theme(3, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 3
+                is "theme:mono"
+                    on activate_theme(4, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 4
+                is "theme:tui"
+                    on activate_theme(5, entries, theme_list, theme_desc, theme_meta, theme_badge, status, menubar) do active_index = 5
+                is "tab:edit"
+                    rt::set(preview_tabs, map(.selected 1))
+                    rt::focus(edit_area)
+                    rt::set(status, map(.detail "edit box"))
+                is "tab:controls"
+                    rt::set(preview_tabs, map(.selected 0))
+                    rt::focus(sample_input)
+                    rt::set(status, map(.detail "controls"))
+                is "about"
+                    rt::set(status, map(.detail "RTUI theme gallery"))
+                endcase
+            endcase
+        endcase
+    endwhile
+    rt::close()
+catch err
+    rt::close()
+    println "themegallery error: ", err
+    throw err
+endtry

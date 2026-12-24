@@ -1,0 +1,3 @@
+# Pack a 256-colour palette index.
+accent = rt::color_index(42)
+println accent

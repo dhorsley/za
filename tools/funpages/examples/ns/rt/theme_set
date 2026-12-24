@@ -1,0 +1,5 @@
+rt::open()
+theme = rt::theme_get()
+theme.base.fg = rt::color_rgb(220, 220, 220)
+rt::theme_set(theme)
+rt::close()

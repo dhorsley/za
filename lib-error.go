@@ -206,6 +206,7 @@ func buildErrorLib() {
 		}
 
 		exitCode := args[0].(int)
+		rtuiRestoreAtExit()
 		os.Exit(exitCode)
 		return nil, nil
 	}

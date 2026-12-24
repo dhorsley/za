@@ -1,0 +1,5 @@
+rt::open()
+label = rt::create("label")
+rt::add(0, label)
+rt::submit(label, map(.text "updated"), 100)
+rt::close()

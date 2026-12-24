@@ -1,0 +1,6 @@
+rt::open()
+event = rt::poll(100)
+if event != nil
+    println event.type
+endif
+rt::close()

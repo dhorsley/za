@@ -954,3 +954,87 @@ func TestCallSiteCacheAsyncRace(t *testing.T) {
 		t.Fatalf("cache race output = %q, want %q", strings.TrimSpace(string(out)), "7500 7500 7500 7500")
 	}
 }
+
+func TestNestedTryMarkersAndMalformedExpressionHardening(t *testing.T) {
+	if _, err := os.Stat("go.mod"); err != nil {
+		t.Skip("interpreter regression test requires repository root working directory")
+	}
+	workDir := t.TempDir()
+	exe := filepath.Join(workDir, "za-try-regression")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build za test binary: %v\n%s", err, out)
+	}
+
+	// A nested try inside an unexecuted else-if branch must not leak its
+	// C_Try/C_Endtry markers into the parent function space and execute after
+	// the enclosing try finishes.
+	nested := "try\n" +
+		"    q = false\n" +
+		"    ev = map(.type \"key\")\n" +
+		"    while not q\n" +
+		"        try\n" +
+		"            x = 1\n" +
+		"        catch e\n" +
+		"            x = 2\n" +
+		"        endtry\n" +
+		"        if ev != nil\n" +
+		"            if ev[\"type\"] == \"key\"\n" +
+		"                q = true\n" +
+		"            else if ev[\"type\"] == \"activate\"\n" +
+		"                out = \"\"\n" +
+		"                try\n" +
+		"                    println \"BAD TRY out=\", out\n" +
+		"                catch err\n" +
+		"                    println \"SAVE ERR \"\n" +
+		"                endtry\n" +
+		"            endif\n" +
+		"        endif\n" +
+		"    endwhile\n" +
+		"    println \"after loop\"\n" +
+		"catch outer\n" +
+		"    println \"outer catch\"\n" +
+		"endtry\n" +
+		"println \"done\"\n"
+	nestedPath := filepath.Join(workDir, "nested_try.za")
+	if err := os.WriteFile(nestedPath, []byte(nested), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-a", nestedPath)
+	cmd.Dir = workDir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("nested try regression failed: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "after loop\ndone" {
+		t.Fatalf("nested try output = %q, want %q", got, "after loop\ndone")
+	}
+
+	// Repeated malformed expressions inside try/catch must report errors
+	// without segfaulting even in bounds-check-disabled builds.
+	malformed := "n = 0\n" +
+		"for i = 1 to 5\n" +
+		"    try\n" +
+		"        x = \"a\" +\n" +
+		"            \"b\"\n" +
+		"    catch e\n" +
+		"        n = n + 1\n" +
+		"    endtry\n" +
+		"endfor\n" +
+		"println \"caught=\", n\n"
+	malformedPath := filepath.Join(workDir, "malformed.za")
+	if err := os.WriteFile(malformedPath, []byte(malformed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command(exe, "-a", malformedPath)
+	cmd.Dir = workDir
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("malformed expression regression failed: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "fatal error:") || strings.Contains(string(out), "SIGSEGV") {
+		t.Fatalf("malformed expression caused fatal crash:\n%s", out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "caught=5" {
+		t.Fatalf("malformed expression output = %q, want caught=5", got)
+	}
+}

@@ -1,0 +1,4968 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type rtuiRect struct {
+	x, y, w, h int
+}
+
+type rtuiPadding struct {
+	top, right, bottom, left int
+}
+
+type rtuiWidget struct {
+	id       int
+	kind     string
+	parent   *rtuiWidget
+	children []*rtuiWidget
+
+	// Requested/configured state.
+	x, y          int
+	width, height int
+	minWidth      int
+	minHeight     int
+	layout        string
+	padding       rtuiPadding
+	spacing       int
+	align         string
+	valign        string
+	expand        bool
+	expandSet     bool
+	hidden        bool
+	enabled       bool
+	focusable     bool
+	border        string
+	title         string
+	text          string
+	value         float64
+	min           float64
+	max           float64
+	orientation   string
+	direction     string
+	format        string
+	checked       bool
+	items         []any
+	selected      int
+	placeholder   string
+	detail        string
+	maxLength     int
+	inputCursor   int
+	inputSelect   int
+	scroll        int
+	scrollX       int
+	scrollMax     int
+	open          bool
+	menuPath      []int
+	follow        bool
+	followSet     bool
+	headers       []any
+	rows          []any
+	ratio         float64
+	columns       int
+	dock          string
+	path          string
+	series        []float64
+	chartMode     string
+	styleRole     string
+	borderRole    string
+	titleRole     string
+	fillRole      string
+	emptyRole     string
+	labelRole     string
+	fg, bg        uint32
+	fgSet, bgSet  bool
+	attr          uint16
+	attrMask      uint16
+
+	// Computed render geometry (0-based cells).
+	rect rtuiRect
+}
+
+func newRTUIWidget(id int, kind string) *rtuiWidget {
+	w := &rtuiWidget{
+		id: id, kind: kind,
+		x: 1, y: 1,
+		layout:      "vertical",
+		align:       "left",
+		valign:      "top",
+		enabled:     true,
+		border:      "none",
+		orientation: "horizontal",
+		format:      "percent",
+		styleRole:   "base",
+		borderRole:  "panel_border",
+		titleRole:   "panel_title",
+		fillRole:    "progress_fill",
+		emptyRole:   "progress_empty",
+		labelRole:   "progress_label",
+		value:       0,
+		min:         0,
+		max:         100,
+		inputSelect: -1,
+		ratio:       0.5,
+		chartMode:   "bar",
+	}
+	switch kind {
+	case "root":
+		w.layout = "absolute"
+		w.expand = true
+		w.expandSet = true
+	case "panel":
+		w.layout = "vertical"
+		w.border = "default"
+		w.expand = true
+		w.expandSet = true
+	case "container":
+		w.layout = "vertical"
+		w.expand = true
+		w.expandSet = true
+	case "spacer":
+		w.expand = true
+		w.expandSet = true
+	case "label":
+		w.layout = ""
+		w.styleRole = "base"
+	case "progress":
+		w.layout = ""
+		w.orientation = "horizontal"
+		w.format = "percent"
+	case "button":
+		w.layout = ""
+		w.styleRole = "button"
+		w.focusable = true
+	case "checkbox":
+		w.layout = ""
+		w.focusable = true
+	case "radio_group", "select_list":
+		w.layout = ""
+		w.focusable = true
+	case "input":
+		w.layout = ""
+		w.focusable = true
+		w.styleRole = "input"
+	case "status_bar":
+		w.layout = ""
+		w.styleRole = "status"
+	case "text_area":
+		w.layout = ""
+		w.focusable = true
+		w.styleRole = "input"
+	case "table", "menu", "dropdown", "menubar", "tree":
+		w.layout = ""
+		w.focusable = true
+	case "log_view":
+		w.layout = ""
+		w.focusable = true
+		w.follow = true
+		w.followSet = true
+	case "scroll_view":
+		w.layout = "vertical"
+		w.expand = true
+		w.expandSet = true
+		w.focusable = true
+	case "tabs":
+		w.layout = ""
+		w.focusable = true
+	case "split_pane":
+		w.layout = ""
+		w.expand = true
+		w.expandSet = true
+	case "modal":
+		w.layout = "vertical"
+		w.border = "default"
+	case "grid":
+		w.layout = "grid"
+		w.columns = 2
+		w.expand = true
+		w.expandSet = true
+	case "dock":
+		w.layout = "dock"
+		w.expand = true
+		w.expandSet = true
+	case "file_selector":
+		w.layout = ""
+		w.focusable = true
+		w.path = "."
+	case "fuzzy_selector", "command_palette":
+		w.layout = ""
+		w.focusable = true
+	case "chart":
+		w.layout = ""
+		w.chartMode = "bar"
+		w.fillRole = "progress_fill"
+	}
+	return w
+}
+
+func rtuiParsePadding(v any) (rtuiPadding, error) {
+	if n, ok := rtuiIntFromAny(v); ok {
+		if n < 0 {
+			return rtuiPadding{}, errors.New("padding cannot be negative")
+		}
+		return rtuiPadding{top: n, right: n, bottom: n, left: n}, nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return rtuiPadding{}, errors.New("padding must be an integer or map")
+	}
+	var pad rtuiPadding
+	for k, raw := range m {
+		n, ok := rtuiIntFromAny(raw)
+		if !ok || n < 0 {
+			return rtuiPadding{}, fmt.Errorf("padding %s must be a non-negative integer", k)
+		}
+		switch k {
+		case "top":
+			pad.top = n
+		case "right":
+			pad.right = n
+		case "bottom":
+			pad.bottom = n
+		case "left":
+			pad.left = n
+		default:
+			return rtuiPadding{}, fmt.Errorf("unknown padding key %q", k)
+		}
+	}
+	return pad, nil
+}
+
+func (t *rtuiTheme) hasStyleRole(role string) bool {
+	_, ok := t.styles[role]
+	return ok
+}
+
+func (t *rtuiTheme) hasBorderStyle(name string) bool {
+	_, ok := t.borderStyles[name]
+	return ok
+}
+
+func rtuiParseAnyArray(value any, name string) ([]any, error) {
+	switch v := value.(type) {
+	case []any:
+		out := make([]any, len(v))
+		copy(out, v)
+		return out, nil
+	case []string:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = item
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("option %q must be an array", name)
+	}
+}
+
+func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiTheme) error {
+	needInt := func() (int, error) {
+		n, ok := rtuiIntFromAny(value)
+		if !ok {
+			return 0, fmt.Errorf("option %q must be an integer", key)
+		}
+		return n, nil
+	}
+	needBool := func() (bool, error) {
+		b, ok := rtuiBoolFromAny(value)
+		if !ok {
+			return false, fmt.Errorf("option %q must be boolean", key)
+		}
+		return b, nil
+	}
+	needString := func() (string, error) {
+		s, ok := value.(string)
+		if !ok {
+			return "", fmt.Errorf("option %q must be a string", key)
+		}
+		return s, nil
+	}
+	switch key {
+	case "x", "y":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < 1 {
+			return fmt.Errorf("option %q must be >= 1", key)
+		}
+		if key == "x" {
+			w.x = n
+		} else {
+			w.y = n
+		}
+	case "width", "height", "min_width", "min_height", "spacing":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < 0 {
+			return fmt.Errorf("option %q cannot be negative", key)
+		}
+		switch key {
+		case "width":
+			w.width = n
+		case "height":
+			w.height = n
+		case "min_width":
+			w.minWidth = n
+		case "min_height":
+			w.minHeight = n
+		case "spacing":
+			w.spacing = n
+		}
+	case "layout":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		switch s {
+		case "absolute", "vertical", "horizontal", "grid", "dock":
+			w.layout = s
+		default:
+			return fmt.Errorf("unknown layout %q", s)
+		}
+	case "padding":
+		pad, err := rtuiParsePadding(value)
+		if err != nil {
+			return err
+		}
+		w.padding = pad
+	case "align":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		switch s {
+		case "left", "center", "right":
+			w.align = s
+		case "start":
+			w.align = "left"
+		case "end":
+			w.align = "right"
+		default:
+			return fmt.Errorf("unknown align %q", s)
+		}
+	case "valign":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		switch s {
+		case "top", "middle", "bottom":
+			w.valign = s
+		case "center":
+			w.valign = "middle"
+		default:
+			return fmt.Errorf("unknown valign %q", s)
+		}
+	case "expand":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.expand = b
+		w.expandSet = true
+	case "hidden", "enabled", "focusable":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		switch key {
+		case "hidden":
+			w.hidden = b
+		case "enabled":
+			w.enabled = b
+		case "focusable":
+			w.focusable = b
+		}
+	case "border":
+		switch v := value.(type) {
+		case bool:
+			if v {
+				w.border = "default"
+			} else {
+				w.border = "none"
+			}
+		case string:
+			if v != "none" && v != "default" && !theme.hasBorderStyle(v) {
+				return fmt.Errorf("unknown border style %q", v)
+			}
+			w.border = v
+		default:
+			return errors.New("option \"border\" must be boolean or a border style name")
+		}
+	case "title", "text":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if key == "title" {
+			w.title = s
+		} else {
+			w.text = s
+			if w.kind == "input" || w.kind == "text_area" {
+				w.inputCursor = utf8.RuneCountInString(s)
+				w.inputSelect = -1
+				w.scroll = 0
+				w.scrollX = 0
+			} else if w.kind == "fuzzy_selector" || w.kind == "command_palette" {
+				w.selected = 0
+				w.scroll = 0
+			}
+		}
+	case "columns":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < 1 {
+			return errors.New("option \"columns\" must be >= 1")
+		}
+		w.columns = n
+	case "dock":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		switch s {
+		case "top", "bottom", "left", "right", "fill":
+			w.dock = s
+		default:
+			return fmt.Errorf("unknown dock edge %q", s)
+		}
+	case "path":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		w.path = s
+	case "values":
+		arr, err := rtuiParseAnyArray(value, "values")
+		if err != nil {
+			return err
+		}
+		series := make([]float64, 0, len(arr))
+		for _, raw := range arr {
+			f, ok := rtuiFloatFromAny(raw)
+			if !ok {
+				return errors.New("option \"values\" must contain numbers")
+			}
+			series = append(series, f)
+		}
+		w.series = series
+	case "chart":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if s != "bar" && s != "sparkline" && s != "line" {
+			return fmt.Errorf("unknown chart type %q", s)
+		}
+		w.chartMode = s
+	case "placeholder", "detail":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if key == "placeholder" {
+			w.placeholder = s
+		} else {
+			w.detail = s
+		}
+	case "max_length":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < 0 {
+			return errors.New("option \"max_length\" cannot be negative")
+		}
+		w.maxLength = n
+	case "cursor":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < 0 {
+			return errors.New("option \"cursor\" cannot be negative")
+		}
+		runes := []rune(w.text)
+		if n > len(runes) {
+			n = len(runes)
+		}
+		w.inputCursor = n
+		w.inputSelect = -1
+	case "scroll", "scroll_x":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < 0 {
+			return fmt.Errorf("option %q cannot be negative", key)
+		}
+		if key == "scroll_x" {
+			w.scrollX = n
+		} else {
+			w.scroll = n
+		}
+	case "open":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.open = b
+	case "follow":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.follow = b
+		w.followSet = true
+	case "headers":
+		arr, err := rtuiParseAnyArray(value, "headers")
+		if err != nil {
+			return err
+		}
+		w.headers = arr
+	case "rows":
+		arr, err := rtuiParseAnyArray(value, "rows")
+		if err != nil {
+			return err
+		}
+		rows := make([]any, 0, len(arr))
+		for i, raw := range arr {
+			row, err := rtuiParseAnyArray(raw, fmt.Sprintf("rows[%d]", i))
+			if err != nil {
+				return err
+			}
+			rows = append(rows, row)
+		}
+		w.rows = rows
+		if len(rows) == 0 {
+			w.selected = 0
+		} else if w.selected >= len(rows) {
+			w.selected = len(rows) - 1
+		}
+	case "ratio":
+		f, ok := rtuiFloatFromAny(value)
+		if !ok {
+			return errors.New("option \"ratio\" must be numeric")
+		}
+		if f < 0 || f > 1 {
+			return errors.New("option \"ratio\" must be between 0 and 1")
+		}
+		w.ratio = f
+	case "checked":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.checked = b
+	case "items":
+		var items []any
+		switch v := value.(type) {
+		case []any:
+			items = append(items, v...)
+		case []string:
+			for _, item := range v {
+				items = append(items, item)
+			}
+		default:
+			return errors.New("option \"items\" must be an array")
+		}
+		w.items = items
+		if len(items) == 0 {
+			w.selected = 0
+		} else if w.selected >= len(items) {
+			w.selected = len(items) - 1
+		}
+	case "selected":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < 0 {
+			return errors.New("option \"selected\" cannot be negative")
+		}
+		if w.kind == "table" && len(w.rows) > 0 && n >= len(w.rows) {
+			return fmt.Errorf("option \"selected\" out of range for %d rows", len(w.rows))
+		}
+		if w.kind != "table" && w.kind != "tree" && len(w.items) > 0 && n >= len(w.items) {
+			return fmt.Errorf("option \"selected\" out of range for %d items", len(w.items))
+		}
+		w.selected = n
+	case "value", "min", "max":
+		f, ok := rtuiFloatFromAny(value)
+		if !ok {
+			return fmt.Errorf("option %q must be numeric", key)
+		}
+		switch key {
+		case "value":
+			w.value = f
+		case "min":
+			w.min = f
+		case "max":
+			w.max = f
+		}
+	case "orientation":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if s != "horizontal" && s != "vertical" {
+			return fmt.Errorf("unknown orientation %q", s)
+		}
+		w.orientation = s
+	case "direction":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		switch s {
+		case "ltr", "rtl", "btt", "ttb":
+			w.direction = s
+		default:
+			return fmt.Errorf("unknown direction %q", s)
+		}
+	case "format":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		switch s {
+		case "percent", "count", "both", "none":
+		default:
+			if err := rtuiValidateFormat(s); err != nil {
+				return fmt.Errorf("invalid progress format: %w", err)
+			}
+		}
+		w.format = s
+	case "style_role", "border_role", "title_role", "fill_role", "empty_role", "label_role":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if s == "" || !theme.hasStyleRole(s) {
+			return fmt.Errorf("unknown theme style role %q", s)
+		}
+		switch key {
+		case "style_role":
+			w.styleRole = s
+		case "border_role":
+			w.borderRole = s
+		case "title_role":
+			w.titleRole = s
+		case "fill_role":
+			w.fillRole = s
+		case "empty_role":
+			w.emptyRole = s
+		case "label_role":
+			w.labelRole = s
+		}
+	case "fg", "bg":
+		c, err := rtuiColorFromAny(value)
+		if err != nil {
+			return fmt.Errorf("option %q: %w", key, err)
+		}
+		if key == "fg" {
+			w.fg = c
+			w.fgSet = true
+		} else {
+			w.bg = c
+			w.bgSet = true
+		}
+	case "bold", "dim", "italic", "underline", "blink", "reverse", "hidden_attr", "crossed":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		var bit uint16
+		switch key {
+		case "bold":
+			bit = rtuiAttrBold
+		case "dim":
+			bit = rtuiAttrDim
+		case "italic":
+			bit = rtuiAttrItalic
+		case "underline":
+			bit = rtuiAttrUnderline
+		case "blink":
+			bit = rtuiAttrBlink
+		case "reverse":
+			bit = rtuiAttrReverse
+		case "hidden_attr":
+			bit = rtuiAttrHidden
+		case "crossed":
+			bit = rtuiAttrCrossed
+		}
+		w.attrMask |= bit
+		if b {
+			w.attr |= bit
+		} else {
+			w.attr &^= bit
+		}
+	default:
+		return fmt.Errorf("unknown widget option %q", key)
+	}
+	return nil
+}
+
+func (w *rtuiWidget) applyOptions(opts map[string]any, theme *rtuiTheme) error {
+	if opts == nil {
+		return nil
+	}
+	copyW := *w
+	for k, v := range opts {
+		if err := rtuiApplyWidgetOption(&copyW, k, v, theme); err != nil {
+			return err
+		}
+	}
+	*w = copyW
+	return nil
+}
+
+func (t *rtuiTheme) widgetStyle(w *rtuiWidget, role string) rtuiStyle {
+	base := t.styles["base"]
+	st := base
+	if role != "" && role != "base" {
+		if value, ok := t.styles[role]; ok {
+			if value.fg != 0 {
+				st.fg = value.fg
+			}
+			if value.bg != 0 {
+				st.bg = value.bg
+			}
+			st.attr = value.attr
+		}
+	}
+	if w != nil {
+		if w.fgSet {
+			st.fg = w.fg
+		}
+		if w.bgSet {
+			st.bg = w.bg
+		}
+		st.attr = (st.attr &^ w.attrMask) | (w.attr & w.attrMask)
+	}
+	return rtuiQuantizeStyle(st, t.colorMode)
+}
+
+func (t *rtuiTheme) widgetBorder(w *rtuiWidget) (rtuiBorderChars, bool) {
+	if w == nil || w.kind == "label" || w.kind == "progress" || w.kind == "spacer" {
+		return rtuiBorderChars{}, false
+	}
+	name := w.border
+	if name == "" || name == "none" {
+		return rtuiBorderChars{}, false
+	}
+	if name == "default" {
+		if roleName, ok := t.borderRoles[w.kind]; ok {
+			name = roleName
+		} else if roleName, ok := t.borderRoles["default"]; ok {
+			name = roleName
+		} else {
+			name = "single"
+		}
+	}
+	b, ok := t.borderStyles[name]
+	if !ok {
+		return rtuiBorderChars{}, false
+	}
+	return b, true
+}
+
+func (w *rtuiWidget) contentRect(theme *rtuiTheme) rtuiRect {
+	r := w.rect
+	r.x += w.padding.left
+	r.y += w.padding.top
+	r.w -= w.padding.left + w.padding.right
+	r.h -= w.padding.top + w.padding.bottom
+	if _, hasBorder := theme.widgetBorder(w); hasBorder {
+		if r.w >= 2 && r.h >= 2 {
+			r.x++
+			r.y++
+			r.w -= 2
+			r.h -= 2
+		} else {
+			r.w = 0
+			r.h = 0
+		}
+	}
+	if r.w < 0 {
+		r.w = 0
+	}
+	if r.h < 0 {
+		r.h = 0
+	}
+	return r
+}
+
+func rtuiPreferredWidth(w *rtuiWidget) int {
+	switch w.kind {
+	case "label":
+		lines := rtuiSplitLines(w.text)
+		max := 0
+		for _, line := range lines {
+			if line.width > max {
+				max = line.width
+			}
+		}
+		if max < w.minWidth {
+			max = w.minWidth
+		}
+		return max
+	case "progress":
+		if w.orientation == "vertical" {
+			return 1
+		}
+		return 20
+	case "button":
+		width := rtuiLineDisplayWidth(w.text) + 2
+		if width < 2 {
+			width = 2
+		}
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "checkbox":
+		width := rtuiLineDisplayWidth("[ ]") + 1 + rtuiLineDisplayWidth(w.text)
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "radio_group":
+		max := 0
+		for _, item := range w.items {
+			if width := rtuiLineDisplayWidth(fmt.Sprint(item)); width > max {
+				max = width
+			}
+		}
+		width := max + 4
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "select_list":
+		max := 0
+		for _, item := range w.items {
+			if width := rtuiLineDisplayWidth(fmt.Sprint(item)); width > max {
+				max = width
+			}
+		}
+		width := max + 2
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "input", "text_area":
+		width := 20
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "status_bar":
+		width := rtuiLineDisplayWidth(w.text) + rtuiLineDisplayWidth(w.detail)
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "menu", "dropdown":
+		max := 0
+		for _, item := range w.items {
+			if width := rtuiLineDisplayWidth(fmt.Sprint(item)); width > max {
+				max = width
+			}
+		}
+		width := max + 2
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "table":
+		width := rtuiTablePreferredWidth(w)
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "log_view":
+		max := 0
+		for _, item := range w.items {
+			if width := rtuiLineDisplayWidth(fmt.Sprint(item)); width > max {
+				max = width
+			}
+		}
+		if max < w.minWidth {
+			max = w.minWidth
+		}
+		return max
+	case "tabs":
+		max := 0
+		for _, item := range w.items {
+			if width := rtuiLineDisplayWidth(fmt.Sprint(item)) + 3; width > max {
+				max = width
+			}
+		}
+		if max < w.minWidth {
+			max = w.minWidth
+		}
+		return max
+	case "tree":
+		max := 0
+		for _, node := range rtuiTreeVisibleNodes(w.items) {
+			width := node.depth*2 + rtuiLineDisplayWidth(node.text) + 2
+			if width > max {
+				max = width
+			}
+		}
+		if max < w.minWidth {
+			max = w.minWidth
+		}
+		return max
+	case "file_selector", "fuzzy_selector", "command_palette":
+		max := 0
+		for _, item := range w.items {
+			if width := rtuiLineDisplayWidth(fmt.Sprint(item)); width > max {
+				max = width
+			}
+		}
+		width := max + 4
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "chart":
+		width := 20
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "scroll_view", "split_pane", "modal", "grid", "dock":
+		if w.minWidth > 0 {
+			return w.minWidth
+		}
+		return 0
+	}
+	return 0
+}
+
+func rtuiPreferredHeight(w *rtuiWidget) int {
+	switch w.kind {
+	case "label":
+		lines := len(rtuiSplitLines(w.text))
+		if lines < 1 {
+			lines = 1
+		}
+		if lines < w.minHeight {
+			lines = w.minHeight
+		}
+		return lines
+	case "progress":
+		if w.orientation == "vertical" {
+			return 5
+		}
+		return 1
+	case "button", "checkbox":
+		height := 1
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "radio_group", "select_list":
+		height := len(w.items)
+		if height < 1 {
+			height = 1
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "input", "status_bar", "tabs":
+		height := 1
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "text_area":
+		height := 5
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "menu", "dropdown":
+		height := len(w.items)
+		if height < 1 {
+			height = 1
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "table":
+		height := len(w.rows)
+		if len(w.headers) > 0 {
+			height++
+		}
+		if height < 1 {
+			height = 1
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "log_view", "tree":
+		height := len(w.items)
+		if height < 1 {
+			height = 1
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "file_selector":
+		height := len(w.items)
+		if height < 1 {
+			height = 1
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "fuzzy_selector", "command_palette":
+		height := len(w.items) + 1
+		if height < 2 {
+			height = 2
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "chart":
+		height := 5
+		if w.chartMode == "sparkline" {
+			height = 1
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "scroll_view", "split_pane", "modal", "grid", "dock":
+		if w.minHeight > 0 {
+			return w.minHeight
+		}
+		return 0
+	}
+	return 0
+}
+
+func rtuiIntersectRect(a, b rtuiRect) rtuiRect {
+	x1 := a.x
+	if b.x > x1 {
+		x1 = b.x
+	}
+	y1 := a.y
+	if b.y > y1 {
+		y1 = b.y
+	}
+	x2 := a.x + a.w
+	if b.x+b.w < x2 {
+		x2 = b.x + b.w
+	}
+	y2 := a.y + a.h
+	if b.y+b.h < y2 {
+		y2 = b.y + b.h
+	}
+	w := x2 - x1
+	h := y2 - y1
+	if w < 0 {
+		w = 0
+	}
+	if h < 0 {
+		h = 0
+	}
+	return rtuiRect{x: x1, y: y1, w: w, h: h}
+}
+
+func rtuiLayoutWidget(w *rtuiWidget, theme *rtuiTheme) {
+	visible := make([]*rtuiWidget, 0, len(w.children))
+	for _, child := range w.children {
+		if child.hidden {
+			child.rect = rtuiRect{}
+			continue
+		}
+		visible = append(visible, child)
+	}
+	if len(visible) == 0 {
+		return
+	}
+	content := w.contentRect(theme)
+	if content.w <= 0 || content.h <= 0 {
+		for _, child := range visible {
+			child.rect = rtuiRect{x: content.x, y: content.y}
+			rtuiLayoutWidget(child, theme)
+		}
+		return
+	}
+	if rtuiLayoutAdvancedWidget(w, content, theme, visible) {
+		return
+	}
+	switch w.layout {
+	case "horizontal":
+		gaps := w.spacing * (len(visible) - 1)
+		if gaps < 0 {
+			gaps = 0
+		}
+		fixed := 0
+		flexCount := 0
+		for _, child := range visible {
+			if child.expand {
+				flexCount++
+				continue
+			}
+			main := child.width
+			if main <= 0 {
+				main = rtuiPreferredWidth(child)
+			}
+			if main < child.minWidth {
+				main = child.minWidth
+			}
+			fixed += main
+		}
+		remaining := content.w - gaps - fixed
+		if remaining < 0 {
+			remaining = 0
+		}
+		share := 0
+		extra := 0
+		if flexCount > 0 {
+			share = remaining / flexCount
+			extra = remaining % flexCount
+		}
+		cx := content.x
+		for _, child := range visible {
+			main := 0
+			if child.expand {
+				main = share
+				if extra > 0 {
+					main++
+					extra--
+				}
+			} else {
+				main = child.width
+				if main <= 0 {
+					main = rtuiPreferredWidth(child)
+				}
+				if main < child.minWidth {
+					main = child.minWidth
+				}
+			}
+			if main > content.w {
+				main = content.w
+			}
+			if main < 0 {
+				main = 0
+			}
+			cross := child.height
+			autoCross := cross <= 0
+			if autoCross {
+				cross = content.h
+			}
+			if cross < child.minHeight && child.minHeight <= content.h {
+				cross = child.minHeight
+			}
+			if cross > content.h {
+				cross = content.h
+			}
+			if cross < 0 {
+				cross = 0
+			}
+			cy := content.y
+			if !autoCross && cross < content.h {
+				switch child.valign {
+				case "middle":
+					cy += (content.h - cross) / 2
+				case "bottom":
+					cy += content.h - cross
+				}
+			}
+			child.rect = rtuiRect{x: cx, y: cy, w: main, h: cross}
+			rtuiLayoutWidget(child, theme)
+			cx += main + w.spacing
+		}
+	default: // vertical and absolute handled separately
+		if w.layout == "absolute" {
+			for _, child := range visible {
+				offX := child.x - 1
+				offY := child.y - 1
+				if offX < 0 {
+					offX = 0
+				}
+				if offY < 0 {
+					offY = 0
+				}
+				x := content.x + offX
+				y := content.y + offY
+				cw := child.width
+				if cw <= 0 {
+					cw = content.w - offX
+				}
+				if cw < child.minWidth {
+					cw = child.minWidth
+				}
+				if cw < 0 {
+					cw = 0
+				}
+				ch := child.height
+				if ch <= 0 {
+					ch = content.h - offY
+				}
+				if ch < child.minHeight {
+					ch = child.minHeight
+				}
+				if ch < 0 {
+					ch = 0
+				}
+				child.rect = rtuiRect{x: x, y: y, w: cw, h: ch}
+				rtuiLayoutWidget(child, theme)
+			}
+			return
+		}
+		gaps := w.spacing * (len(visible) - 1)
+		if gaps < 0 {
+			gaps = 0
+		}
+		fixed := 0
+		flexCount := 0
+		for _, child := range visible {
+			if child.expand {
+				flexCount++
+				continue
+			}
+			main := child.height
+			if main <= 0 {
+				main = rtuiPreferredHeight(child)
+			}
+			if main < child.minHeight {
+				main = child.minHeight
+			}
+			fixed += main
+		}
+		remaining := content.h - gaps - fixed
+		if remaining < 0 {
+			remaining = 0
+		}
+		share := 0
+		extra := 0
+		if flexCount > 0 {
+			share = remaining / flexCount
+			extra = remaining % flexCount
+		}
+		cy := content.y
+		for _, child := range visible {
+			main := 0
+			if child.expand {
+				main = share
+				if extra > 0 {
+					main++
+					extra--
+				}
+			} else {
+				main = child.height
+				if main <= 0 {
+					main = rtuiPreferredHeight(child)
+				}
+				if main < child.minHeight {
+					main = child.minHeight
+				}
+			}
+			if main > content.h {
+				main = content.h
+			}
+			if main < 0 {
+				main = 0
+			}
+			cross := child.width
+			autoCross := cross <= 0
+			if autoCross {
+				cross = content.w
+			}
+			if cross < child.minWidth && child.minWidth <= content.w {
+				cross = child.minWidth
+			}
+			if cross > content.w {
+				cross = content.w
+			}
+			if cross < 0 {
+				cross = 0
+			}
+			cx := content.x
+			if !autoCross && cross < content.w {
+				switch child.align {
+				case "center":
+					cx += (content.w - cross) / 2
+				case "right":
+					cx += content.w - cross
+				}
+			}
+			child.rect = rtuiRect{x: cx, y: cy, w: cross, h: main}
+			rtuiLayoutWidget(child, theme)
+			cy += main + w.spacing
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawWidgetBorder(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	rect := rtuiIntersectRect(w.rect, clip)
+	if rect.w <= 0 || rect.h <= 0 {
+		return
+	}
+	chars, ok := theme.widgetBorder(w)
+	if !ok {
+		return
+	}
+	style := theme.widgetStyle(w, w.borderRole)
+	x, y, width, height := w.rect.x, w.rect.y, w.rect.w, w.rect.h
+	if width <= 0 || height <= 0 {
+		return
+	}
+	if height >= 1 {
+		if width == 1 {
+			r.putStyledTextClip(y, x, chars.LM, style, rect.x, rect.y, rect.w, rect.h)
+		} else {
+			top := chars.TL + strings.Repeat(chars.TM, width-2) + chars.TR
+			r.putStyledTextClip(y, x, top, style, rect.x, rect.y, rect.w, 1)
+			if height > 1 {
+				bottom := chars.BL + strings.Repeat(chars.BM, width-2) + chars.BR
+				r.putStyledTextClip(y+height-1, x, bottom, style, rect.x, rect.y+height-1, rect.w, 1)
+			}
+		}
+	}
+	if height > 2 && width >= 2 {
+		for row := y + 1; row < y+height-1; row++ {
+			r.putStyledTextClip(row, x, chars.LM, style, rect.x, row, 1, 1)
+			r.putStyledTextClip(row, x+width-1, chars.RM, style, rect.x+width-1, row, 1, 1)
+		}
+	}
+	if (w.kind == "panel" || w.kind == "modal") && w.title != "" && width >= 4 {
+		title := " " + w.title + " "
+		titleStyle := theme.widgetStyle(w, w.titleRole)
+		r.putStyledTextClip(y, x+2, title, titleStyle, x+1, y, width-2, 1)
+	}
+}
+
+func (r *rtuiRenderer) drawLabelWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 || w.text == "" {
+		return
+	}
+	style := theme.widgetStyle(w, w.styleRole)
+	lines := rtuiSplitLines(w.text)
+	if len(lines) == 0 {
+		return
+	}
+	totalH := len(lines)
+	if totalH > content.h {
+		totalH = content.h
+	}
+	startY := content.y
+	switch w.valign {
+	case "middle":
+		if content.h > len(lines) {
+			startY += (content.h - len(lines)) / 2
+		}
+	case "bottom":
+		if content.h > len(lines) {
+			startY += content.h - len(lines)
+		}
+	}
+	for i := 0; i < totalH; i++ {
+		line := lines[i]
+		x := content.x
+		if line.width < content.w {
+			switch w.align {
+			case "center":
+				x += (content.w - line.width) / 2
+			case "right":
+				x += content.w - line.width
+			}
+		}
+		r.putStyledTextClip(startY+i, x, line.text, style, content.x, content.y, content.w, content.h)
+	}
+}
+
+func rtuiProgressRatio(w *rtuiWidget) float64 {
+	if w.max <= w.min {
+		if w.value > w.min {
+			return 1
+		}
+		return 0
+	}
+	ratio := (w.value - w.min) / (w.max - w.min)
+	if ratio < 0 {
+		ratio = 0
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	return ratio
+}
+
+func (w *rtuiWidget) progressFormatTemplate(theme *rtuiTheme) string {
+	switch w.format {
+	case "percent":
+		return theme.format("progress_percent")
+	case "count":
+		return theme.format("progress_count")
+	case "both":
+		return theme.format("progress_both")
+	case "none":
+		return theme.format("progress_none")
+	default:
+		return w.format
+	}
+}
+
+func rtuiLineDisplayWidth(s string) int {
+	lines := rtuiSplitLines(s)
+	max := 0
+	for _, line := range lines {
+		if line.width > max {
+			max = line.width
+		}
+	}
+	return max
+}
+
+func (r *rtuiRenderer) drawProgressWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	ratio := rtuiProgressRatio(w)
+	fillStyle := theme.widgetStyle(w, w.fillRole)
+	emptyStyle := theme.widgetStyle(w, w.emptyRole)
+	labelStyle := theme.widgetStyle(w, w.labelRole)
+	format := w.progressFormatTemplate(theme)
+	if w.orientation == "vertical" {
+		glyphs := theme.progressV
+		cellCount := content.h
+		label := rtuiExpandFormat(format, ratio, w.value, w.min, w.max, cellCount)
+		// Vertical bar uses its first column; label uses the remaining width.
+		barCol := content.x
+		direction := w.direction
+		if direction != "ttb" {
+			direction = "btt"
+		}
+		filled := int(ratio * float64(cellCount))
+		if filled > cellCount {
+			filled = cellCount
+		}
+		frac := ratio*float64(cellCount) - float64(filled)
+		row := content.y + content.h - 1
+		for i := 0; i < cellCount; i++ {
+			drawRow := row - i
+			if direction == "ttb" {
+				drawRow = content.y + i
+			}
+			glyph := glyphs.Empty
+			style := emptyStyle
+			if i < filled {
+				glyph = glyphs.Filled
+				style = fillStyle
+				if glyphs.Head != "" && i == filled-1 {
+					glyph = glyphs.Head
+				}
+			} else if i == filled && frac > 0 && glyphs.Partial != "" {
+				glyph = glyphs.Partial
+				style = fillStyle
+			}
+			if drawRow >= content.y && drawRow < content.y+content.h {
+				r.putStyledTextClip(drawRow, barCol, glyph, style, content.x, content.y, 1, content.h)
+			}
+		}
+		if label != "" && content.w > 1 {
+			labelY := content.y + (content.h-1)/2
+			r.putStyledTextClip(labelY, content.x+1, label, labelStyle, content.x+1, content.y, content.w-1, content.h)
+		}
+		return
+	}
+
+	glyphs := theme.progressH
+	rowY := content.y
+	switch w.valign {
+	case "middle":
+		rowY += (content.h - 1) / 2
+	case "bottom":
+		rowY += content.h - 1
+	}
+	label := rtuiExpandFormat(format, ratio, w.value, w.min, w.max, content.w)
+	labelWidth := rtuiLineDisplayWidth(label)
+	barWidth := content.w
+	if labelWidth > 0 {
+		if content.w > labelWidth {
+			barWidth = content.w - labelWidth
+		} else {
+			barWidth = 0
+		}
+	}
+	label = rtuiExpandFormat(format, ratio, w.value, w.min, w.max, barWidth)
+	labelWidth = rtuiLineDisplayWidth(label)
+	if labelWidth > 0 {
+		if content.w > labelWidth {
+			barWidth = content.w - labelWidth
+		} else {
+			barWidth = 0
+		}
+	}
+	direction := w.direction
+	if direction != "rtl" {
+		direction = "ltr"
+	}
+	filled := int(ratio * float64(barWidth))
+	if filled > barWidth {
+		filled = barWidth
+	}
+	frac := ratio*float64(barWidth) - float64(filled)
+	for i := 0; i < barWidth; i++ {
+		logical := i
+		if direction == "rtl" {
+			logical = barWidth - 1 - i
+		}
+		glyph := glyphs.Empty
+		style := emptyStyle
+		if logical < filled {
+			glyph = glyphs.Filled
+			style = fillStyle
+			if glyphs.Head != "" && logical == filled-1 {
+				glyph = glyphs.Head
+			}
+		} else if logical == filled && frac > 0 && glyphs.Partial != "" {
+			glyph = glyphs.Partial
+			style = fillStyle
+		}
+		r.putStyledTextClip(rowY, content.x+i, glyph, style, content.x, rowY, barWidth, 1)
+	}
+	if label != "" && barWidth < content.w {
+		r.putStyledTextClip(rowY, content.x+barWidth, label, labelStyle, content.x+barWidth, rowY, content.w-barWidth, 1)
+	}
+}
+
+func (r *rtuiRenderer) drawWidgetTree(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	if w == nil || w.hidden {
+		return
+	}
+	nodeClip := rtuiIntersectRect(w.rect, clip)
+	if nodeClip.w <= 0 || nodeClip.h <= 0 {
+		return
+	}
+	switch w.kind {
+	case "root", "container", "panel", "modal", "grid", "dock":
+		baseStyle := theme.widgetStyle(w, w.styleRole)
+		if w.kind == "modal" || baseStyle != (rtuiStyle{}) && (baseStyle.bg != 0 || baseStyle.fg != 0 || baseStyle.attr != 0) {
+			// Modals overlay other widgets and must always clear their full
+			// rectangle, even with the default (zero) style, so they render
+			// opaquely instead of showing the panel underneath.
+			r.fillRect(nodeClip.x, nodeClip.y, nodeClip.w, nodeClip.h, baseStyle)
+		}
+		r.drawWidgetBorder(w, theme, nodeClip)
+		content := rtuiIntersectRect(w.contentRect(theme), nodeClip)
+		for _, child := range w.children {
+			r.drawWidgetTree(child, theme, content)
+		}
+	case "scroll_view", "tabs", "split_pane":
+		r.drawAdvancedContainerWidget(w, theme, nodeClip)
+	case "label":
+		r.drawLabelWidget(w, theme, nodeClip)
+	case "progress":
+		r.drawProgressWidget(w, theme, nodeClip)
+	case "button":
+		r.drawButtonWidget(w, theme, nodeClip)
+	case "checkbox":
+		r.drawCheckboxWidget(w, theme, nodeClip)
+	case "radio_group", "select_list":
+		r.drawListChoiceWidget(w, theme, nodeClip)
+	case "input", "status_bar", "table", "menu", "dropdown", "log_view", "text_area", "tree":
+		r.drawAdvancedLeafWidget(w, theme, nodeClip)
+	case "file_selector", "fuzzy_selector", "command_palette", "chart":
+		r.drawStage7LeafWidget(w, theme, nodeClip)
+	case "menubar":
+		r.drawMenubarWidget(w, theme, nodeClip)
+	case "spacer":
+	}
+}
+
+func (w *rtuiWidget) optionsMap() map[string]any {
+	out := map[string]any{
+		"type": w.kind,
+		"parent": func() int {
+			if w.parent != nil {
+				return w.parent.id
+			}
+			return -1
+		}(),
+		"x":           w.x,
+		"y":           w.y,
+		"width":       w.width,
+		"height":      w.height,
+		"min_width":   w.minWidth,
+		"min_height":  w.minHeight,
+		"layout":      w.layout,
+		"spacing":     w.spacing,
+		"padding":     map[string]any{"top": w.padding.top, "right": w.padding.right, "bottom": w.padding.bottom, "left": w.padding.left},
+		"align":       w.align,
+		"valign":      w.valign,
+		"expand":      w.expand,
+		"hidden":      w.hidden,
+		"enabled":     w.enabled,
+		"focusable":   w.focusable,
+		"border":      w.border,
+		"title":       w.title,
+		"text":        w.text,
+		"value":       w.value,
+		"min":         w.min,
+		"max":         w.max,
+		"orientation": w.orientation,
+		"direction":   w.direction,
+		"format":      w.format,
+		"checked":     w.checked,
+		"selected":    w.selected,
+		"placeholder": w.placeholder,
+		"detail":      w.detail,
+		"max_length":  w.maxLength,
+		"cursor":      w.inputCursor,
+		"scroll":      w.scroll,
+		"scroll_x":    w.scrollX,
+		"open":        w.open,
+		"follow":      w.follow,
+		"ratio":       w.ratio,
+		"columns":     w.columns,
+		"dock":        w.dock,
+		"path":        w.path,
+		"chart":       w.chartMode,
+		"style_role":  w.styleRole,
+		"border_role": w.borderRole,
+		"title_role":  w.titleRole,
+		"fill_role":   w.fillRole,
+		"empty_role":  w.emptyRole,
+		"label_role":  w.labelRole,
+		"fg":          int(w.fg),
+		"bg":          int(w.bg),
+		"bold":        w.attr&rtuiAttrBold != 0,
+		"dim":         w.attr&rtuiAttrDim != 0,
+		"italic":      w.attr&rtuiAttrItalic != 0,
+		"underline":   w.attr&rtuiAttrUnderline != 0,
+		"blink":       w.attr&rtuiAttrBlink != 0,
+		"reverse":     w.attr&rtuiAttrReverse != 0,
+		"hidden_attr": w.attr&rtuiAttrHidden != 0,
+		"crossed":     w.attr&rtuiAttrCrossed != 0,
+	}
+	items := make([]any, len(w.items))
+	copy(items, w.items)
+	out["items"] = items
+	if w.kind == "menubar" {
+		menuPath := make([]any, len(w.menuPath))
+		for i, idx := range w.menuPath {
+			menuPath[i] = idx
+		}
+		out["menu_path"] = menuPath
+	}
+	headers := make([]any, len(w.headers))
+	copy(headers, w.headers)
+	out["headers"] = headers
+	rows := make([]any, len(w.rows))
+	for i, row := range w.rows {
+		if vals, ok := row.([]any); ok {
+			cp := make([]any, len(vals))
+			copy(cp, vals)
+			rows[i] = cp
+		} else {
+			rows[i] = row
+		}
+	}
+	out["rows"] = rows
+	values := make([]any, len(w.series))
+	for i, f := range w.series {
+		values[i] = f
+	}
+	out["values"] = values
+	out["allocated_x"] = w.rect.x + 1
+	out["allocated_y"] = w.rect.y + 1
+	out["allocated_width"] = w.rect.w
+	out["allocated_height"] = w.rect.h
+	return out
+}
+
+func rtuiNormalizeWidgetKind(kind string) (string, bool) {
+	switch kind {
+	case "label", "panel", "container", "spacer", "progress", "button", "checkbox", "radio_group", "select_list",
+		"input", "status_bar", "text_area", "table", "menu", "dropdown", "menubar", "log_view", "scroll_view", "tabs", "split_pane", "modal", "tree",
+		"grid", "dock", "file_selector", "fuzzy_selector", "command_palette", "chart":
+		return kind, true
+	case "radio":
+		return "radio_group", true
+	case "select", "list":
+		return "select_list", true
+	case "text_input":
+		return "input", true
+	case "status":
+		return "status_bar", true
+	case "textarea", "multiline":
+		return "text_area", true
+	case "scroll":
+		return "scroll_view", true
+	case "tab":
+		return "tabs", true
+	case "split":
+		return "split_pane", true
+	case "dialog":
+		return "modal", true
+	case "log":
+		return "log_view", true
+	case "file_picker":
+		return "file_selector", true
+	case "fuzzy":
+		return "fuzzy_selector", true
+	case "palette":
+		return "command_palette", true
+	case "menu_bar":
+		return "menubar", true
+	}
+	return "", false
+}
+
+func (s *rtuiSession) ensureRootLocked() {
+	if s.root == nil {
+		s.root = newRTUIWidget(0, "root")
+		s.widgets = map[int]*rtuiWidget{0: s.root}
+		s.nextWidgetID = 1
+	}
+}
+
+func (s *rtuiSession) createWidgetLocked(kind string) (int, error) {
+	kind, ok := rtuiNormalizeWidgetKind(kind)
+	if !ok {
+		return 0, fmt.Errorf("unknown rtui widget type %q", kind)
+	}
+	s.ensureRootLocked()
+	id := s.nextWidgetID
+	s.nextWidgetID++
+	w := newRTUIWidget(id, kind)
+	if kind == "file_selector" {
+		rtuiFileSelectorRefresh(w)
+	}
+	s.widgets[id] = w
+	s.widgetMode = true
+	s.renderDirty = true
+	s.renderer.invalidate()
+	return id, nil
+}
+
+func (s *rtuiSession) findWidgetLocked(handle int) (*rtuiWidget, error) {
+	if handle == 0 {
+		s.ensureRootLocked()
+		return s.root, nil
+	}
+	w, ok := s.widgets[handle]
+	if !ok || w == nil {
+		return nil, fmt.Errorf("unknown rtui widget handle %d", handle)
+	}
+	return w, nil
+}
+
+func (s *rtuiSession) removeWidgetLocked(handle int) error {
+	if handle <= 0 {
+		return errors.New("cannot remove root rtui widget")
+	}
+	beforeTop := s.activeModalLocked()
+	w, err := s.findWidgetLocked(handle)
+	if err != nil {
+		return err
+	}
+	if w.parent != nil {
+		parent := w.parent
+		for i, child := range parent.children {
+			if child == w {
+				parent.children = append(parent.children[:i], parent.children[i+1:]...)
+				break
+			}
+		}
+	}
+	var destroy func(*rtuiWidget)
+	destroy = func(n *rtuiWidget) {
+		for _, child := range n.children {
+			destroy(child)
+		}
+		delete(s.widgets, n.id)
+		n.parent = nil
+		n.children = nil
+	}
+	destroy(w)
+	if s.focusID >= 0 {
+		if _, ok := s.widgets[s.focusID]; !ok {
+			s.focusID = -1
+		}
+	}
+	s.afterModalChangeLocked(beforeTop)
+	s.widgetMode = true
+	s.renderDirty = true
+	s.renderer.invalidate()
+	return nil
+}
+
+func (s *rtuiSession) addWidgetLocked(parentID, childID int) error {
+	beforeTop := s.activeModalLocked()
+	parent, err := s.findWidgetLocked(parentID)
+	if err != nil {
+		return err
+	}
+	if childID <= 0 {
+		return errors.New("cannot add root widget as a child")
+	}
+	child, err := s.findWidgetLocked(childID)
+	if err != nil {
+		return err
+	}
+	if parent == child {
+		return errors.New("cannot add rtui widget to itself")
+	}
+	for p := parent; p != nil; p = p.parent {
+		if p == child {
+			return errors.New("rtui widget hierarchy cycle")
+		}
+	}
+	if child.parent != nil {
+		old := child.parent
+		for i, c := range old.children {
+			if c == child {
+				old.children = append(old.children[:i], old.children[i+1:]...)
+				break
+			}
+		}
+	}
+	child.parent = parent
+	parent.children = append(parent.children, child)
+	s.afterModalChangeLocked(beforeTop)
+	s.widgetMode = true
+	s.renderDirty = true
+	s.renderer.invalidate()
+	return nil
+}
+
+func rtuiParseThemeMapArg(v any) (map[string]any, error) {
+	if v == nil {
+		return map[string]any{}, nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("theme argument must be a map")
+	}
+	return m, nil
+}
+
+type rtuiTreeNode struct {
+	text     string
+	depth    int
+	branch   bool
+	expanded bool
+	node     map[string]any
+}
+
+func rtuiRowValues(row any) []any {
+	switch r := row.(type) {
+	case []any:
+		return r
+	case []string:
+		out := make([]any, len(r))
+		for i, v := range r {
+			out[i] = v
+		}
+		return out
+	default:
+		return []any{row}
+	}
+}
+
+func rtuiTableColumnWidths(w *rtuiWidget) []int {
+	cols := 0
+	if len(w.headers) > cols {
+		cols = len(w.headers)
+	}
+	for _, row := range w.rows {
+		if n := len(rtuiRowValues(row)); n > cols {
+			cols = n
+		}
+	}
+	widths := make([]int, cols)
+	for i, cell := range w.headers {
+		if lw := rtuiLineDisplayWidth(fmt.Sprint(cell)); lw > widths[i] {
+			widths[i] = lw
+		}
+	}
+	for _, row := range w.rows {
+		for i, cell := range rtuiRowValues(row) {
+			if lw := rtuiLineDisplayWidth(fmt.Sprint(cell)); lw > widths[i] {
+				widths[i] = lw
+			}
+		}
+	}
+	return widths
+}
+
+func rtuiTablePreferredWidth(w *rtuiWidget) int {
+	widths := rtuiTableColumnWidths(w)
+	if len(widths) == 0 {
+		return 0
+	}
+	total := 0
+	for _, width := range widths {
+		total += width
+	}
+	if len(widths) > 1 {
+		total += (len(widths) - 1) * 3
+	}
+	return total
+}
+
+func rtuiTableLine(values []any, widths []int) string {
+	if len(widths) == 0 {
+		return ""
+	}
+	parts := make([]string, len(widths))
+	for i := range widths {
+		var cell string
+		if i < len(values) {
+			cell = fmt.Sprint(values[i])
+		}
+		pad := widths[i] - rtuiLineDisplayWidth(cell)
+		if pad < 0 {
+			pad = 0
+		}
+		parts[i] = cell + strings.Repeat(" ", pad)
+	}
+	return strings.Join(parts, " │ ")
+}
+
+func rtuiTableHeaderRows(w *rtuiWidget) int {
+	if len(w.headers) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func rtuiTableVisible(w *rtuiWidget, height int) (offset, visibleRows, visibleHeight int) {
+	available := height - rtuiTableHeaderRows(w)
+	if available < 1 {
+		available = 1
+	}
+	n := len(w.rows)
+	if n <= available {
+		return 0, n, available
+	}
+	selected := w.selected
+	if selected < 0 {
+		selected = 0
+	}
+	if selected >= n {
+		selected = n - 1
+	}
+	if selected >= available {
+		offset = selected - available + 1
+	}
+	maxOffset := n - available
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return offset, available, available
+}
+
+func rtuiTableRowAt(w *rtuiWidget, content rtuiRect, y int) int {
+	row := y - content.y - rtuiTableHeaderRows(w)
+	if row < 0 {
+		return -1
+	}
+	offset, _, _ := rtuiTableVisible(w, content.h)
+	idx := offset + row
+	if idx < 0 || idx >= len(w.rows) {
+		return -1
+	}
+	return idx
+}
+
+func rtuiParseAnyArrayOrNil(value any) []any {
+	if arr, err := rtuiParseAnyArray(value, ""); err == nil {
+		return arr
+	}
+	return nil
+}
+
+func rtuiTreeChildren(node any) []any {
+	m, ok := node.(map[string]any)
+	if !ok {
+		return nil
+	}
+	raw, ok := m["children"]
+	if !ok {
+		return nil
+	}
+	return rtuiParseAnyArrayOrNil(raw)
+}
+
+func rtuiTreeVisibleNodes(items []any) []rtuiTreeNode {
+	var out []rtuiTreeNode
+	var walk func(items []any, depth int)
+	walk = func(items []any, depth int) {
+		for _, item := range items {
+			switch v := item.(type) {
+			case map[string]any:
+				text := fmt.Sprint(v["text"])
+				children := rtuiTreeChildren(v)
+				expanded := true
+				if raw, ok := v["expanded"]; ok {
+					if b, ok := raw.(bool); ok {
+						expanded = b
+					}
+				}
+				out = append(out, rtuiTreeNode{
+					text: text, depth: depth, branch: len(children) > 0,
+					expanded: expanded, node: v,
+				})
+				if len(children) > 0 && expanded {
+					walk(children, depth+1)
+				}
+			default:
+				out = append(out, rtuiTreeNode{text: fmt.Sprint(item), depth: depth})
+			}
+		}
+	}
+	walk(items, 0)
+	return out
+}
+
+func rtuiTreeToggleNode(items []any, visibleIndex int) (bool, bool, string) {
+	nodes := rtuiTreeVisibleNodes(items)
+	if visibleIndex < 0 || visibleIndex >= len(nodes) {
+		return false, false, ""
+	}
+	n := nodes[visibleIndex]
+	if !n.branch || n.node == nil {
+		return false, false, n.text
+	}
+	expanded := !n.expanded
+	n.node["expanded"] = expanded
+	return expanded, true, n.text
+}
+
+func rtuiTreeOffset(w *rtuiWidget, height int) int {
+	nodes := rtuiTreeVisibleNodes(w.items)
+	if height <= 0 || len(nodes) <= height {
+		return 0
+	}
+	selected := w.selected
+	if selected < 0 {
+		selected = 0
+	}
+	if selected >= len(nodes) {
+		selected = len(nodes) - 1
+	}
+	offset := 0
+	if selected >= height {
+		offset = selected - height + 1
+	}
+	maxOffset := len(nodes) - height
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return offset
+}
+
+func rtuiTreeRowAt(w *rtuiWidget, content rtuiRect, y int) int {
+	nodes := rtuiTreeVisibleNodes(w.items)
+	offset := rtuiTreeOffset(w, content.h)
+	idx := offset + (y - content.y)
+	if idx < 0 || idx >= len(nodes) {
+		return -1
+	}
+	return idx
+}
+
+func rtuiTreeSelectEvent(w *rtuiWidget, index int) map[string]any {
+	nodes := rtuiTreeVisibleNodes(w.items)
+	var text string
+	depth := 0
+	if index >= 0 && index < len(nodes) {
+		text = nodes[index].text
+		depth = nodes[index].depth
+	}
+	return map[string]any{
+		"type": "select", "widget": w.id, "index": index, "selected": index,
+		"value": text, "text": text, "depth": depth,
+	}
+}
+
+func rtuiTreeToggleEvent(w *rtuiWidget, index int, expanded bool, text string) map[string]any {
+	return map[string]any{
+		"type": "toggle", "widget": w.id, "index": index,
+		"selected": index, "expanded": expanded, "text": text, "value": text,
+	}
+}
+
+func rtuiMenuItemAt(s *rtuiSession, w *rtuiWidget, x, y int) int {
+	content := w.contentRect(s.theme)
+	if x < content.x || x >= content.x+content.w || y < content.y || y >= content.y+content.h {
+		return -1
+	}
+	if len(w.items) == 0 {
+		return -1
+	}
+	if w.kind == "dropdown" && !w.open {
+		return -1
+	}
+	offset := rtuiListOffset(w, content.h)
+	idx := offset + (y - content.y)
+	if idx < 0 || idx >= len(w.items) {
+		return -1
+	}
+	return idx
+}
+
+func rtuiTabsContent(w *rtuiWidget, theme *rtuiTheme) (content, body rtuiRect) {
+	content = w.contentRect(theme)
+	body = content
+	if body.h > 0 {
+		body.y++
+		body.h--
+	}
+	return content, body
+}
+
+func rtuiTabsCount(w *rtuiWidget) int {
+	n := len(w.items)
+	if n == 0 {
+		n = len(w.children)
+	}
+	return n
+}
+
+func rtuiTabsClampSelected(w *rtuiWidget) {
+	n := rtuiTabsCount(w)
+	if n <= 0 {
+		w.selected = 0
+		return
+	}
+	if w.selected < 0 {
+		w.selected = 0
+	}
+	if w.selected >= n {
+		w.selected = n - 1
+	}
+}
+
+func rtuiTabsHeaderIndex(w *rtuiWidget, x, y int) int {
+	// Caller has already checked the header row; labels are separated by " │ ".
+	_ = y
+	col := 0
+	for i, raw := range w.tabsLabels() {
+		label := fmt.Sprint(raw)
+		width := rtuiLineDisplayWidth(label)
+		if x >= col && x < col+width {
+			return i
+		}
+		col += width + 3
+	}
+	return -1
+}
+
+func (w *rtuiWidget) tabsLabels() []any {
+	if len(w.items) > 0 {
+		return w.items
+	}
+	labels := make([]any, len(w.children))
+	for i, child := range w.children {
+		labels[i] = child.title
+		if labels[i] == "" {
+			labels[i] = child.text
+		}
+	}
+	return labels
+}
+
+func rtuiMenuAnyItems(v any) []any {
+	switch x := v.(type) {
+	case []any:
+		return x
+	case []string:
+		out := make([]any, len(x))
+		for i, s := range x {
+			out[i] = s
+		}
+		return out
+	}
+	return nil
+}
+
+func rtuiMenuItemMap(item any) map[string]any {
+	if m, ok := item.(map[string]any); ok {
+		return m
+	}
+	return nil
+}
+
+func rtuiMenuItemRawLabel(item any) string {
+	if s, ok := item.(string); ok {
+		return s
+	}
+	if m := rtuiMenuItemMap(item); m != nil {
+		if v, ok := m["label"]; ok {
+			return fmt.Sprint(v)
+		}
+		if v, ok := m["text"]; ok {
+			return fmt.Sprint(v)
+		}
+	}
+	return ""
+}
+
+func rtuiParseMenuLabel(raw string) (display string, mnemonic rune, mnemonicIndex int, hasMnemonic bool) {
+	runes := []rune(raw)
+	out := make([]rune, 0, len(runes))
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r != '&' {
+			out = append(out, r)
+			continue
+		}
+		if i+1 < len(runes) && runes[i+1] == '&' {
+			out = append(out, '&')
+			i++
+			continue
+		}
+		if i+1 < len(runes) {
+			next := runes[i+1]
+			if !hasMnemonic {
+				mnemonic = next
+				mnemonicIndex = len(out)
+				hasMnemonic = true
+			}
+			out = append(out, next)
+			i++
+		}
+	}
+	return string(out), mnemonic, mnemonicIndex, hasMnemonic
+}
+
+func rtuiMenuItemLabelInfo(item any) (display string, mnemonic rune, mnemonicIndex int, hasMnemonic bool) {
+	display, mnemonic, mnemonicIndex, hasMnemonic = rtuiParseMenuLabel(rtuiMenuItemRawLabel(item))
+	if m := rtuiMenuItemMap(item); m != nil {
+		if v, ok := m["mnemonic"]; ok {
+			if s, ok := v.(string); ok && s != "" {
+				r := []rune(s)[0]
+				mnemonic = r
+				hasMnemonic = true
+				mnemonicIndex = -1
+				for i, dr := range []rune(display) {
+					if unicode.ToLower(dr) == unicode.ToLower(r) {
+						mnemonicIndex = i
+						break
+					}
+				}
+			}
+		}
+	}
+	return display, mnemonic, mnemonicIndex, hasMnemonic
+}
+
+func rtuiMenuItemLabel(item any) string {
+	display, _, _, _ := rtuiMenuItemLabelInfo(item)
+	return display
+}
+
+func rtuiMenuItemMnemonic(item any) (rune, bool) {
+	_, mnemonic, _, has := rtuiMenuItemLabelInfo(item)
+	return mnemonic, has
+}
+
+func rtuiMenuItemString(item any, key string) string {
+	m := rtuiMenuItemMap(item)
+	if m == nil {
+		return ""
+	}
+	if v, ok := m[key]; ok && v != nil {
+		if s, ok := v.(string); ok {
+			return s
+		}
+		return fmt.Sprint(v)
+	}
+	return ""
+}
+
+func rtuiMenuItemBool(item any, key string, def bool) bool {
+	m := rtuiMenuItemMap(item)
+	if m == nil {
+		return def
+	}
+	if v, ok := m[key]; ok {
+		if b, ok := rtuiBoolFromAny(v); ok {
+			return b
+		}
+	}
+	return def
+}
+
+func rtuiMenuItemChildren(item any) []any {
+	m := rtuiMenuItemMap(item)
+	if m == nil {
+		return nil
+	}
+	return rtuiMenuAnyItems(m["items"])
+}
+
+func rtuiMenuItemSeparator(item any) bool {
+	return rtuiMenuItemBool(item, "separator", false)
+}
+
+func rtuiMenuItemEnabled(item any) bool {
+	return rtuiMenuItemBool(item, "enabled", true)
+}
+
+func rtuiMenuItemChecked(item any) bool {
+	return rtuiMenuItemBool(item, "checked", false)
+}
+
+func rtuiMenuItemSelectable(item any) bool {
+	if item == nil || rtuiMenuItemSeparator(item) || !rtuiMenuItemEnabled(item) {
+		return false
+	}
+	return rtuiMenuItemLabel(item) != ""
+}
+
+func rtuiMenuTopOpenable(item any) bool {
+	if !rtuiMenuItemSelectable(item) {
+		return false
+	}
+	for _, child := range rtuiMenuItemChildren(item) {
+		if rtuiMenuItemSelectable(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func rtuiMenuFindSelectable(items []any, start, dir int) int {
+	n := len(items)
+	if n == 0 {
+		return -1
+	}
+	if dir >= 0 {
+		if start < 0 {
+			start = 0
+		}
+		for i := start; i < n; i++ {
+			if rtuiMenuItemSelectable(items[i]) {
+				return i
+			}
+		}
+		return -1
+	}
+	if start >= n {
+		start = n - 1
+	}
+	for i := start; i >= 0; i-- {
+		if rtuiMenuItemSelectable(items[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
+func rtuiMenuMoveSelectable(items []any, current, dir int) int {
+	n := len(items)
+	if n == 0 {
+		return -1
+	}
+	if dir == 0 {
+		dir = 1
+	}
+	if current < 0 || current >= n {
+		if dir > 0 {
+			current = -1
+		} else {
+			current = n
+		}
+	}
+	for step := 1; step <= n; step++ {
+		idx := (current + dir*step) % n
+		if idx < 0 {
+			idx += n
+		}
+		if rtuiMenuItemSelectable(items[idx]) {
+			return idx
+		}
+	}
+	return -1
+}
+
+func rtuiMenuFindMnemonic(items []any, ch rune) int {
+	target := unicode.ToLower(ch)
+	for i, item := range items {
+		if !rtuiMenuItemSelectable(item) {
+			continue
+		}
+		mnemonic, ok := rtuiMenuItemMnemonic(item)
+		if ok && unicode.ToLower(mnemonic) == target {
+			return i
+		}
+	}
+	return -1
+}
+
+func rtuiMenuMoveTop(w *rtuiWidget, current, dir int) int {
+	n := len(w.items)
+	if n == 0 {
+		return -1
+	}
+	if dir == 0 {
+		dir = 1
+	}
+	if current < 0 || current >= n {
+		if dir > 0 {
+			current = -1
+		} else {
+			current = n
+		}
+	}
+	for step := 1; step <= n; step++ {
+		idx := (current + dir*step) % n
+		if idx < 0 {
+			idx += n
+		}
+		if rtuiMenuTopOpenable(w.items[idx]) {
+			return idx
+		}
+	}
+	return -1
+}
+
+func rtuiMenuLevelChildren(w *rtuiWidget, path []int, level int) []any {
+	if w == nil || w.selected < 0 || w.selected >= len(w.items) || level < 0 {
+		return nil
+	}
+	children := rtuiMenuItemChildren(w.items[w.selected])
+	for i := 0; i < level; i++ {
+		if i >= len(path) {
+			return nil
+		}
+		idx := path[i]
+		if idx < 0 || idx >= len(children) {
+			return nil
+		}
+		children = rtuiMenuItemChildren(children[idx])
+		if len(children) == 0 {
+			return nil
+		}
+	}
+	return children
+}
+
+func rtuiMenuEnsureState(w *rtuiWidget) bool {
+	if w == nil || w.kind != "menubar" || len(w.items) == 0 {
+		if w != nil {
+			w.open = false
+			w.menuPath = nil
+		}
+		return false
+	}
+	if w.selected < 0 || w.selected >= len(w.items) || !rtuiMenuTopOpenable(w.items[w.selected]) {
+		start := w.selected
+		if start < 0 {
+			start = 0
+		}
+		if start >= len(w.items) {
+			start = len(w.items) - 1
+		}
+		found := -1
+		for step := 0; step < len(w.items); step++ {
+			idx := (start + step) % len(w.items)
+			if rtuiMenuTopOpenable(w.items[idx]) {
+				found = idx
+				break
+			}
+		}
+		if found < 0 {
+			w.open = false
+			w.menuPath = nil
+			return false
+		}
+		w.selected = found
+	}
+	if !w.open {
+		w.menuPath = nil
+		return false
+	}
+	if len(w.menuPath) == 0 {
+		children := rtuiMenuLevelChildren(w, nil, 0)
+		first := rtuiMenuFindSelectable(children, 0, 1)
+		if first < 0 {
+			w.open = false
+			w.menuPath = nil
+			return false
+		}
+		w.menuPath = []int{first}
+	}
+	for level := 0; level < len(w.menuPath); {
+		children := rtuiMenuLevelChildren(w, w.menuPath, level)
+		if len(children) == 0 {
+			w.menuPath = w.menuPath[:level]
+			break
+		}
+		idx := w.menuPath[level]
+		if idx < 0 || idx >= len(children) || !rtuiMenuItemSelectable(children[idx]) {
+			found := rtuiMenuFindSelectable(children, idx, 1)
+			if found < 0 {
+				found = rtuiMenuFindSelectable(children, len(children)-1, -1)
+			}
+			if found < 0 {
+				w.open = false
+				w.menuPath = nil
+				return false
+			}
+			idx = found
+			w.menuPath[level] = idx
+		}
+		level++
+	}
+	if len(w.menuPath) == 0 {
+		w.open = false
+		return false
+	}
+	return true
+}
+
+func rtuiMenuEventPath(w *rtuiWidget) ([]any, []any) {
+	labels := make([]any, 0, len(w.menuPath)+1)
+	indices := make([]any, 0, len(w.menuPath)+1)
+	if w == nil || w.selected < 0 || w.selected >= len(w.items) {
+		return labels, indices
+	}
+	labels = append(labels, rtuiMenuItemLabel(w.items[w.selected]))
+	indices = append(indices, w.selected)
+	children := rtuiMenuItemChildren(w.items[w.selected])
+	for _, idx := range w.menuPath {
+		if idx < 0 || idx >= len(children) {
+			break
+		}
+		item := children[idx]
+		labels = append(labels, rtuiMenuItemLabel(item))
+		indices = append(indices, idx)
+		children = rtuiMenuItemChildren(item)
+	}
+	return labels, indices
+}
+
+func rtuiMenuSelectEvent(w *rtuiWidget) map[string]any {
+	labels, indices := rtuiMenuEventPath(w)
+	ev := map[string]any{
+		"type":     "select",
+		"widget":   w.id,
+		"open":     w.open,
+		"selected": w.selected,
+		"path":     labels,
+		"indices":  indices,
+	}
+	if len(w.menuPath) > 0 {
+		level := len(w.menuPath) - 1
+		ev["index"] = w.menuPath[level]
+		ev["item_index"] = w.menuPath[level]
+	}
+	if len(labels) > 0 {
+		last := labels[len(labels)-1]
+		ev["value"] = last
+		ev["text"] = last
+	}
+	return ev
+}
+
+func rtuiMenuOpenEvent(w *rtuiWidget) map[string]any {
+	labels, indices := rtuiMenuEventPath(w)
+	topLabel := ""
+	if w.selected >= 0 && w.selected < len(w.items) {
+		topLabel = rtuiMenuItemLabel(w.items[w.selected])
+	}
+	return map[string]any{
+		"type":     "open",
+		"widget":   w.id,
+		"open":     true,
+		"index":    w.selected,
+		"selected": w.selected,
+		"label":    topLabel,
+		"path":     labels,
+		"indices":  indices,
+	}
+}
+
+func rtuiMenuCloseEvent(w *rtuiWidget, reason string, labels, indices []any) map[string]any {
+	return map[string]any{
+		"type":    "close",
+		"widget":  w.id,
+		"open":    false,
+		"reason":  reason,
+		"path":    labels,
+		"indices": indices,
+	}
+}
+
+func rtuiMenuActivateEvent(w *rtuiWidget, item any, labels, indices []any) map[string]any {
+	label := rtuiMenuItemLabel(item)
+	ev := map[string]any{
+		"type":    "activate",
+		"widget":  w.id,
+		"open":    false,
+		"label":   label,
+		"checked": rtuiMenuItemChecked(item),
+		"path":    labels,
+		"indices": indices,
+	}
+	command, hasCommand := any(nil), false
+	if m := rtuiMenuItemMap(item); m != nil {
+		command, hasCommand = m["command"]
+		if !hasCommand {
+			command, hasCommand = m["value"]
+		}
+	}
+	if hasCommand {
+		ev["command"] = command
+		ev["value"] = command
+	} else {
+		ev["value"] = label
+	}
+	if shortcut := rtuiMenuItemString(item, "shortcut"); shortcut != "" {
+		ev["shortcut"] = shortcut
+	}
+	return ev
+}
+
+func (w *rtuiWidget) menuRect() rtuiRect {
+	return w.rect
+}
+
+func rtuiMenuTopRects(w *rtuiWidget, theme *rtuiTheme) []rtuiRect {
+	if w == nil {
+		return nil
+	}
+	content := w.contentRect(theme)
+	rects := make([]rtuiRect, len(w.items))
+	x := content.x
+	for i, item := range w.items {
+		label := rtuiMenuItemLabel(item)
+		width := 0
+		if label != "" && !rtuiMenuItemSeparator(item) {
+			width = rtuiLineDisplayWidth(label) + 2
+		}
+		rects[i] = rtuiRect{x: x, y: content.y, w: width, h: 1}
+		x += width
+	}
+	return rects
+}
+
+func rtuiMenuTopIndexAt(w *rtuiWidget, theme *rtuiTheme, x, y int) int {
+	if w == nil {
+		return -1
+	}
+	content := w.contentRect(theme)
+	if y < content.y || y >= content.y+content.h || x < content.x || x >= content.x+content.w {
+		return -1
+	}
+	for i, r := range rtuiMenuTopRects(w, theme) {
+		if r.w > 0 && y >= r.y && y < r.y+1 && x >= r.x && x < r.x+r.w {
+			return i
+		}
+	}
+	return -1
+}
+
+type rtuiMenuMetrics struct {
+	checkGlyph   string
+	arrowGlyph   string
+	dividerGlyph string
+	checkW       int
+	arrowW       int
+	maxLabelW    int
+	maxShortcutW int
+	hasShortcut  bool
+	hasSub       bool
+	checkX       int
+	labelX       int
+	shortcutX    int
+	arrowX       int
+	contentW     int
+}
+
+func rtuiMenuPlaceMetrics(m *rtuiMenuMetrics, contentW int) {
+	if contentW < 1 {
+		contentW = 1
+	}
+	m.contentW = contentW
+	if m.hasSub {
+		m.arrowX = contentW - 1 - m.arrowW
+		if m.arrowX < 0 {
+			m.arrowX = 0
+		}
+	} else {
+		m.arrowX = -1
+	}
+	if m.hasShortcut {
+		if m.hasSub {
+			m.shortcutX = m.arrowX - 2 - m.maxShortcutW
+		} else {
+			m.shortcutX = contentW - 1 - m.maxShortcutW
+		}
+		if m.shortcutX < 0 {
+			m.shortcutX = 0
+		}
+	} else {
+		m.shortcutX = -1
+	}
+}
+
+func rtuiMenuLevelMetrics(items []any, theme *rtuiTheme) rtuiMenuMetrics {
+	m := rtuiMenuMetrics{
+		checkGlyph:   "✓",
+		arrowGlyph:   ">",
+		dividerGlyph: "─",
+	}
+	if theme != nil {
+		if g := theme.glyphs["menu_checked"]; g != "" {
+			m.checkGlyph = g
+		} else if theme.colorMode == "mono" {
+			m.checkGlyph = "x"
+		}
+		if g := theme.glyphs["arrow_right"]; g != "" {
+			m.arrowGlyph = g
+		}
+		if g := theme.glyphs["divider_h"]; g != "" {
+			m.dividerGlyph = g
+		}
+	}
+	m.checkW = rtuiLineDisplayWidth(m.checkGlyph)
+	if m.checkW < 1 {
+		m.checkW = 1
+	}
+	m.arrowW = rtuiLineDisplayWidth(m.arrowGlyph)
+	if m.arrowW < 1 {
+		m.arrowW = 1
+	}
+	for _, item := range items {
+		if rtuiMenuItemSeparator(item) {
+			continue
+		}
+		lw := rtuiLineDisplayWidth(rtuiMenuItemLabel(item))
+		if lw > m.maxLabelW {
+			m.maxLabelW = lw
+		}
+		if shortcut := rtuiMenuItemString(item, "shortcut"); shortcut != "" {
+			m.hasShortcut = true
+			sw := rtuiLineDisplayWidth(shortcut)
+			if sw > m.maxShortcutW {
+				m.maxShortcutW = sw
+			}
+		}
+		if len(rtuiMenuItemChildren(item)) > 0 {
+			m.hasSub = true
+		}
+	}
+	m.checkX = 1
+	m.labelX = 1 + m.checkW + 1
+	contentW := 1 + m.checkW + 1 + m.maxLabelW + 1
+	if m.hasShortcut {
+		contentW += 2 + m.maxShortcutW
+	}
+	if m.hasSub {
+		contentW += 2 + m.arrowW
+	}
+	if contentW < 8 {
+		contentW = 8
+	}
+	rtuiMenuPlaceMetrics(&m, contentW)
+	return m
+}
+
+type rtuiMenuPopup struct {
+	level       int
+	items       []any
+	rect        rtuiRect
+	content     rtuiRect
+	pathIndex   int
+	scrollStart int
+	maxRows     int
+	metrics     rtuiMenuMetrics
+}
+
+func rtuiMenuBuildPopups(w *rtuiWidget, theme *rtuiTheme, screenW, screenH int) []rtuiMenuPopup {
+	if w == nil || screenW < 4 || screenH < 3 || !rtuiMenuEnsureState(w) {
+		return nil
+	}
+	popups := make([]rtuiMenuPopup, 0, len(w.menuPath))
+	for level := 0; level < len(w.menuPath); level++ {
+		items := rtuiMenuLevelChildren(w, w.menuPath, level)
+		if len(items) == 0 {
+			break
+		}
+		metrics := rtuiMenuLevelMetrics(items, theme)
+		outerW := metrics.contentW + 2
+		if outerW > screenW {
+			outerW = screenW
+		}
+		if outerW < 3 {
+			outerW = 3
+		}
+		rtuiMenuPlaceMetrics(&metrics, outerW-2)
+		var x, y int
+		maxRows := len(items)
+		if maxRows > screenH-2 {
+			maxRows = screenH - 2
+		}
+		if maxRows < 1 {
+			maxRows = 1
+		}
+		if level == 0 {
+			rects := rtuiMenuTopRects(w, theme)
+			if w.selected < 0 || w.selected >= len(rects) {
+				break
+			}
+			anchor := rects[w.selected]
+			x = anchor.x
+			if x+outerW > screenW {
+				x = screenW - outerW
+			}
+			if x < 0 {
+				x = 0
+			}
+			below := w.rect.y + w.rect.h
+			if below < anchor.y+1 {
+				below = anchor.y + 1
+			}
+			spaceBelow := screenH - below - 2
+			spaceAbove := w.rect.y - 2
+			if spaceBelow < 1 && spaceAbove > 0 {
+				if maxRows > spaceAbove {
+					maxRows = spaceAbove
+				}
+				if maxRows < 1 {
+					maxRows = 1
+				}
+				y = w.rect.y - (maxRows + 2)
+				if y < 0 {
+					y = 0
+				}
+			} else {
+				if spaceBelow < 1 {
+					spaceBelow = 1
+				}
+				if maxRows > spaceBelow {
+					maxRows = spaceBelow
+				}
+				if maxRows < 1 {
+					maxRows = 1
+				}
+				y = below
+				if y+maxRows+2 > screenH {
+					y = screenH - (maxRows + 2)
+					if y < 0 {
+						y = 0
+					}
+				}
+			}
+		} else {
+			parent := popups[level-1]
+			x = parent.rect.x + parent.rect.w
+			if x+outerW > screenW {
+				x = parent.rect.x - outerW
+			}
+			if x < 0 {
+				x = 0
+			}
+			if x+outerW > screenW {
+				outerW = screenW - x
+				if outerW < 3 {
+					outerW = 3
+				}
+				rtuiMenuPlaceMetrics(&metrics, outerW-2)
+			}
+			rowOffset := parent.pathIndex - parent.scrollStart
+			if rowOffset < 0 {
+				rowOffset = 0
+			}
+			if rowOffset >= parent.maxRows {
+				rowOffset = parent.maxRows - 1
+			}
+			y = parent.content.y + rowOffset
+			spaceBelow := screenH - y - 2
+			if spaceBelow < 1 {
+				spaceBelow = 1
+			}
+			if maxRows > spaceBelow {
+				maxRows = spaceBelow
+			}
+			if maxRows < 1 {
+				maxRows = 1
+			}
+			if y+maxRows+2 > screenH {
+				y = screenH - (maxRows + 2)
+				if y < 0 {
+					y = 0
+				}
+			}
+		}
+		if x < 0 {
+			x = 0
+		}
+		if x+outerW > screenW {
+			outerW = screenW - x
+			if outerW < 3 {
+				outerW = 3
+			}
+			rtuiMenuPlaceMetrics(&metrics, outerW-2)
+		}
+		if y < 0 {
+			y = 0
+		}
+		pathIndex := w.menuPath[level]
+		scrollStart := 0
+		if pathIndex >= maxRows {
+			scrollStart = pathIndex - maxRows + 1
+		}
+		if scrollStart > len(items)-maxRows {
+			scrollStart = len(items) - maxRows
+		}
+		if scrollStart < 0 {
+			scrollStart = 0
+		}
+		rect := rtuiRect{x: x, y: y, w: outerW, h: maxRows + 2}
+		content := rtuiRect{x: x + 1, y: y + 1, w: outerW - 2, h: maxRows}
+		popups = append(popups, rtuiMenuPopup{
+			level:       level,
+			items:       items,
+			rect:        rect,
+			content:     content,
+			pathIndex:   pathIndex,
+			scrollStart: scrollStart,
+			maxRows:     maxRows,
+			metrics:     metrics,
+		})
+	}
+	return popups
+}
+
+func (r *rtuiRenderer) putMenuLabel(row, col int, item any, style rtuiStyle, clipX, clipY, clipW, clipH int) {
+	display, _, mnemonicIndex, hasMnemonic := rtuiMenuItemLabelInfo(item)
+	if display == "" {
+		return
+	}
+	if !hasMnemonic || mnemonicIndex < 0 {
+		r.putStyledTextClip(row, col, display, style, clipX, clipY, clipW, clipH)
+		return
+	}
+	clusters := rtuiLineClusters(display)
+	target := -1
+	for i, c := range clusters {
+		if mnemonicIndex >= c.start && mnemonicIndex < c.end {
+			target = i
+			break
+		}
+	}
+	if target < 0 {
+		r.putStyledTextClip(row, col, display, style, clipX, clipY, clipW, clipH)
+		return
+	}
+	runes := []rune(display)
+	prefix := string(runes[:clusters[target].start])
+	marker := clusters[target].text
+	suffix := string(runes[clusters[target].end:])
+	prefixW := 0
+	for i := 0; i < target; i++ {
+		prefixW += clusters[i].width
+	}
+	x := col
+	if prefix != "" {
+		r.putStyledTextClip(row, x, prefix, style, clipX, clipY, clipW, clipH)
+		x += prefixW
+	}
+	markerStyle := style
+	markerStyle.attr |= rtuiAttrUnderline
+	r.putStyledTextClip(row, x, marker, markerStyle, clipX, clipY, clipW, clipH)
+	x += clusters[target].width
+	if suffix != "" {
+		r.putStyledTextClip(row, x, suffix, style, clipX, clipY, clipW, clipH)
+	}
+}
+
+func (r *rtuiRenderer) drawMenubarWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	barStyle := theme.widgetStyle(w, w.styleRole)
+	r.fillRect(content.x, content.y, content.w, content.h, barStyle)
+	rects := rtuiMenuTopRects(w, theme)
+	focused := w.id == r.focusID
+	sel := w.selected
+	if sel < 0 || sel >= len(w.items) {
+		sel = 0
+	}
+	for i, item := range w.items {
+		if i >= len(rects) {
+			break
+		}
+		rect := rects[i]
+		if rect.w <= 0 {
+			continue
+		}
+		role := "button"
+		if !rtuiMenuItemSelectable(item) {
+			role = "disabled"
+		} else if (w.open && i == sel) || (!w.open && focused && i == sel) {
+			role = "button_focus"
+		}
+		style := theme.widgetStyle(w, role)
+		clipped := rtuiIntersectRect(rect, content)
+		if clipped.w > 0 && clipped.h > 0 {
+			r.fillRect(clipped.x, clipped.y, clipped.w, clipped.h, style)
+		}
+		if rtuiMenuItemLabel(item) != "" {
+			r.putMenuLabel(content.y, rect.x+1, item, style, content.x, content.y, content.w, content.h)
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawMenubarOverlay(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	popups := rtuiMenuBuildPopups(w, theme, r.width, r.height)
+	if len(popups) == 0 {
+		return
+	}
+	panelStyle := theme.widgetStyle(w, "panel")
+	panelBg := panelStyle.bg
+	selectedStyle := theme.widgetStyle(w, "selected")
+	disabledStyle := theme.widgetStyle(w, "disabled")
+	mutedStyle := theme.widgetStyle(w, "muted")
+	borderStyle := theme.widgetStyle(w, "panel_border")
+	if panelBg != 0 {
+		disabledStyle.bg = panelBg
+		mutedStyle.bg = panelBg
+		borderStyle.bg = panelBg
+	}
+	chars := theme.borderStyle("panel")
+	for _, p := range popups {
+		rect := p.rect
+		if rect.x < 0 {
+			rect.x = 0
+		}
+		if rect.y < 0 {
+			rect.y = 0
+		}
+		if rect.x+rect.w > r.width {
+			rect.w = r.width - rect.x
+		}
+		if rect.y+rect.h > r.height {
+			rect.h = r.height - rect.y
+		}
+		if rect.w <= 0 || rect.h <= 0 {
+			continue
+		}
+		r.fillRect(rect.x, rect.y, rect.w, rect.h, panelStyle)
+		if rect.w >= 2 && rect.h >= 2 {
+			top := chars.TL + strings.Repeat(chars.TM, rect.w-2) + chars.TR
+			r.putStyledTextClip(rect.y, rect.x, top, borderStyle, rect.x, rect.y, rect.w, 1)
+			bottom := chars.BL + strings.Repeat(chars.BM, rect.w-2) + chars.BR
+			r.putStyledTextClip(rect.y+rect.h-1, rect.x, bottom, borderStyle, rect.x, rect.y+rect.h-1, rect.w, 1)
+			for yy := rect.y + 1; yy < rect.y+rect.h-1; yy++ {
+				r.putStyledTextClip(yy, rect.x, chars.LM, borderStyle, rect.x, yy, 1, 1)
+				r.putStyledTextClip(yy, rect.x+rect.w-1, chars.RM, borderStyle, rect.x+rect.w-1, yy, 1, 1)
+			}
+		}
+		for rowOffset := 0; rowOffset < p.maxRows; rowOffset++ {
+			idx := p.scrollStart + rowOffset
+			if idx >= len(p.items) {
+				break
+			}
+			item := p.items[idx]
+			y := p.content.y + rowOffset
+			if y < p.content.y || y >= p.content.y+p.content.h {
+				continue
+			}
+			if rtuiMenuItemSeparator(item) {
+				r.fillRect(p.content.x, y, p.content.w, 1, panelStyle)
+				if p.metrics.dividerGlyph != "" && p.content.w > 0 {
+					line := strings.Repeat(p.metrics.dividerGlyph, p.content.w)
+					r.putStyledTextClip(y, p.content.x, line, mutedStyle, p.content.x, y, p.content.w, 1)
+				}
+				continue
+			}
+			highlighted := idx == p.pathIndex
+			rowStyle := panelStyle
+			if highlighted {
+				rowStyle = selectedStyle
+			}
+			r.fillRect(p.content.x, y, p.content.w, 1, rowStyle)
+			textStyle := rowStyle
+			if !rtuiMenuItemEnabled(item) {
+				textStyle = disabledStyle
+			}
+			check := ""
+			if rtuiMenuItemChecked(item) {
+				check = p.metrics.checkGlyph
+			}
+			if check != "" {
+				r.putStyledTextClip(y, p.content.x+p.metrics.checkX, check, textStyle, p.content.x, y, p.content.w, 1)
+			}
+			r.putMenuLabel(y, p.content.x+p.metrics.labelX, item, textStyle, p.content.x, y, p.content.w, 1)
+			if p.metrics.hasShortcut {
+				if shortcut := rtuiMenuItemString(item, "shortcut"); shortcut != "" {
+					style := textStyle
+					if !highlighted && rtuiMenuItemEnabled(item) {
+						style = mutedStyle
+					}
+					r.putStyledTextClip(y, p.content.x+p.metrics.shortcutX, shortcut, style, p.content.x, y, p.content.w, 1)
+				}
+			}
+			if p.metrics.hasSub && len(rtuiMenuItemChildren(item)) > 0 {
+				r.putStyledTextClip(y, p.content.x+p.metrics.arrowX, p.metrics.arrowGlyph, textStyle, p.content.x, y, p.content.w, 1)
+			}
+		}
+	}
+}
+
+func rtuiLayoutAdvancedWidget(w *rtuiWidget, content rtuiRect, theme *rtuiTheme, visible []*rtuiWidget) bool {
+	layoutKind := w.kind
+	if layoutKind == "root" && (w.layout == "grid" || w.layout == "dock") {
+		layoutKind = w.layout
+	}
+	switch layoutKind {
+	case "grid", "dock":
+		return rtuiLayoutStage7Widget(w, content, theme, visible)
+	case "scroll_view":
+		total := 0
+		heights := make([]int, len(visible))
+		for i, child := range visible {
+			h := child.height
+			if h <= 0 {
+				pref := rtuiPreferredHeight(child)
+				if pref <= 0 && child.expand {
+					pref = content.h
+				}
+				if pref <= 0 {
+					pref = 1
+				}
+				h = pref
+			}
+			if h < child.minHeight {
+				h = child.minHeight
+			}
+			if h < 1 {
+				h = 1
+			}
+			heights[i] = h
+			total += h
+			if i > 0 {
+				total += w.spacing
+			}
+		}
+		w.scrollMax = total - content.h
+		if w.scrollMax < 0 {
+			w.scrollMax = 0
+		}
+		if w.scroll > w.scrollMax {
+			w.scroll = w.scrollMax
+		}
+		if w.scroll < 0 {
+			w.scroll = 0
+		}
+		y := content.y - w.scroll
+		for i, child := range visible {
+			h := heights[i]
+			cross := child.width
+			autoCross := cross <= 0
+			if autoCross {
+				cross = content.w
+			}
+			if cross < child.minWidth && child.minWidth <= content.w {
+				cross = child.minWidth
+			}
+			if cross > content.w {
+				cross = content.w
+			}
+			if cross < 0 {
+				cross = 0
+			}
+			x := content.x
+			if !autoCross && cross < content.w {
+				switch child.align {
+				case "center":
+					x += (content.w - cross) / 2
+				case "right":
+					x += content.w - cross
+				}
+			}
+			child.rect = rtuiRect{x: x, y: y, w: cross, h: h}
+			rtuiLayoutWidget(child, theme)
+			y += h + w.spacing
+		}
+		return true
+	case "tabs":
+		rtuiTabsClampSelected(w)
+		_, body := rtuiTabsContent(w, theme)
+		for i, child := range w.children {
+			if child.hidden || i != w.selected {
+				child.rect = rtuiRect{}
+				continue
+			}
+			child.rect = body
+			rtuiLayoutWidget(child, theme)
+		}
+		return true
+	case "split_pane":
+		if len(visible) == 0 {
+			return true
+		}
+		first := visible[0]
+		var second *rtuiWidget
+		if len(visible) > 1 {
+			second = visible[1]
+		}
+		ratio := w.ratio
+		if ratio < 0 {
+			ratio = 0
+		}
+		if ratio > 1 {
+			ratio = 1
+		}
+		if w.orientation == "vertical" {
+			split := int(float64(content.h) * ratio)
+			if split < 0 {
+				split = 0
+			}
+			if second != nil && split >= content.h {
+				split = content.h - 1
+			}
+			if split < 0 {
+				split = 0
+			}
+			first.rect = rtuiRect{x: content.x, y: content.y, w: content.w, h: split}
+			rtuiLayoutWidget(first, theme)
+			if second != nil {
+				rem := content.h - split - 1
+				if rem < 0 {
+					rem = 0
+				}
+				second.rect = rtuiRect{x: content.x, y: content.y + split + 1, w: content.w, h: rem}
+				rtuiLayoutWidget(second, theme)
+			}
+		} else {
+			split := int(float64(content.w) * ratio)
+			if split < 0 {
+				split = 0
+			}
+			if second != nil && split >= content.w {
+				split = content.w - 1
+			}
+			if split < 0 {
+				split = 0
+			}
+			first.rect = rtuiRect{x: content.x, y: content.y, w: split, h: content.h}
+			rtuiLayoutWidget(first, theme)
+			if second != nil {
+				rem := content.w - split - 1
+				if rem < 0 {
+					rem = 0
+				}
+				second.rect = rtuiRect{x: content.x + split + 1, y: content.y, w: rem, h: content.h}
+				rtuiLayoutWidget(second, theme)
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func rtuiWidgetDescendantOf(w, ancestor *rtuiWidget) bool {
+	if w == nil || ancestor == nil {
+		return false
+	}
+	for p := w; p != nil; p = p.parent {
+		if p == ancestor {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *rtuiSession) activeModalLocked() *rtuiWidget {
+	var top *rtuiWidget
+	if s.root == nil {
+		return nil
+	}
+	var walk func(*rtuiWidget)
+	walk = func(w *rtuiWidget) {
+		if w == nil || w.hidden || !w.enabled {
+			return
+		}
+		if w.kind == "modal" {
+			top = w
+		}
+		for _, child := range w.children {
+			walk(child)
+		}
+	}
+	walk(s.root)
+	return top
+}
+
+func (s *rtuiSession) afterModalChangeLocked(beforeTop *rtuiWidget) {
+	afterTop := s.activeModalLocked()
+	if beforeTop == afterTop {
+		return
+	}
+	if beforeTop != nil {
+		if prev, ok := s.modalPrevFocus[beforeTop.id]; ok {
+			delete(s.modalPrevFocus, beforeTop.id)
+			s.focusID = -1
+			if w, exists := s.widgets[prev]; exists && s.widgetFocusableLocked(w) {
+				s.focusID = prev
+			}
+		}
+	}
+	if afterTop != nil {
+		if _, exists := s.modalPrevFocus[afterTop.id]; !exists {
+			saved := s.focusID
+			if saved >= 0 {
+				if w, ok := s.widgets[saved]; ok && rtuiWidgetDescendantOf(w, afterTop) {
+					saved = -1
+				}
+			}
+			s.modalPrevFocus[afterTop.id] = saved
+		}
+		if s.focusID < 0 {
+			s.ensureFocusLocked()
+		} else if w, ok := s.widgets[s.focusID]; !ok || !s.widgetFocusableLocked(w) {
+			s.focusID = -1
+			s.ensureFocusLocked()
+		}
+	} else {
+		s.ensureFocusLocked()
+	}
+	s.renderDirty = true
+}
+
+func (r *rtuiRenderer) drawAdvancedContainerWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	switch w.kind {
+	case "scroll_view":
+		content := rtuiIntersectRect(w.contentRect(theme), clip)
+		if content.w <= 0 || content.h <= 0 {
+			return
+		}
+		for _, child := range w.children {
+			r.drawWidgetTree(child, theme, content)
+		}
+		if w.scrollMax > 0 && content.w > 0 {
+			track := theme.glyphs["scrollbar_track"]
+			if track == "" {
+				track = "░"
+			}
+			thumbGlyph := theme.glyphs["scrollbar_thumb"]
+			if thumbGlyph == "" {
+				thumbGlyph = "█"
+			}
+			style := theme.widgetStyle(w, "muted")
+			thumbH := content.h * content.h / (content.h + w.scrollMax)
+			if thumbH < 1 {
+				thumbH = 1
+			}
+			if thumbH > content.h {
+				thumbH = content.h
+			}
+			thumbStart := 0
+			if w.scrollMax > 0 {
+				thumbStart = w.scroll * (content.h - thumbH) / w.scrollMax
+			}
+			for row := 0; row < content.h; row++ {
+				glyph := track
+				if row >= thumbStart && row < thumbStart+thumbH {
+					glyph = thumbGlyph
+				}
+				r.putStyledTextClip(content.y+row, content.x+content.w-1, glyph, style, content.x+content.w-1, content.y+row, 1, 1)
+			}
+		}
+	case "tabs":
+		content, body := rtuiTabsContent(w, theme)
+		contentClip := rtuiIntersectRect(content, clip)
+		if contentClip.w <= 0 || contentClip.h <= 0 {
+			return
+		}
+		labels := w.tabsLabels()
+		baseStyle := theme.widgetStyle(w, w.styleRole)
+		selStyle := theme.widgetStyle(w, "selected")
+		x := content.x
+		for i, raw := range labels {
+			if x >= content.x+content.w {
+				break
+			}
+			label := fmt.Sprint(raw)
+			style := baseStyle
+			if i == w.selected {
+				style = selStyle
+			}
+			width := rtuiLineDisplayWidth(label)
+			r.putStyledTextClip(content.y, x, label, style, content.x, content.y, content.w-(x-content.x), 1)
+			x += width
+			if i < len(labels)-1 {
+				r.putStyledTextClip(content.y, x, " │ ", baseStyle, content.x, content.y, content.w-(x-content.x), 1)
+				x += 3
+			}
+		}
+		if w.selected >= 0 && w.selected < len(w.children) {
+			child := w.children[w.selected]
+			r.drawWidgetTree(child, theme, rtuiIntersectRect(body, clip))
+		}
+	case "split_pane":
+		content := rtuiIntersectRect(w.contentRect(theme), clip)
+		if content.w <= 0 || content.h <= 0 {
+			return
+		}
+		for i, child := range w.children {
+			if i > 1 {
+				break
+			}
+			r.drawWidgetTree(child, theme, content)
+		}
+		style := theme.widgetStyle(w, "panel_border")
+		if len(w.children) >= 2 && !w.children[0].hidden && !w.children[1].hidden {
+			if w.orientation == "vertical" {
+				row := content.y + w.children[0].rect.h
+				if row >= content.y && row < content.y+content.h {
+					r.putStyledTextClip(row, content.x, "─", style, content.x, row, content.w, 1)
+				}
+			} else {
+				col := content.x + w.children[0].rect.w
+				if col >= content.x && col < content.x+content.w {
+					for row := content.y; row < content.y+content.h; row++ {
+						r.putStyledTextClip(row, col, "│", style, col, row, 1, 1)
+					}
+				}
+			}
+		}
+	}
+}
+
+func rtuiSanitizeSingleLine(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\n', '\r', '\t':
+			b.WriteByte(' ')
+		default:
+			if r >= 0x20 && r != 0x7f && !unicode.IsControl(r) {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
+}
+
+func rtuiSanitizeMultiline(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\n':
+			b.WriteByte('\n')
+		case '\t':
+			b.WriteString("    ")
+		default:
+			if r >= 0x20 && r != 0x7f && !unicode.IsControl(r) {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
+}
+
+func (r *rtuiRenderer) drawStatusBarWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	style := theme.widgetStyle(w, w.styleRole)
+	r.fillRect(content.x, content.y, content.w, content.h, style)
+	if w.text != "" {
+		r.putStyledTextClip(content.y, content.x, w.text, style, content.x, content.y, content.w, content.h)
+	}
+	if w.detail != "" {
+		dw := rtuiLineDisplayWidth(w.detail)
+		x := content.x + content.w - dw
+		if x < content.x {
+			x = content.x
+		}
+		r.putStyledTextClip(content.y, x, w.detail, style, x, content.y, content.x+content.w-x, content.h)
+	}
+}
+
+func (r *rtuiRenderer) drawInputWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	baseStyle := theme.widgetStyle(w, baseRole)
+	cursorStyle := theme.widgetStyle(w, "cursor")
+	selectedStyle := theme.widgetStyle(w, "selected")
+	placeholderStyle := theme.widgetStyle(w, "muted")
+	if w.text == "" {
+		if w.placeholder != "" && w.id != r.focusID {
+			r.putStyledTextClip(content.y, content.x, w.placeholder, placeholderStyle, content.x, content.y, content.w, 1)
+		}
+		if w.id == r.focusID && w.enabled {
+			r.putStyledTextClip(content.y, content.x, " ", cursorStyle, content.x, content.y, content.w, 1)
+		}
+		return
+	}
+	runes := []rune(w.text)
+	cursor := w.inputCursor
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	lo, hi := cursor, cursor
+	if w.inputSelect >= 0 {
+		a := w.inputSelect
+		if a < 0 {
+			a = 0
+		}
+		if a > len(runes) {
+			a = len(runes)
+		}
+		if a < cursor {
+			lo, hi = a, cursor
+		} else {
+			lo, hi = cursor, a
+		}
+	}
+	cursorDisplay := rtuiTextDisplayCol(w.text, cursor)
+	totalDisplay := rtuiTextDisplayCol(w.text, len(runes))
+	startDisplay := 0
+	if totalDisplay > content.w && cursorDisplay >= content.w {
+		startDisplay = cursorDisplay - content.w + 1
+	}
+	col := 0
+	for _, c := range rtuiLineClusters(w.text) {
+		ccol := col
+		col += c.width
+		if ccol+c.width <= startDisplay {
+			continue
+		}
+		x := content.x + ccol - startDisplay
+		if x >= content.x+content.w {
+			break
+		}
+		style := baseStyle
+		if w.inputSelect >= 0 && lo < hi && c.start < hi && c.end > lo {
+			style = selectedStyle
+		}
+		if w.id == r.focusID && w.enabled && cursor >= c.start && cursor < c.end {
+			style = cursorStyle
+		}
+		r.putStyledTextClip(content.y, x, c.text, style, content.x, content.y, content.w, 1)
+	}
+	if w.id == r.focusID && w.enabled && cursor >= len(runes) {
+		cpos := cursorDisplay - startDisplay
+		if cpos >= 0 && cpos < content.w {
+			r.putStyledTextClip(content.y, content.x+cpos, " ", cursorStyle, content.x, content.y, content.w, 1)
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawTableWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	widths := rtuiTableColumnWidths(w)
+	if len(widths) == 0 {
+		return
+	}
+	y := content.y
+	if len(w.headers) > 0 {
+		line := rtuiTableLine(w.headers, widths)
+		style := theme.widgetStyle(w, "panel_title")
+		if !w.enabled {
+			style = theme.widgetStyle(w, "disabled")
+		}
+		r.putStyledTextClip(y, content.x, line, style, content.x, y, content.w, 1)
+		y++
+	}
+	offset, _, _ := rtuiTableVisible(w, content.h)
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	for row := 0; y+row < content.y+content.h && offset+row < len(w.rows); row++ {
+		idx := offset + row
+		line := rtuiTableLine(rtuiRowValues(w.rows[idx]), widths)
+		role := baseRole
+		if idx == w.selected && w.enabled {
+			role = "selected"
+		}
+		style := theme.widgetStyle(w, role)
+		r.putStyledTextClip(y+row, content.x, line, style, content.x, y+row, content.w, 1)
+	}
+}
+
+func (r *rtuiRenderer) drawDropdownWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 || len(w.items) == 0 {
+		return
+	}
+	focused := w.id == r.focusID
+	if !w.open {
+		role := w.styleRole
+		if !w.enabled {
+			role = "disabled"
+		} else if focused {
+			role = "focused"
+		}
+		style := theme.widgetStyle(w, role)
+		sel := w.selected
+		if sel < 0 {
+			sel = 0
+		}
+		if sel >= len(w.items) {
+			sel = len(w.items) - 1
+		}
+		arrow := theme.glyphs["arrow_down"]
+		if arrow == "" {
+			arrow = "v"
+		}
+		line := fmt.Sprint(w.items[sel]) + " " + arrow
+		r.putStyledTextClip(content.y, content.x, line, style, content.x, content.y, content.w, content.h)
+		return
+	}
+	r.drawListChoiceWidget(w, theme, clip)
+}
+
+func (r *rtuiRenderer) drawLogViewWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 || len(w.items) == 0 {
+		return
+	}
+	start := 0
+	if w.follow || w.followSet && w.follow {
+		start = len(w.items) - content.h
+	} else {
+		start = w.scroll
+	}
+	if start > len(w.items)-content.h {
+		start = len(w.items) - content.h
+	}
+	if start < 0 {
+		start = 0
+	}
+	role := w.styleRole
+	if !w.enabled {
+		role = "disabled"
+	}
+	style := theme.widgetStyle(w, role)
+	for row := 0; row < content.h && start+row < len(w.items); row++ {
+		line := fmt.Sprint(w.items[start+row])
+		r.putStyledTextClip(content.y+row, content.x, line, style, content.x, content.y+row, content.w, 1)
+	}
+}
+
+func (r *rtuiRenderer) drawTaggedWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	r.drawListChoiceWidget(w, theme, clip)
+}
+
+func (r *rtuiRenderer) drawTreeWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	nodes := rtuiTreeVisibleNodes(w.items)
+	if len(nodes) == 0 {
+		return
+	}
+	selected := w.selected
+	if selected < 0 {
+		selected = 0
+	}
+	if selected >= len(nodes) {
+		selected = len(nodes) - 1
+	}
+	offset := rtuiTreeOffset(w, content.h)
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	for row := 0; row < content.h && offset+row < len(nodes); row++ {
+		idx := offset + row
+		n := nodes[offset+row]
+		prefix := strings.Repeat("  ", n.depth)
+		if n.branch {
+			if n.expanded {
+				prefix += "▾ "
+			} else {
+				prefix += "▸ "
+			}
+		} else {
+			prefix += "• "
+		}
+		role := baseRole
+		if idx == selected && w.enabled {
+			role = "selected"
+		}
+		style := theme.widgetStyle(w, role)
+		r.putStyledTextClip(content.y+row, content.x, prefix+n.text, style, content.x, content.y+row, content.w, 1)
+	}
+}
+
+func rtuiTextAreaCursorPos(text string, cursor int) (line, col int) {
+	runes := []rune(text)
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	for i := 0; i < cursor; i++ {
+		if runes[i] == '\n' {
+			line++
+			col = 0
+		} else {
+			col++
+		}
+	}
+	return line, col
+}
+
+func rtuiTextAreaLineStart(text string, line int) int {
+	if line <= 0 {
+		return 0
+	}
+	runes := []rune(text)
+	cur := 0
+	for _, r := range runes {
+		if r == '\n' {
+			if cur == line-1 {
+				return cur + 1
+			}
+			cur++
+		}
+	}
+	if cur == line-1 {
+		return 0
+	}
+	return len(runes)
+}
+
+func rtuiTextAreaCursorLineCol(text string, targetLine, targetCol int) int {
+	lines := strings.Split(text, "\n")
+	if targetLine < 0 {
+		targetLine = 0
+	}
+	if targetLine >= len(lines) {
+		targetLine = len(lines) - 1
+	}
+	pos := 0
+	for i := 0; i < targetLine; i++ {
+		pos += len([]rune(lines[i])) + 1
+	}
+	lineRunes := len([]rune(lines[targetLine]))
+	if targetCol < 0 {
+		targetCol = 0
+	}
+	if targetCol > lineRunes {
+		targetCol = lineRunes
+	}
+	return pos + targetCol
+}
+
+type rtuiTextCluster struct {
+	text  string
+	start int
+	end   int
+	width int
+}
+
+func rtuiLineClusters(line string) []rtuiTextCluster {
+	runes := []rune(line)
+	clusters := make([]rtuiTextCluster, 0, len(runes))
+	for i := 0; i < len(runes); {
+		next, width := rtuiNextGraphemeCluster(runes, i)
+		if next <= i {
+			next = i + 1
+			width = rtuiRuneWidth(runes[i])
+		}
+		clusters = append(clusters, rtuiTextCluster{
+			text:  string(runes[i:next]),
+			start: i,
+			end:   next,
+			width: width,
+		})
+		i = next
+	}
+	return clusters
+}
+
+func rtuiGraphemeBounds(text string) []int {
+	runes := []rune(text)
+	bounds := make([]int, 0, len(runes)+1)
+	bounds = append(bounds, 0)
+	for i := 0; i < len(runes); {
+		next, _ := rtuiNextGraphemeCluster(runes, i)
+		if next <= i {
+			next = i + 1
+		}
+		bounds = append(bounds, next)
+		i = next
+	}
+	return bounds
+}
+
+func rtuiGraphemePrev(text string, pos int) int {
+	n := len([]rune(text))
+	if pos <= 0 {
+		return 0
+	}
+	if pos > n {
+		pos = n
+	}
+	prev := 0
+	for _, b := range rtuiGraphemeBounds(text) {
+		if b >= pos {
+			break
+		}
+		prev = b
+	}
+	return prev
+}
+
+func rtuiGraphemeNext(text string, pos int) int {
+	n := len([]rune(text))
+	if pos < 0 {
+		pos = 0
+	}
+	if pos >= n {
+		return n
+	}
+	for _, b := range rtuiGraphemeBounds(text) {
+		if b > pos {
+			return b
+		}
+	}
+	return n
+}
+
+func rtuiGraphemeSnap(text string, pos int) int {
+	n := len([]rune(text))
+	if pos <= 0 {
+		return 0
+	}
+	if pos >= n {
+		return n
+	}
+	best := 0
+	for _, b := range rtuiGraphemeBounds(text) {
+		if b > pos {
+			break
+		}
+		best = b
+	}
+	return best
+}
+
+func rtuiTextDisplayCol(line string, runeCol int) int {
+	clusters := rtuiLineClusters(line)
+	col := 0
+	for _, c := range clusters {
+		if runeCol <= c.start {
+			return col
+		}
+		if runeCol < c.end {
+			return col
+		}
+		col += c.width
+	}
+	return col
+}
+
+func rtuiTextDisplayColToRune(line string, displayCol int) int {
+	if displayCol <= 0 {
+		return 0
+	}
+	clusters := rtuiLineClusters(line)
+	col := 0
+	for _, c := range clusters {
+		if displayCol <= col {
+			return c.start
+		}
+		if displayCol < col+c.width {
+			return c.end
+		}
+		col += c.width
+	}
+	return len([]rune(line))
+}
+
+func (r *rtuiRenderer) drawTextAreaWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	baseStyle := theme.widgetStyle(w, baseRole)
+	cursorStyle := theme.widgetStyle(w, "cursor")
+	selectedStyle := theme.widgetStyle(w, "selected")
+	cursor := w.inputCursor
+	runes := []rune(w.text)
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	lines := strings.Split(w.text, "\n")
+	cursorLine, cursorCol := rtuiTextAreaCursorPos(w.text, cursor)
+	if cursorLine < 0 {
+		cursorLine = 0
+	}
+	if cursorLine >= len(lines) {
+		cursorLine = len(lines) - 1
+	}
+	cursorDisplayCol := rtuiTextDisplayCol(lines[cursorLine], cursorCol)
+	if cursorLine < w.scroll {
+		w.scroll = cursorLine
+	}
+	if cursorLine >= w.scroll+content.h {
+		w.scroll = cursorLine - content.h + 1
+	}
+	if w.scroll < 0 {
+		w.scroll = 0
+	}
+	if cursorDisplayCol < w.scrollX {
+		w.scrollX = cursorDisplayCol
+	}
+	if cursorDisplayCol >= w.scrollX+content.w {
+		w.scrollX = cursorDisplayCol - content.w + 1
+	}
+	if w.scrollX < 0 {
+		w.scrollX = 0
+	}
+	lo, hi := cursor, cursor
+	if w.inputSelect >= 0 {
+		a := w.inputSelect
+		if a > len(runes) {
+			a = len(runes)
+		}
+		if a < 0 {
+			a = 0
+		}
+		if a < cursor {
+			lo, hi = a, cursor
+		} else {
+			lo, hi = cursor, a
+		}
+	}
+	lineBase := 0
+	for li, line := range lines {
+		lineRunes := []rune(line)
+		if li >= w.scroll && li < w.scroll+content.h {
+			row := content.y + li - w.scroll
+			col := 0
+			for _, c := range rtuiLineClusters(line) {
+				ccol := col
+				col += c.width
+				if ccol+c.width <= w.scrollX {
+					continue
+				}
+				x := content.x + ccol - w.scrollX
+				if x >= content.x+content.w {
+					break
+				}
+				style := baseStyle
+				absStart := lineBase + c.start
+				absEnd := lineBase + c.end
+				if w.inputSelect >= 0 && lo < hi && absStart < hi && absEnd > lo {
+					style = selectedStyle
+				}
+				if w.id == r.focusID && w.enabled && li == cursorLine && cursorCol >= c.start && cursorCol < c.end {
+					style = cursorStyle
+				}
+				r.putStyledTextClip(row, x, c.text, style, content.x, row, content.w, 1)
+			}
+			if w.id == r.focusID && w.enabled && li == cursorLine && cursorCol >= len(lineRunes) {
+				cpos := cursorDisplayCol - w.scrollX
+				if cpos >= 0 && cpos < content.w {
+					r.putStyledTextClip(row, content.x+cpos, " ", cursorStyle, content.x, row, content.w, 1)
+				}
+			}
+		}
+		lineBase += len(lineRunes) + 1
+	}
+}
+
+func (r *rtuiRenderer) drawAdvancedLeafWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	switch w.kind {
+	case "input":
+		r.drawInputWidget(w, theme, clip)
+	case "status_bar":
+		r.drawStatusBarWidget(w, theme, clip)
+	case "table":
+		r.drawTableWidget(w, theme, clip)
+	case "menu":
+		r.drawTaggedWidget(w, theme, clip)
+	case "dropdown":
+		r.drawDropdownWidget(w, theme, clip)
+	case "log_view":
+		r.drawLogViewWidget(w, theme, clip)
+	case "text_area":
+		r.drawTextAreaWidget(w, theme, clip)
+	case "tree":
+		r.drawTreeWidget(w, theme, clip)
+	}
+}
+
+func rtuiLayoutStage7Widget(w *rtuiWidget, content rtuiRect, theme *rtuiTheme, visible []*rtuiWidget) bool {
+	layoutKind := w.kind
+	if layoutKind == "root" && (w.layout == "grid" || w.layout == "dock") {
+		layoutKind = w.layout
+	}
+	switch layoutKind {
+	case "grid":
+		if len(visible) == 0 {
+			return true
+		}
+		cols := w.columns
+		if cols < 1 {
+			cols = 1
+		}
+		rows := (len(visible) + cols - 1) / cols
+		if rows < 1 {
+			rows = 1
+		}
+		totalSpacingX := (cols - 1) * w.spacing
+		totalSpacingY := (rows - 1) * w.spacing
+		usableW := content.w - totalSpacingX
+		usableH := content.h - totalSpacingY
+		if usableW < 0 {
+			usableW = 0
+		}
+		if usableH < 0 {
+			usableH = 0
+		}
+		colWidths := make([]int, cols)
+		baseW := usableW / cols
+		remW := usableW % cols
+		for c := range colWidths {
+			colWidths[c] = baseW
+			if c < remW {
+				colWidths[c]++
+			}
+		}
+		rowHeights := make([]int, rows)
+		baseH := usableH / rows
+		remH := usableH % rows
+		for r := range rowHeights {
+			rowHeights[r] = baseH
+			if r < remH {
+				rowHeights[r]++
+			}
+		}
+		colXs := make([]int, cols)
+		x := content.x
+		for c, width := range colWidths {
+			colXs[c] = x
+			x += width + w.spacing
+		}
+		rowYs := make([]int, rows)
+		y := content.y
+		for r, height := range rowHeights {
+			rowYs[r] = y
+			y += height + w.spacing
+		}
+		for i, child := range visible {
+			r := i / cols
+			c := i % cols
+			child.rect = rtuiRect{x: colXs[c], y: rowYs[r], w: colWidths[c], h: rowHeights[r]}
+			rtuiLayoutWidget(child, theme)
+		}
+		return true
+	case "dock":
+		rem := content
+		for _, child := range visible {
+			edge := child.dock
+			if edge == "" {
+				edge = "fill"
+			}
+			rect := rtuiRect{}
+			switch edge {
+			case "top", "bottom":
+				h := child.height
+				if h <= 0 {
+					h = rtuiPreferredHeight(child)
+				}
+				if h < 1 {
+					h = 1
+				}
+				if h > rem.h {
+					h = rem.h
+				}
+				if edge == "top" {
+					rect = rtuiRect{x: rem.x, y: rem.y, w: rem.w, h: h}
+					rem.y += h
+					rem.h -= h
+					if h > 0 && rem.h > 0 {
+						rem.y += w.spacing
+						rem.h -= w.spacing
+					}
+				} else {
+					rect = rtuiRect{x: rem.x, y: rem.y + rem.h - h, w: rem.w, h: h}
+					rem.h -= h
+					if h > 0 && rem.h > 0 {
+						rem.h -= w.spacing
+					}
+				}
+			case "left", "right":
+				width := child.width
+				if width <= 0 {
+					width = rtuiPreferredWidth(child)
+				}
+				if width < 1 {
+					width = 1
+				}
+				if width > rem.w {
+					width = rem.w
+				}
+				if edge == "left" {
+					rect = rtuiRect{x: rem.x, y: rem.y, w: width, h: rem.h}
+					rem.x += width
+					rem.w -= width
+					if width > 0 && rem.w > 0 {
+						rem.x += w.spacing
+						rem.w -= w.spacing
+					}
+				} else {
+					rect = rtuiRect{x: rem.x + rem.w - width, y: rem.y, w: width, h: rem.h}
+					rem.w -= width
+					if width > 0 && rem.w > 0 {
+						rem.w -= w.spacing
+					}
+				}
+			default:
+				rect = rem
+				rem = rtuiRect{x: rem.x, y: rem.y}
+			}
+			if rem.w < 0 {
+				rem.w = 0
+			}
+			if rem.h < 0 {
+				rem.h = 0
+			}
+			child.rect = rect
+			rtuiLayoutWidget(child, theme)
+		}
+		return true
+	}
+	return false
+}
+
+func rtuiFileSelectorRefresh(w *rtuiWidget) {
+	path := w.path
+	if path == "" {
+		path = "."
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		w.items = nil
+		w.selected = 0
+		return
+	}
+	type entry struct {
+		name string
+		dir  bool
+	}
+	var list []entry
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			// Keep hidden files visible; file selectors commonly need them.
+		}
+		dir := e.IsDir()
+		if e.Type()&os.ModeSymlink != 0 {
+			if info, err := os.Stat(filepath.Join(path, name)); err == nil {
+				dir = info.IsDir()
+			}
+		}
+		list = append(list, entry{name: name, dir: dir})
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].dir != list[j].dir {
+			return list[i].dir
+		}
+		return strings.ToLower(list[i].name) < strings.ToLower(list[j].name)
+	})
+	items := make([]any, 0, len(list)+1)
+	items = append(items, "..")
+	for _, e := range list {
+		if e.dir {
+			items = append(items, e.name+"/")
+		} else {
+			items = append(items, e.name)
+		}
+	}
+	w.items = items
+	if w.selected < 0 || w.selected >= len(items) {
+		w.selected = 0
+	}
+}
+
+func rtuiFuzzyMatch(pattern, text string) bool {
+	p := []rune(strings.ToLower(pattern))
+	if len(p) == 0 {
+		return true
+	}
+	t := []rune(strings.ToLower(text))
+	pi := 0
+	for _, r := range t {
+		if r == p[pi] {
+			pi++
+			if pi == len(p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rtuiStage7ItemLabel(item any) string {
+	switch v := item.(type) {
+	case map[string]any:
+		for _, key := range []string{"label", "text", "command", "value"} {
+			if raw, ok := v[key]; ok {
+				return fmt.Sprint(raw)
+			}
+		}
+	}
+	return fmt.Sprint(item)
+}
+
+func rtuiFuzzyFiltered(w *rtuiWidget) []any {
+	query := w.text
+	if query == "" {
+		out := make([]any, len(w.items))
+		copy(out, w.items)
+		return out
+	}
+	var out []any
+	for _, item := range w.items {
+		if rtuiFuzzyMatch(query, rtuiStage7ItemLabel(item)) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func rtuiStage7ClampSelected(w *rtuiWidget, count int) {
+	if count <= 0 {
+		w.selected = 0
+		return
+	}
+	if w.selected < 0 {
+		w.selected = 0
+	}
+	if w.selected >= count {
+		w.selected = count - 1
+	}
+}
+
+func rtuiStage7FuzzyEventChange(w *rtuiWidget) map[string]any {
+	filtered := rtuiFuzzyFiltered(w)
+	rtuiStage7ClampSelected(w, len(filtered))
+	return map[string]any{
+		"type": "change", "widget": w.id, "value": w.text, "text": w.text,
+		"query": w.text, "selected": w.selected, "count": len(filtered),
+	}
+}
+
+func rtuiStage7FuzzyActivateEvent(w *rtuiWidget) map[string]any {
+	filtered := rtuiFuzzyFiltered(w)
+	rtuiStage7ClampSelected(w, len(filtered))
+	var value any
+	if len(filtered) > 0 {
+		value = filtered[w.selected]
+	}
+	ev := map[string]any{
+		"type": "activate", "widget": w.id, "index": w.selected, "selected": w.selected,
+		"value": value, "query": w.text,
+	}
+	if m, ok := value.(map[string]any); ok {
+		if cmd, ok := m["command"]; ok {
+			ev["command"] = cmd
+		}
+		if label, ok := m["label"]; ok {
+			ev["label"] = label
+		}
+	}
+	return ev
+}
+
+func (s *rtuiSession) handleFileSelectorKeyLocked(w *rtuiWidget, ev map[string]any, key string) (map[string]any, bool) {
+	if len(w.items) == 0 {
+		rtuiFileSelectorRefresh(w)
+	}
+	rtuiStage7ClampSelected(w, len(w.items))
+	idx := w.selected
+	old := idx
+	switch key {
+	case "up":
+		idx = (idx - 1 + len(w.items)) % len(w.items)
+	case "down":
+		idx = (idx + 1) % len(w.items)
+	case "home":
+		idx = 0
+	case "end":
+		idx = len(w.items) - 1
+	case "page_up":
+		content := w.contentRect(s.theme)
+		idx -= content.h
+		if idx < 0 {
+			idx = 0
+		}
+	case "page_down":
+		content := w.contentRect(s.theme)
+		idx += content.h
+		if idx >= len(w.items) {
+			idx = len(w.items) - 1
+		}
+	case "enter", "space":
+		if len(w.items) == 0 {
+			return ev, false
+		}
+		name := fmt.Sprint(w.items[idx])
+		if name == ".." || strings.HasSuffix(name, "/") {
+			base := strings.TrimSuffix(name, "/")
+			next := filepath.Clean(filepath.Join(w.path, base))
+			if w.path == "" {
+				next = base
+			}
+			w.path = next
+			w.selected = 0
+			rtuiFileSelectorRefresh(w)
+			s.renderDirty = true
+			return map[string]any{"type": "navigate", "widget": w.id, "path": w.path, "value": w.path}, true
+		}
+		full := filepath.Join(w.path, name)
+		s.renderDirty = true
+		return map[string]any{"type": "activate", "widget": w.id, "value": full, "path": full, "selected": idx}, true
+	default:
+		if key == "char" {
+			ch, _ := ev["ch"].(string)
+			if ch != "" {
+				// Type-ahead jumps to the first entry starting with the letter.
+				lower := strings.ToLower(ch)
+				for step := 1; step <= len(w.items); step++ {
+					i := (idx + step) % len(w.items)
+					if strings.HasPrefix(strings.ToLower(strings.TrimSuffix(fmt.Sprint(w.items[i]), "/")), lower) {
+						idx = i
+						break
+					}
+				}
+			}
+		}
+	}
+	if idx != old {
+		w.selected = idx
+		s.renderDirty = true
+		return map[string]any{"type": "select", "widget": w.id, "index": idx, "selected": idx, "value": w.items[idx]}, true
+	}
+	if key == "enter" || key == "space" {
+		return ev, true
+	}
+	return ev, false
+}
+
+func (s *rtuiSession) handleStage7KeyLocked(w *rtuiWidget, ev map[string]any, key, ch string, space bool) (map[string]any, bool) {
+	switch w.kind {
+	case "file_selector":
+		return s.handleFileSelectorKeyLocked(w, ev, key)
+	case "fuzzy_selector", "command_palette":
+		filtered := rtuiFuzzyFiltered(w)
+		rtuiStage7ClampSelected(w, len(filtered))
+		switch key {
+		case "char":
+			if ch == "" {
+				return ev, true
+			}
+			w.text += rtuiSanitizeSingleLine(ch)
+			w.selected = 0
+			s.renderDirty = true
+			return rtuiStage7FuzzyEventChange(w), true
+		case "backspace":
+			runes := []rune(w.text)
+			if len(runes) > 0 {
+				w.text = string(runes[:len(runes)-1])
+				w.selected = 0
+				s.renderDirty = true
+				return rtuiStage7FuzzyEventChange(w), true
+			}
+			return ev, true
+		case "ctrl_u":
+			if w.text != "" {
+				w.text = ""
+				w.selected = 0
+				s.renderDirty = true
+				return rtuiStage7FuzzyEventChange(w), true
+			}
+			return ev, true
+		case "up":
+			if len(filtered) > 0 {
+				idx := w.selected - 1
+				if idx < 0 {
+					idx = len(filtered) - 1
+				}
+				if idx != w.selected {
+					w.selected = idx
+					s.renderDirty = true
+					return map[string]any{"type": "select", "widget": w.id, "index": idx, "selected": idx, "value": filtered[idx]}, true
+				}
+			}
+			return ev, true
+		case "down":
+			if len(filtered) > 0 {
+				idx := (w.selected + 1) % len(filtered)
+				if idx != w.selected {
+					w.selected = idx
+					s.renderDirty = true
+					return map[string]any{"type": "select", "widget": w.id, "index": idx, "selected": idx, "value": filtered[idx]}, true
+				}
+			}
+			return ev, true
+		case "home":
+			w.selected = 0
+			return ev, true
+		case "end":
+			if len(filtered) > 0 {
+				w.selected = len(filtered) - 1
+			}
+			return ev, true
+		case "enter":
+			s.renderDirty = true
+			return rtuiStage7FuzzyActivateEvent(w), true
+		case "escape":
+			if w.text != "" {
+				w.text = ""
+				w.selected = 0
+				s.renderDirty = true
+				return rtuiStage7FuzzyEventChange(w), true
+			}
+			return ev, true
+		}
+	}
+	return ev, false
+}
+
+func (s *rtuiSession) handleStage7PasteLocked(w *rtuiWidget, text string) map[string]any {
+	if w.kind == "fuzzy_selector" || w.kind == "command_palette" {
+		w.text += rtuiSanitizeSingleLine(text)
+		w.selected = 0
+		s.renderDirty = true
+		return rtuiStage7FuzzyEventChange(w)
+	}
+	return nil
+}
+
+func rtuiStage7FileRowAt(w *rtuiWidget, content rtuiRect, y int) int {
+	if len(w.items) == 0 {
+		return -1
+	}
+	offset := 0
+	n := len(w.items)
+	if n > content.h && w.selected >= content.h {
+		offset = w.selected - content.h + 1
+	}
+	idx := offset + (y - content.y)
+	if idx < 0 || idx >= n {
+		return -1
+	}
+	return idx
+}
+
+func (s *rtuiSession) handleStage7MouseLocked(w *rtuiWidget, ev map[string]any, action string, button, x, y int) (map[string]any, bool) {
+	if action != "press" || button != 1 {
+		return nil, false
+	}
+	switch w.kind {
+	case "file_selector":
+		content := w.contentRect(s.theme)
+		if idx := rtuiStage7FileRowAt(w, content, y); idx >= 0 {
+			w.selected = idx
+			s.renderDirty = true
+			return map[string]any{"type": "select", "widget": w.id, "index": idx, "selected": idx, "value": w.items[idx]}, true
+		}
+		return ev, true
+	case "fuzzy_selector", "command_palette":
+		content := w.contentRect(s.theme)
+		if y <= content.y {
+			return ev, true
+		}
+		filtered := rtuiFuzzyFiltered(w)
+		if len(filtered) == 0 {
+			return ev, true
+		}
+		offset := 0
+		listH := content.h - 1
+		if listH < 1 {
+			listH = 1
+		}
+		if len(filtered) > listH && w.selected >= listH {
+			offset = w.selected - listH + 1
+		}
+		idx := offset + (y - content.y - 1)
+		if idx < 0 || idx >= len(filtered) {
+			return ev, true
+		}
+		w.selected = idx
+		s.renderDirty = true
+		return rtuiStage7FuzzyActivateEvent(w), true
+	}
+	return nil, false
+}
+
+func (r *rtuiRenderer) drawFileSelectorWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	if len(w.items) == 0 {
+		style := theme.widgetStyle(w, "muted")
+		r.putStyledTextClip(content.y, content.x, "(empty)", style, content.x, content.y, content.w, content.h)
+		return
+	}
+	rtuiStage7ClampSelected(w, len(w.items))
+	offset := 0
+	if len(w.items) > content.h && w.selected >= content.h {
+		offset = w.selected - content.h + 1
+	}
+	selectionGlyph := theme.glyphs["selection"]
+	if selectionGlyph == "" {
+		selectionGlyph = ">"
+	}
+	for row := 0; row < content.h && offset+row < len(w.items); row++ {
+		idx := offset + row
+		prefix := " "
+		if idx == w.selected {
+			prefix = selectionGlyph
+		}
+		role := w.styleRole
+		if !w.enabled {
+			role = "disabled"
+		} else if idx == w.selected {
+			role = "selected"
+		}
+		style := theme.widgetStyle(w, role)
+		r.putStyledTextClip(content.y+row, content.x, prefix+" "+fmt.Sprint(w.items[idx]), style, content.x, content.y+row, content.w, 1)
+	}
+}
+
+func (r *rtuiRenderer) drawFuzzyWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	inputStyle := theme.widgetStyle(w, baseRole)
+	cursorStyle := theme.widgetStyle(w, "cursor")
+	line := "> " + w.text
+	if content.w > 0 {
+		visible := []rune(line)
+		if len(visible) > content.w {
+			visible = visible[len(visible)-content.w:]
+		}
+		r.putStyledTextClip(content.y, content.x, string(visible), inputStyle, content.x, content.y, content.w, 1)
+		if w.id == r.focusID && w.enabled && len(visible) < content.w {
+			r.putStyledTextClip(content.y, content.x+len(visible), " ", cursorStyle, content.x, content.y, content.w, 1)
+		}
+	}
+	if content.h <= 1 {
+		return
+	}
+	filtered := rtuiFuzzyFiltered(w)
+	rtuiStage7ClampSelected(w, len(filtered))
+	listH := content.h - 1
+	offset := 0
+	if len(filtered) > listH && w.selected >= listH {
+		offset = w.selected - listH + 1
+	}
+	selectionGlyph := theme.glyphs["selection"]
+	if selectionGlyph == "" {
+		selectionGlyph = ">"
+	}
+	for row := 0; row < listH && offset+row < len(filtered); row++ {
+		idx := offset + row
+		prefix := " "
+		if idx == w.selected {
+			prefix = selectionGlyph
+		}
+		role := w.styleRole
+		if !w.enabled {
+			role = "disabled"
+		} else if idx == w.selected {
+			role = "selected"
+		}
+		style := theme.widgetStyle(w, role)
+		r.putStyledTextClip(content.y+1+row, content.x, prefix+" "+rtuiStage7ItemLabel(filtered[idx]), style, content.x, content.y+1+row, content.w, 1)
+	}
+}
+
+func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 || len(w.series) == 0 {
+		return
+	}
+	maxVal := 0.0
+	for _, v := range w.series {
+		if v > maxVal {
+			maxVal = v
+		}
+	}
+	if maxVal <= 0 {
+		maxVal = 1
+	}
+	style := theme.widgetStyle(w, w.fillRole)
+	if !w.enabled {
+		style = theme.widgetStyle(w, "disabled")
+	}
+	switch w.chartMode {
+	case "sparkline":
+		blocks := []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
+		for i := 0; i < len(w.series) && i < content.w; i++ {
+			level := int(math.Round(w.series[i] / maxVal * 7))
+			if level < 0 {
+				level = 0
+			}
+			if level > 7 {
+				level = 7
+			}
+			r.putStyledTextClip(content.y, content.x+i, string(blocks[level]), style, content.x, content.y, content.w, content.h)
+		}
+	case "line":
+		n := len(w.series)
+		if n > content.w {
+			n = content.w
+		}
+		if n <= 0 {
+			return
+		}
+		for i := 0; i < n; i++ {
+			level := w.series[i] / maxVal
+			if level < 0 {
+				level = 0
+			}
+			if level > 1 {
+				level = 1
+			}
+			row := content.y + content.h - 1 - int(math.Round(level*float64(content.h-1)))
+			col := content.x
+			if n > 1 {
+				col = content.x + i*(content.w-1)/(n-1)
+			}
+			r.putStyledTextClip(row, col, "•", style, content.x, content.y, content.w, content.h)
+		}
+	default:
+		n := len(w.series)
+		if n > content.w {
+			n = content.w
+		}
+		if n <= 0 {
+			return
+		}
+		barW := content.w / n
+		if barW < 1 {
+			barW = 1
+		}
+		for i := 0; i < n; i++ {
+			v := w.series[i]
+			if v < 0 {
+				v = 0
+			}
+			filled := int(math.Round(v / maxVal * float64(content.h)))
+			if filled < 0 {
+				filled = 0
+			}
+			if filled > content.h {
+				filled = content.h
+			}
+			x := content.x + i*barW
+			for k := 0; k < barW && x+k < content.x+content.w; k++ {
+				for row := content.h - filled; row < content.h; row++ {
+					r.putStyledTextClip(content.y+row, x+k, "█", style, x+k, content.y+row, 1, 1)
+				}
+			}
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawStage7LeafWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	switch w.kind {
+	case "file_selector":
+		r.drawFileSelectorWidget(w, theme, clip)
+	case "fuzzy_selector", "command_palette":
+		r.drawFuzzyWidget(w, theme, clip)
+	case "chart":
+		r.drawChartWidget(w, theme, clip)
+	}
+}
+
+func rtuiTuiColorCode(code string) (uint32, bool) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return 0, true
+	}
+	if strings.HasPrefix(code, "[#") && strings.HasSuffix(code, "]") {
+		code = code[2 : len(code)-1]
+	}
+	code = strings.TrimPrefix(code, "b")
+	if code == "" {
+		return 0, false
+	}
+	n := 0
+	for _, r := range code {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+		n = n*10 + int(r-'0')
+		if n > 255 {
+			return 0, false
+		}
+	}
+	return rtuiColorIndexed(uint8(n)), true
+}
+
+func rtuiThemeMapFromTUI(styleMap, baseMap map[string]any) (map[string]any, error) {
+	if styleMap == nil {
+		return nil, errors.New("theme_from_tui requires a TUI style map")
+	}
+	theme, err := rtuiBuildTheme(baseMap)
+	if err != nil {
+		return nil, err
+	}
+	s := mapToTuiStyle(styleMap)
+	if s.bg != "" || s.fg != "" {
+		st := theme.styles["base"]
+		if s.bg != "" {
+			c, ok := rtuiTuiColorCode(s.bg)
+			if !ok {
+				return nil, fmt.Errorf("invalid TUI background colour %q", s.bg)
+			}
+			st.bg = c
+		}
+		if s.fg != "" {
+			c, ok := rtuiTuiColorCode(s.fg)
+			if !ok {
+				return nil, fmt.Errorf("invalid TUI foreground colour %q", s.fg)
+			}
+			st.fg = c
+		}
+		theme.styles["base"] = st
+	}
+	if s.hi_bg != "" || s.hi_fg != "" {
+		st := theme.styles["focused"]
+		st.attr &^= rtuiAttrReverse
+		if s.hi_bg != "" {
+			c, ok := rtuiTuiColorCode(s.hi_bg)
+			if !ok {
+				return nil, fmt.Errorf("invalid TUI highlight background colour %q", s.hi_bg)
+			}
+			st.bg = c
+		}
+		if s.hi_fg != "" {
+			c, ok := rtuiTuiColorCode(s.hi_fg)
+			if !ok {
+				return nil, fmt.Errorf("invalid TUI highlight foreground colour %q", s.hi_fg)
+			}
+			st.fg = c
+		}
+		theme.styles["focused"] = st
+		theme.styles["button_focus"] = st
+	}
+	if s.select_bg != "" || s.select_fg != "" {
+		st := theme.styles["selected"]
+		st.attr &^= rtuiAttrReverse
+		if s.select_bg != "" {
+			c, ok := rtuiTuiColorCode(s.select_bg)
+			if !ok {
+				return nil, fmt.Errorf("invalid TUI select background colour %q", s.select_bg)
+			}
+			st.bg = c
+		}
+		if s.select_fg != "" {
+			c, ok := rtuiTuiColorCode(s.select_fg)
+			if !ok {
+				return nil, fmt.Errorf("invalid TUI select foreground colour %q", s.select_fg)
+			}
+			st.fg = c
+		}
+		theme.styles["selected"] = st
+	}
+	if len(s.border) > 0 {
+		borderMap := make(map[string]any, len(s.border))
+		for _, key := range []string{"tl", "tr", "bl", "br", "tm", "bm", "lm", "rm", "iv", "ih"} {
+			if val, ok := s.border[key]; ok && val != "" {
+				borderMap[key] = val
+			}
+		}
+		if err := theme.applyBorderMap("tui", borderMap); err != nil {
+			return nil, err
+		}
+		theme.borderRoles["default"] = "tui"
+		theme.borderRoles["panel"] = "tui"
+		theme.borderRoles["modal"] = "tui"
+		bs := theme.styles["panel_border"]
+		if code, ok := s.border["fg"]; ok && code != "" {
+			c, valid := rtuiTuiColorCode(code)
+			if !valid {
+				return nil, fmt.Errorf("invalid TUI border foreground colour %q", code)
+			}
+			bs.fg = c
+		}
+		if code, ok := s.border["bg"]; ok && code != "" {
+			c, valid := rtuiTuiColorCode(code)
+			if !valid {
+				return nil, fmt.Errorf("invalid TUI border background colour %q", code)
+			}
+			bs.bg = c
+		}
+		theme.styles["panel_border"] = bs
+	}
+	return theme.toMap(), nil
+}
+
+func (s *rtuiSession) suspendLocked() (bool, error) {
+	if s.suspended {
+		return true, nil
+	}
+	var firstErr error
+	record := func(err error) {
+		if firstErr == nil && err != nil {
+			firstErr = err
+		}
+	}
+	if s.mouse {
+		record(s.term.disableMouse())
+		s.mouse = false
+	}
+	if s.alt || s.cursorHidden {
+		record(s.term.write([]byte("\x1b[0m")))
+	}
+	if s.cursorHidden {
+		record(s.term.showCursor())
+		s.cursorHidden = false
+	}
+	if s.alt {
+		record(s.term.leaveAlt())
+		s.alt = false
+	}
+	if s.raw {
+		record(s.term.leaveRaw())
+		s.raw = false
+	}
+	s.suspended = true
+	return true, firstErr
+}
+
+func (s *rtuiSession) resumeLocked() (bool, error) {
+	if !s.suspended {
+		return true, nil
+	}
+	if err := s.term.enterRaw(); err != nil {
+		return false, err
+	}
+	s.raw = true
+	if err := s.term.enterAlt(); err != nil {
+		_ = s.term.leaveRaw()
+		s.raw = false
+		return false, err
+	}
+	s.alt = true
+	if err := s.term.hideCursor(); err != nil {
+		_ = s.term.leaveAlt()
+		s.alt = false
+		_ = s.term.leaveRaw()
+		s.raw = false
+		return false, err
+	}
+	s.cursorHidden = true
+	if err := s.term.enableMouse(); err != nil {
+		_ = s.term.showCursor()
+		s.cursorHidden = false
+		_ = s.term.leaveAlt()
+		s.alt = false
+		_ = s.term.leaveRaw()
+		s.raw = false
+		return false, err
+	}
+	s.mouse = true
+	s.suspended = false
+	if err := s.refreshSizeLocked(); err != nil {
+		return true, err
+	}
+	s.renderer.invalidate()
+	s.renderDirty = true
+	return true, nil
+}
+
+func rtuiSessionSuspend() (bool, error) {
+	var ok bool
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		var err error
+		ok, err = s.suspendLocked()
+		return err
+	})
+	return ok, err
+}
+
+func rtuiSessionResume() (bool, error) {
+	var ok bool
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		var err error
+		ok, err = s.resumeLocked()
+		if err == nil && ok {
+			err = s.renderLocked()
+		}
+		return err
+	})
+	return ok, err
+}

@@ -14,6 +14,7 @@ var categories = make(map[string][]string)
 func buildStandardLib() {
 
 	resetNamespaceRegistrationWindow()
+	resetStdCategoryLocalFunctions()
 	buildInternalLib()
 	buildPackageLib()
 	buildStringLib()
@@ -36,6 +37,7 @@ func buildStandardLib() {
 	buildHtmlLib()
 	buildImageLib()
 	buildTuiLib()
+	buildRtuiLib()
 	buildErrorLib()
 	buildYamlLib()
 	buildZipLib()

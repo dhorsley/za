@@ -517,6 +517,156 @@ func registerStdCategoryAlias(registry map[string]*stdCategoryInfo, spec stdCate
 var stdCategories map[string]*stdCategoryInfo
 var stdCategoryAliasTargets map[string]stdCategoryAliasSpec
 
+// stdCategoryLocalFunctions holds functions that live directly in a category
+// namespace without occupying a flat/global stdlib name or category alias.
+var stdCategoryLocalFunctions = make(map[string]map[string]ExpressionFunction)
+var stdCategoryLocalHelp = make(map[string]map[string]LibHelp)
+
+func resetStdCategoryLocalFunctions() {
+	stdCategoryLocalFunctions = make(map[string]map[string]ExpressionFunction)
+	stdCategoryLocalHelp = make(map[string]map[string]LibHelp)
+}
+
+type stdNamespaceFunctionInfo struct {
+	Category  string
+	Name      string
+	Qualified string
+	Help      LibHelp
+}
+
+func sortedStdNamespaceFunctions() []stdNamespaceFunctionInfo {
+	out := make([]stdNamespaceFunctionInfo, 0)
+	cats := make([]string, 0, len(stdCategoryLocalFunctions))
+	for cat := range stdCategoryLocalFunctions {
+		cats = append(cats, cat)
+	}
+	sort.Strings(cats)
+	for _, cat := range cats {
+		names := make([]string, 0, len(stdCategoryLocalFunctions[cat]))
+		for name := range stdCategoryLocalFunctions[cat] {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			var help LibHelp
+			if h, ok := stdCategoryLocalHelp[cat]; ok {
+				help = h[name]
+			}
+			out = append(out, stdNamespaceFunctionInfo{Category: cat, Name: name, Qualified: cat + "::" + name, Help: help})
+		}
+	}
+	return out
+}
+
+// mergedFuncCategories returns a snapshot of flat categories plus
+// namespace-local categories using bare local function names. The global flat
+// categories map and flat metadata maps remain untouched.
+func mergedFuncCategories() map[string][]string {
+	out := make(map[string][]string, len(categories)+len(stdCategoryLocalFunctions))
+	for cat, funcs := range categories {
+		cp := make([]string, len(funcs))
+		copy(cp, funcs)
+		out[cat] = cp
+	}
+	cats := make([]string, 0, len(stdCategoryLocalFunctions))
+	for cat := range stdCategoryLocalFunctions {
+		cats = append(cats, cat)
+	}
+	sort.Strings(cats)
+	for _, cat := range cats {
+		names := make([]string, 0, len(stdCategoryLocalFunctions[cat]))
+		for name := range stdCategoryLocalFunctions[cat] {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		if existing, ok := out[cat]; ok {
+			seen := make(map[string]struct{}, len(existing)+len(names))
+			for _, name := range existing {
+				seen[name] = struct{}{}
+			}
+			for _, name := range names {
+				if _, dup := seen[name]; !dup {
+					existing = append(existing, name)
+					seen[name] = struct{}{}
+				}
+			}
+			out[cat] = existing
+		} else {
+			out[cat] = names
+		}
+	}
+	return out
+}
+
+func parseQualifiedStdFunction(name string) (category, local string, ok bool) {
+	parts := strings.Split(name, "::")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+func lookupNamespaceFunctionHelp(name string) (stdNamespaceFunctionInfo, bool) {
+	cat, local, ok := parseQualifiedStdFunction(name)
+	if !ok {
+		return stdNamespaceFunctionInfo{}, false
+	}
+	funcs := stdCategoryLocalFunctions[cat]
+	if funcs == nil {
+		return stdNamespaceFunctionInfo{}, false
+	}
+	if _, exists := funcs[local]; !exists {
+		return stdNamespaceFunctionInfo{}, false
+	}
+	var help LibHelp
+	if h, ok := stdCategoryLocalHelp[cat]; ok {
+		help = h[local]
+	}
+	return stdNamespaceFunctionInfo{Category: cat, Name: local, Qualified: cat + "::" + local, Help: help}, true
+}
+
+func lookupFunctionHelpAny(name string) (LibHelp, bool) {
+	if h, ok := slhelp[name]; ok {
+		return h, true
+	}
+	if info, ok := lookupNamespaceFunctionHelp(name); ok {
+		return info.Help, true
+	}
+	return LibHelp{}, false
+}
+
+func registerStdCategoryLocalFunction(category, name string, fn ExpressionFunction) error {
+	if category == "" || name == "" || fn == nil {
+		return fmt.Errorf("invalid namespace-local standard-library function %q::%q", category, name)
+	}
+	funcs := stdCategoryLocalFunctions[category]
+	if funcs == nil {
+		funcs = make(map[string]ExpressionFunction)
+		stdCategoryLocalFunctions[category] = funcs
+	}
+	if existing, exists := funcs[name]; exists {
+		if reflect.ValueOf(existing).Pointer() != reflect.ValueOf(fn).Pointer() {
+			return fmt.Errorf("duplicate namespace-local standard-library function %q in category %q", name, category)
+		}
+		return nil
+	}
+	funcs[name] = fn
+	return nil
+}
+
+func registerStdCategoryLocalFunctionWithHelp(category, name string, help LibHelp, fn ExpressionFunction) error {
+	if err := registerStdCategoryLocalFunction(category, name, fn); err != nil {
+		return err
+	}
+	helps := stdCategoryLocalHelp[category]
+	if helps == nil {
+		helps = make(map[string]LibHelp)
+		stdCategoryLocalHelp[category] = helps
+	}
+	helps[name] = help
+	return nil
+}
+
 var stdNativeConstantCategories = map[string]string{
 	"PI":                 "math",
 	"E":                  "math",
@@ -951,6 +1101,19 @@ func initializeStdCategories() error {
 				continue
 			}
 			if err := registerStdCategoryFunction(registry, category, name, fn); err != nil {
+				return err
+			}
+		}
+	}
+
+	for category, funcs := range stdCategoryLocalFunctions {
+		names := make([]string, 0, len(funcs))
+		for name := range funcs {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if err := registerStdCategoryFunction(registry, category, name, funcs[name]); err != nil {
 				return err
 			}
 		}
@@ -1544,7 +1707,7 @@ func buildInternalLib() {
 	categories["internal"] = []string{"last", "last_err", "zsh_version", "bash_version", "bash_versinfo", "user", "os", "home", "lang",
 		"release_name", "release_version", "release_id", "winterm", "hostname", "argc", "argv",
 		"funcs", "keypress", "tokens", "key", "clear_line", "pid", "ppid", "system",
-		"func_inputs", "func_outputs", "func_descriptions", "func_categories",
+		"func_inputs", "func_outputs", "func_descriptions", "func_categories", "func_namespace_metadata",
 		"local", "clktck", "funcref", "thisfunc", "thisref", "cursoron", "cursoroff", "cursorx",
 		"eval", "exec", "term_w", "term_h", "pane_h", "pane_w", "pane_r", "pane_c", "utf8supported", "execpath", "trap", "coproc",
 		"capture_shell", "ansi", "interpol", "shell_pid", "has_shell", "has_term", "term", "has_colour",
@@ -3466,6 +3629,26 @@ func buildInternalLib() {
 		return v.(bool), err
 	}
 
+	slhelp["func_namespace_metadata"] = LibHelp{in: "", out: "[]map", action: "Returns metadata for namespace-local standard library functions."}
+	stdlib["func_namespace_metadata"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("func_namespace_metadata", args, 0); !ok {
+			return nil, err
+		}
+		funcs := sortedStdNamespaceFunctions()
+		out := make([]any, 0, len(funcs))
+		for _, f := range funcs {
+			out = append(out, map[string]any{
+				"category":  f.Category,
+				"name":      f.Name,
+				"qualified": f.Qualified,
+				"in":        f.Help.in,
+				"out":       f.Help.out,
+				"action":    f.Help.action,
+			})
+		}
+		return out, nil
+	}
+
 	slhelp["func_inputs"] = LibHelp{in: "", out: "[]string", action: "Returns a list of standard library function inputs."}
 	stdlib["func_inputs"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("func_inputs", args, 0); !ok {
@@ -3507,7 +3690,7 @@ func buildInternalLib() {
 		if ok, err := expect_args("func_categories", args, 0); !ok {
 			return nil, err
 		}
-		return categories, nil
+		return mergedFuncCategories(), nil
 	}
 
 	slhelp["funcs"] = LibHelp{in: "[partial_match[,bool_return]]", out: "string", action: "Returns a list of standard library functions."}
@@ -3538,41 +3721,74 @@ func buildInternalLib() {
 			return nil, fmt.Errorf("invalid match rule in funcs() : %s", regex)
 		}
 
-		// sort the keys
-		var keys []string
+		// Collect all category names from flat and namespace-local metadata.
+		catSet := make(map[string]struct{})
 		for k := range categories {
+			catSet[k] = struct{}{}
+		}
+		for k := range stdCategoryLocalFunctions {
+			catSet[k] = struct{}{}
+		}
+		keys := make([]string, 0, len(catSet))
+		for k := range catSet {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
+		namespaceFuncs := sortedStdNamespaceFunctions()
+		namespaceByCat := make(map[string][]stdNamespaceFunctionInfo)
+		for _, f := range namespaceFuncs {
+			namespaceByCat[f.Category] = append(namespaceByCat[f.Category], f)
+		}
+
+		formatFunc := func(name string, h LibHelp, foundHelp bool) string {
+			if !foundHelp {
+				return ""
+			}
+			lhs := h.out
+			colour := "2"
+			if h.out != "" {
+				lhs += " = "
+				colour = "3"
+			}
+			params := h.in
+			s_inset, _ := stdlib["inset"](ns, evalfs, ident, sparkle(h.action), 8)
+			out := sf(sparkle("\n  [#6]Function : [#"+colour+"]%s%s(%s)[#-]\n"), lhs, name, params)
+			out += sf(sparkle("[#7]%s[#-]\n"), s_inset)
+			return out
+		}
 
 		for _, k := range keys {
 			c := k
-			v := categories[k]
 			matchList := ""
 			foundOne := false
-			for _, q := range v {
+			for _, q := range categories[k] {
 				show := false
-
 				if matched, _ := regexp.MatchString(regex, q); matched {
 					show = true
 				}
 				if matched, _ := regexp.MatchString(regex, k); matched {
 					show = true
 				}
-
 				if show {
-					if _, ok := slhelp[q]; ok {
-						lhs := slhelp[q].out
-						colour := "2"
-						if slhelp[q].out != "" {
-							lhs += " = "
-							colour = "3"
-						}
-						params := slhelp[q].in
-						s_inset, _ := stdlib["inset"](ns, evalfs, ident, sparkle(slhelp[q].action), 8)
-						matchList += sf(sparkle("\n  [#6]Function : [#"+colour+"]%s%s(%s)[#-]\n"), lhs, q, params)
-						matchList += sf(sparkle("[#7]%s[#-]\n"), s_inset)
+					if h, ok := slhelp[q]; ok {
+						matchList += formatFunc(q, h, true)
 					}
+					foundOne = true
+				}
+			}
+			for _, f := range namespaceByCat[c] {
+				show := false
+				if matched, _ := regexp.MatchString(regex, f.Qualified); matched {
+					show = true
+				}
+				if matched, _ := regexp.MatchString(regex, f.Name); matched {
+					show = true
+				}
+				if matched, _ := regexp.MatchString(regex, f.Category); matched {
+					show = true
+				}
+				if show {
+					matchList += formatFunc(f.Qualified, f.Help, true)
 					foundOne = true
 				}
 			}

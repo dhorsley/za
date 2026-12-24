@@ -1,0 +1,4 @@
+# List metadata for namespace-local standard-library functions.
+foreach entry in func_namespace_metadata()
+    println entry.qualified
+endfor
