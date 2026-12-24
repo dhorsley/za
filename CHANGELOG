@@ -121,6 +121,56 @@ language changes
     - test coverage: `za_tests/test_std_namespace.za`,
       `tests/static_const_test.go`, and documentation/highlighter metadata.
 
+  * Retained-mode terminal UI (`rt` namespace)
+    - Added the `rt` category namespace with `rt::open`, `rt::close`, `rt::size`,
+      `rt::clear`, `rt::put`, `rt::render`, `rt::invalidate`, `rt::color_rgb`,
+      `rt::color_index`, `rt::theme_default`, `rt::theme_set`, `rt::theme_get`,
+      `rt::create`, `rt::set`, `rt::get`, `rt::add`, `rt::remove`, `rt::poll`,
+      `rt::focus`, `rt::focused`, `rt::post`, `rt::submit`, `rt::append`,
+      `rt::theme_from_tui`, `rt::suspend`, and `rt::resume`. These functions are
+      exposed only through `rt::` and do not replace or occupy flat standard
+      library names.
+    - Added retained terminal sessions and a cell-buffer renderer with
+      Unicode-aware clipping and wide-glyph handling, resize and full-redraw
+      handling, raw/alternate-screen/cursor/mouse cleanup, and error/exit
+      restoration on Unix terminals and Windows consoles with virtual-terminal
+      support.
+    - Added widgets `label`, `panel`, `container`, `spacer`, `progress`,
+      `button`, `checkbox`, `radio_group` (`radio`), `select_list`
+      (`select`/`list`), `input` (`text_input`), `text_area`
+      (`textarea`/`multiline`), `status_bar` (`status`), `table`, `menu`,
+      `dropdown`, `menubar` (`menu_bar`), `log_view` (`log`), `scroll_view`
+      (`scroll`), `tabs` (`tab`), `split_pane` (`split`), `modal` (`dialog`),
+      `tree`, `grid`, `dock`,
+      `file_selector` (`file_picker`), `fuzzy_selector` (`fuzzy`),
+      `command_palette` (`palette`), and `chart`. Includes absolute, vertical,
+      horizontal, grid, and dock layouts; padding, spacing, minimum sizes,
+      alignment, borders, titles, visibility, scrolling, and clipping.
+    - Added theme maps with semantic style roles, border glyph sets and roles,
+      UI/bar glyphs, format templates, and `auto`, `truecolor`, `256`, `16`, and
+      `mono` color modes; `rt::theme_from_tui()` converts existing TUI style maps.
+      Supports focus traversal, mouse input, bracketed paste, resize events,
+      menubar accelerators and type-ahead, multiline editing, and
+      grapheme-cluster-aware cursor movement and selection.
+    - Added asynchronous widget updates with coalescing and optional
+      backpressure (`rt::submit`), application events (`rt::post`), event
+      polling (`rt::poll`), focus control, and controlled terminal suspension
+      (`rt::suspend`/`rt::resume`).
+    - Added namespace-aware documentation and discovery: `func_categories()`
+      includes `rt` mapped to its sorted bare local function names, and
+      `func_categories()["rt"]` returns that list; `func_namespace_metadata()`
+      returns category-scoped metadata (`category`, `name`, `qualified`, `in`,
+      `out`, `action`); `funcs()` searches namespace functions; `help rt::open`,
+      `help rt`, and ambiguous bare-name help work; REPL completion, pager
+      context help, autosuggestions, syntax highlighting, LSP metadata and
+      `funpages` documentation generation understand `rt::` functions.
+    - Fixed bracket indexing and assignment for string-keyed native maps such as
+      the `func_categories()` result, so `func_categories()["file"]` and
+      `func_categories()["rt"]` return their function lists.
+    - Added example applications `eg/rt/sysmon/sysmon.za`,
+      `eg/rt/filebrowser/filebrowser.za`, and
+      `eg/rt/themegallery/themegallery.za`.
+
   * `-L` long-name preferred-alias diagnostics
     - Added `za -L` to scan the main script and loaded modules for uses of
       canonical standard-library long names that have shorter category-local
