@@ -167,6 +167,19 @@ language changes
     - Fixed bracket indexing and assignment for string-keyed native maps such as
       the `func_categories()` result, so `func_categories()["file"]` and
       `func_categories()["rt"]` return their function lists.
+    - Preserved differential rendering for ordinary widget property updates
+      instead of forcing a full-screen redraw.
+    - Serialized RTUI session open, close, and emergency restoration so a new
+      session cannot claim the terminal before the previous session has finished
+      restoring it.
+    - Unified synchronous `rt::set()` and asynchronous `rt::submit()` widget
+      update processing (including file-selector refresh, menubar state, and
+      modal focus restoration).
+    - Non-stale asynchronous update failures now emit an `update_error` event
+      with `widget` and `error` fields; updates for widgets removed before
+      delivery remain silenced as stale. `rt::poll()` now enforces a
+      single-consumer model and rejects concurrent polling immediately with an
+      error, keeping timeout semantics predictable.
     - Added example applications `eg/rt/sysmon/sysmon.za`,
       `eg/rt/filebrowser/filebrowser.za`, and
       `eg/rt/themegallery/themegallery.za`.

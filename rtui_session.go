@@ -88,8 +88,9 @@ type rtuiSession struct {
 }
 
 var (
-	rtuiGlobalMu sync.Mutex
-	rtuiActive   *rtuiSession
+	rtuiGlobalMu    sync.Mutex
+	rtuiActive      *rtuiSession
+	rtuiLifecycleMu sync.Mutex
 )
 
 var errRTUINotOpen = errors.New("rtui session is not open")
@@ -99,9 +100,12 @@ func rtuiOpenWithTerminal(term rtuiTerminal) error {
 	if term == nil {
 		return errors.New("rtui: nil terminal")
 	}
+	rtuiLifecycleMu.Lock()
+	defer rtuiLifecycleMu.Unlock()
 	rtuiGlobalMu.Lock()
-	defer rtuiGlobalMu.Unlock()
-	if rtuiActive != nil {
+	active := rtuiActive
+	rtuiGlobalMu.Unlock()
+	if active != nil {
 		return errRTUIAlreadyOpen
 	}
 	w, h, err := term.size()
@@ -138,7 +142,9 @@ func rtuiOpenWithTerminal(term rtuiTerminal) error {
 		return fmt.Errorf("rtui: enable mouse reporting: %w", err)
 	}
 	s.mouse = true
+	rtuiGlobalMu.Lock()
 	rtuiActive = s
+	rtuiGlobalMu.Unlock()
 	return nil
 }
 
@@ -192,22 +198,30 @@ func (s *rtuiSession) closeLocked() error {
 }
 
 func rtuiCloseSession() error {
+	rtuiLifecycleMu.Lock()
+	defer rtuiLifecycleMu.Unlock()
 	rtuiGlobalMu.Lock()
 	s := rtuiActive
-	rtuiActive = nil
 	rtuiGlobalMu.Unlock()
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closeLocked()
+	err := s.closeLocked()
+	s.mu.Unlock()
+	rtuiGlobalMu.Lock()
+	if rtuiActive == s {
+		rtuiActive = nil
+	}
+	rtuiGlobalMu.Unlock()
+	return err
 }
 
 func rtuiRestoreAtExit() {
+	rtuiLifecycleMu.Lock()
+	defer rtuiLifecycleMu.Unlock()
 	rtuiGlobalMu.Lock()
 	s := rtuiActive
-	rtuiActive = nil
 	rtuiGlobalMu.Unlock()
 	if s == nil {
 		return
@@ -215,6 +229,11 @@ func rtuiRestoreAtExit() {
 	s.mu.Lock()
 	_ = s.closeLocked()
 	s.mu.Unlock()
+	rtuiGlobalMu.Lock()
+	if rtuiActive == s {
+		rtuiActive = nil
+	}
+	rtuiGlobalMu.Unlock()
 }
 
 func rtuiWithSession(fn func(*rtuiSession) error) error {
@@ -372,37 +391,43 @@ func rtuiSessionCreateWidget(kind string) (int, error) {
 	return id, err
 }
 
+// applyWidgetUpdateLocked applies one widget option update and performs the
+// shared post-update processing used by both rt::set and asynchronous updates.
+// The caller must hold s.mu.
+func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any) error {
+	beforeTop := s.activeModalLocked()
+	wasFileSelector := w.kind == "file_selector"
+	oldPath := w.path
+	if err := w.applyOptions(opts, s.theme); err != nil {
+		return err
+	}
+	if wasFileSelector {
+		if oldPath != w.path {
+			w.selected = 0
+		}
+		rtuiFileSelectorRefresh(w)
+	}
+	if w.kind == "menubar" {
+		if w.hidden || !w.enabled {
+			w.open = false
+			w.menuPath = nil
+		} else if w.open {
+			rtuiMenuEnsureState(w)
+		}
+	}
+	s.afterModalChangeLocked(beforeTop)
+	s.widgetMode = true
+	s.renderDirty = true
+	return nil
+}
+
 func rtuiSessionSetWidget(handle int, opts map[string]any) error {
 	return rtuiWithSession(func(s *rtuiSession) error {
 		w, err := s.findWidgetLocked(handle)
 		if err != nil {
 			return err
 		}
-		beforeTop := s.activeModalLocked()
-		wasFileSelector := w.kind == "file_selector"
-		oldPath := w.path
-		if err := w.applyOptions(opts, s.theme); err != nil {
-			return err
-		}
-		if wasFileSelector {
-			if oldPath != w.path {
-				w.selected = 0
-			}
-			rtuiFileSelectorRefresh(w)
-		}
-		if w.kind == "menubar" {
-			if w.hidden || !w.enabled {
-				w.open = false
-				w.menuPath = nil
-			} else if w.open {
-				rtuiMenuEnsureState(w)
-			}
-		}
-		s.afterModalChangeLocked(beforeTop)
-		s.widgetMode = true
-		s.renderDirty = true
-		s.renderer.invalidate()
-		return nil
+		return s.applyWidgetUpdateLocked(w, opts)
 	})
 }
 
@@ -532,7 +557,8 @@ func rtuiCloneOptionsMap(m map[string]any) (map[string]any, error) {
 }
 
 // drainPendingUpdatesLocked applies queued asynchronous widget updates while
-// the caller holds s.mu. Stale updates for destroyed widgets are ignored.
+// the caller holds s.mu. Stale updates for destroyed widgets are ignored;
+// application failures for live widgets are reported as update_error events.
 func (s *rtuiSession) drainPendingUpdatesLocked() bool {
 	s.queueMu.Lock()
 	if len(s.updates) == 0 {
@@ -550,14 +576,15 @@ func (s *rtuiSession) drainPendingUpdatesLocked() bool {
 		if err != nil {
 			continue
 		}
-		if err := w.applyOptions(update.opts, s.theme); err != nil {
+		if err := s.applyWidgetUpdateLocked(w, update.opts); err != nil {
+			s.enqueueEventLocked(map[string]any{
+				"type":   "update_error",
+				"widget": update.handle,
+				"error":  err.Error(),
+			})
 			continue
 		}
 		changed = true
-	}
-	if changed {
-		s.widgetMode = true
-		s.renderDirty = true
 	}
 	return changed
 }

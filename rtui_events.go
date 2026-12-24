@@ -684,6 +684,8 @@ func (s *rtuiSession) termReadInput(timeoutMs int) ([]byte, bool, error) {
 	return nil, false, nil
 }
 
+var errRTUIPollInProgress = errors.New("rtui: another poll is already in progress")
+
 func rtuiSessionPoll(timeoutMs int) (map[string]any, error) {
 	s := rtuiActiveSession()
 	if s == nil {
@@ -692,11 +694,16 @@ func rtuiSessionPoll(timeoutMs int) (map[string]any, error) {
 	ctx := currentTaskContext()
 	cancelCh := ctx.Done()
 	select {
-	case <-s.pollGate:
 	case <-cancelCh:
 		return nil, nil
 	case <-s.closedCh:
 		return nil, nil
+	default:
+	}
+	select {
+	case <-s.pollGate:
+	default:
+		return nil, errRTUIPollInProgress
 	}
 	defer func() { s.pollGate <- struct{}{} }()
 

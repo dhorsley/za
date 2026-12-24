@@ -3646,7 +3646,7 @@ options. `rt::get()` includes these values plus `focused`, `allocated_x`,
 
 | Function | Description |
 |---|---|
-| `rt::poll([timeout_ms])` | Process queued updates/render changes, then return the next event map or `nil`. `0` is nonblocking; positive values wait that many milliseconds; negative values wait until an event, close, or task cancellation |
+| `rt::poll([timeout_ms])` | Process queued updates/render changes, then return the next event map or `nil`. `0` is nonblocking; positive values wait that many milliseconds; negative values wait until an event, close, or task cancellation. Only one task may poll a session at a time; a concurrent poll returns an error immediately |
 | `rt::focus(handle)` | Assign keyboard focus to an eligible widget (or clear it with a negative handle); returns `true` on success and queues a `focus` event when changed |
 | `rt::focused()` | Return the focused widget handle, or `-1` when none is focused |
 | `rt::post(event_map[, timeout_ms])` | Enqueue an application event map (requiring a non-empty string `type`) on the bounded reliable event queue |
@@ -3689,23 +3689,34 @@ Event maps use `type` plus fields:
   `path`/`indices`, and menubar close includes a `reason`).
 - `scroll`: `widget`, `scroll`, and for log views `follow`.
 - `resize`: `width`, `height` (emitted when terminal dimensions change).
+- `update_error`: `widget`, `error` (emitted when a previously accepted
+  `rt::submit()` update for a still-existing widget fails during application;
+  updates targeting widgets removed before delivery are skipped silently).
 - Application-posted maps retain their fields; posted events are bounded at
   256 entries and never silently discarded (overflow errors or uses the
   requested backpressure wait).
 
 `rt::poll()` drains pending `rt::submit()` updates before waiting, applies
 them in submission order (coalesced updates keep the latest value per option),
-skips updates for widgets destroyed before processing, and redraws when state
-is dirty. `rt::render()` and `rt::get()` also drain pending updates
+and uses the same widget post-processing and validation semantics as
+`rt::set()`. Updates for widgets destroyed before processing are skipped;
+failures applying an update to a still-existing widget are reported as an
+`update_error` event. `rt::render()` and `rt::get()` also drain pending updates
 synchronously. Update and event queues are bounded at 256 entries; blocked
 producers wake on queue space, session close, or task cancellation. Session
 shutdown clears queued work and releases blocked producers and polls.
 
 `rt::poll()` uses a single session-owned input reader/wait path and returns
-`nil` on timeout, controlled session close, or task cancellation. Terminal
-resize detection refreshes buffers before emitting a `resize` event. In async
-tasks, cancellation stops waiting promptly and a blocked `rt::submit()` or
-`rt::post()` returns a cancellation error.
+`nil` on timeout, controlled session close, or task cancellation. It is a
+single-consumer API: only one task may poll a given session at a time, and a
+concurrent call returns an error immediately rather than waiting for the
+active poll (including for `timeout_ms = 0`). Terminal resize detection
+refreshes buffers before emitting a `resize` event. In async tasks,
+cancellation stops waiting promptly and a blocked `rt::submit()` or
+`rt::post()` returns a cancellation error. Ordinary widget updates use
+incremental rendering against the displayed screen; full invalidation is
+reserved for explicit invalidation, resize, terminal resumption, and output
+failure recovery.
 
 #### Layouts and optional widgets
 

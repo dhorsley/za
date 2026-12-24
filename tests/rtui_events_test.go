@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -594,5 +595,206 @@ func TestRTUIPollResizeAndBlockedSubmitCancellation(t *testing.T) {
 	state.Close()
 	if err := rtuiCloseSession(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRTUIAsyncWidgetUpdatesMatchSyncSemantics(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirA, "alpha.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirB, "beta.txt"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeRTUITerminal(40, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	fs, _ := rtuiSessionCreateWidget("file_selector")
+	if err := rtuiSessionSetWidget(fs, map[string]any{"x": 1, "y": 1, "width": 24, "height": 6, "path": dirA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, fs); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(fs, map[string]any{"selected": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSubmit(fs, map[string]any{"path": dirB}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtuiSessionPoll(0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := rtuiSessionGetWidget(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["path"] != dirB {
+		t.Fatalf("async path = %v, want %s", got["path"], dirB)
+	}
+	if got["selected"] != 0 {
+		t.Fatalf("async path change selected = %v, want 0", got["selected"])
+	}
+	items, _ := got["items"].([]any)
+	foundBeta := false
+	for _, item := range items {
+		if item == "beta.txt" {
+			foundBeta = true
+		}
+		if item == "alpha.txt" {
+			t.Fatalf("async file selector still lists old directory item: %#v", items)
+		}
+	}
+	if !foundBeta {
+		t.Fatalf("async file selector items = %#v, missing beta.txt", items)
+	}
+
+	// Modal focus release must behave identically through rt::submit().
+	outside, _ := rtuiSessionCreateWidget("button")
+	rtuiSessionSetWidget(outside, map[string]any{"x": 1, "y": 8, "width": 8, "height": 1, "text": "Out"})
+	rtuiSessionAddWidget(0, outside)
+	if _, err := rtuiSessionFocus(outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	modal, _ := rtuiSessionCreateWidget("modal")
+	rtuiSessionSetWidget(modal, map[string]any{"x": 6, "y": 8, "width": 24, "height": 3, "title": "Dialog"})
+	rtuiSessionAddWidget(0, modal)
+	inside, _ := rtuiSessionCreateWidget("button")
+	rtuiSessionSetWidget(inside, map[string]any{"text": "In"})
+	rtuiSessionAddWidget(modal, inside)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := rtuiSessionFocused(); id != inside {
+		t.Fatalf("modal focus = %d, want %d", id, inside)
+	}
+	if err := rtuiSessionSubmit(modal, map[string]any{"hidden": true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtuiSessionPoll(0); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := rtuiSessionFocused(); id != outside {
+		t.Fatalf("focus after async modal hide = %d, want %d", id, outside)
+	}
+}
+
+func TestRTUIAsyncUpdateFailureEmitsEvent(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 8)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	table, _ := rtuiSessionCreateWidget("table")
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 1, "y": 1, "width": 30, "height": 4,
+		"rows": []any{[]any{"a"}, []any{"b"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, table); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSubmit(table, map[string]any{"selected": 1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Shrink the table before the queued update is drained so the accepted
+	// selection becomes invalid at application time (one row remains).
+	if err := rtuiSessionSetWidget(table, map[string]any{"rows": []any{[]any{"a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := rtuiSessionPoll(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev == nil || ev["type"] != "update_error" || ev["widget"] != table {
+		t.Fatalf("expected update_error event for table %d, got %#v", table, ev)
+	}
+	if msg, _ := ev["error"].(string); !strings.Contains(msg, "selected") {
+		t.Fatalf("update_error message = %q, want selected range error", msg)
+	}
+
+	// Stale updates for destroyed widgets remain silent.
+	label, _ := rtuiSessionCreateWidget("label")
+	rtuiSessionSetWidget(label, map[string]any{"x": 1, "y": 6, "width": 20, "height": 1, "text": "x"})
+	rtuiSessionAddWidget(0, label)
+	if err := rtuiSessionSubmit(label, map[string]any{"text": "gone"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRemoveWidget(label); err != nil {
+		t.Fatal(err)
+	}
+	ev, err = rtuiSessionPoll(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev != nil {
+		t.Fatalf("stale update for destroyed widget emitted event: %#v", ev)
+	}
+}
+
+func TestRTUIPollRejectsConcurrentConsumer(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(20, 6)
+	fake.inputStarted = make(chan struct{}, 1)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	type pollResult struct {
+		ev  map[string]any
+		err error
+	}
+	firstDone := make(chan pollResult, 1)
+	go func() {
+		ev, err := rtuiSessionPoll(-1)
+		firstDone <- pollResult{ev: ev, err: err}
+	}()
+	select {
+	case <-fake.inputStarted:
+	case <-time.After(time.Second):
+		t.Fatal("blocking poll did not enter input wait")
+	}
+	for _, timeout := range []int{0, 100} {
+		start := time.Now()
+		_, err := rtuiSessionPoll(timeout)
+		if !errors.Is(err, errRTUIPollInProgress) {
+			t.Fatalf("concurrent poll(%d) error = %v, want poll-in-progress", timeout, err)
+		}
+		if time.Since(start) > 100*time.Millisecond {
+			t.Fatalf("concurrent poll(%d) blocked waiting for poll gate", timeout)
+		}
+	}
+	select {
+	case r := <-firstDone:
+		t.Fatalf("first poll returned before input: %#v %v", r.ev, r.err)
+	default:
+	}
+	fake.feedInput("a")
+	select {
+	case r := <-firstDone:
+		if r.err != nil || r.ev == nil || r.ev["type"] != "key" || r.ev["key"] != "char" || r.ev["ch"] != "a" {
+			t.Fatalf("first poll result = %#v, %v", r.ev, r.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first poll did not return after input")
+	}
+	ev, err := rtuiSessionPoll(0)
+	if err != nil || ev != nil {
+		t.Fatalf("poll after first consumer released = %#v, %v; want nil, nil", ev, err)
 	}
 }

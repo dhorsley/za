@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -332,4 +335,365 @@ func TestRTUIEmojiClusterWidthsAndTokenization(t *testing.T) {
 			t.Errorf("%s: trailing B cell = %+v, want at %d", tc.name, got, next)
 		}
 	}
+}
+
+type rtuiBenchTerminal struct {
+	width, height int
+	bytesWritten  atomic.Int64
+	writes        atomic.Int64
+}
+
+func (t *rtuiBenchTerminal) size() (int, int, error) { return t.width, t.height, nil }
+func (t *rtuiBenchTerminal) write(p []byte) error {
+	t.bytesWritten.Add(int64(len(p)))
+	t.writes.Add(1)
+	return nil
+}
+func (t *rtuiBenchTerminal) enterRaw() error     { return nil }
+func (t *rtuiBenchTerminal) leaveRaw() error     { return nil }
+func (t *rtuiBenchTerminal) enterAlt() error     { return nil }
+func (t *rtuiBenchTerminal) leaveAlt() error     { return nil }
+func (t *rtuiBenchTerminal) enableMouse() error  { return nil }
+func (t *rtuiBenchTerminal) disableMouse() error { return nil }
+func (t *rtuiBenchTerminal) hideCursor() error   { return nil }
+func (t *rtuiBenchTerminal) showCursor() error   { return nil }
+
+func newRTUIBenchSession(b *testing.B, width, height int) (*rtuiBenchTerminal, *rtuiSession) {
+	b.Helper()
+	resetRTUITestState()
+	term := &rtuiBenchTerminal{width: width, height: height}
+	if err := rtuiOpenWithTerminal(term); err != nil {
+		b.Fatalf("open bench session: %v", err)
+	}
+	b.Cleanup(func() {
+		_ = rtuiCloseSession()
+		resetRTUITestState()
+	})
+	s := rtuiActiveSession()
+	if s == nil {
+		b.Fatal("no active bench session")
+	}
+	return term, s
+}
+
+func BenchmarkRTUIRendererUnchanged(b *testing.B) {
+	r := newRTUIRenderer(120, 40)
+	for y := 0; y < r.height; y++ {
+		r.putText(y, 0, strings.Repeat("x", r.width))
+	}
+	discard := func([]byte) error { return nil }
+	if err := r.renderFrame(discard); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := r.renderFrame(discard); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkRTUIRendererSingleCellUpdate(b *testing.B) {
+	r := newRTUIRenderer(120, 40)
+	for y := 0; y < r.height; y++ {
+		r.putText(y, 0, strings.Repeat("x", r.width))
+	}
+	if err := r.renderFrame(func([]byte) error { return nil }); err != nil {
+		b.Fatal(err)
+	}
+	var total int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ch := "a"
+		if i&1 == 1 {
+			ch = "b"
+		}
+		r.putText(10, 10, ch)
+		if err := r.renderFrame(func(p []byte) error {
+			total += int64(len(p))
+			return nil
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(total)/float64(b.N), "output-bytes/op")
+}
+
+func BenchmarkRTUIRendererFullScreenUpdate(b *testing.B) {
+	r := newRTUIRenderer(120, 40)
+	if err := r.renderFrame(func([]byte) error { return nil }); err != nil {
+		b.Fatal(err)
+	}
+	var total int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.clear()
+		ch := byte('a')
+		if i&1 == 1 {
+			ch = 'b'
+		}
+		line := strings.Repeat(string([]byte{ch}), r.width)
+		for y := 0; y < r.height; y++ {
+			r.putText(y, 0, line)
+		}
+		if err := r.renderFrame(func(p []byte) error {
+			total += int64(len(p))
+			return nil
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(total)/float64(b.N), "output-bytes/op")
+}
+
+func BenchmarkRTUIWidgetSetDifferential(b *testing.B) {
+	term, _ := newRTUIBenchSession(b, 120, 40)
+	label, err := rtuiSessionCreateWidget("label")
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(label, map[string]any{"x": 2, "y": 2, "width": 40, "height": 1, "text": "initial"}); err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, label); err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		b.Fatal(err)
+	}
+	term.bytesWritten.Store(0)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		text := "alpha"
+		if i&1 == 1 {
+			text = "bravo"
+		}
+		if err := rtuiSessionSetWidget(label, map[string]any{"text": text}); err != nil {
+			b.Fatal(err)
+		}
+		if err := rtuiSessionRender(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(term.bytesWritten.Load())/float64(b.N), "output-bytes/op")
+}
+
+func BenchmarkRTUITableScroll(b *testing.B) {
+	term, _ := newRTUIBenchSession(b, 100, 30)
+	rows := make([]any, 200)
+	for i := range rows {
+		rows[i] = []any{i, "row"}
+	}
+	table, err := rtuiSessionCreateWidget("table")
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 1, "y": 1, "width": 60, "height": 20,
+		"rows": rows,
+	}); err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, table); err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		b.Fatal(err)
+	}
+	term.bytesWritten.Store(0)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := rtuiSessionSetWidget(table, map[string]any{"selected": i % len(rows)}); err != nil {
+			b.Fatal(err)
+		}
+		if err := rtuiSessionRender(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(term.bytesWritten.Load())/float64(b.N), "output-bytes/op")
+}
+
+func BenchmarkRTUILayout(b *testing.B) {
+	for _, count := range []int{10, 100, 500} {
+		b.Run(fmt.Sprintf("widgets=%d", count), func(b *testing.B) {
+			_, s := newRTUIBenchSession(b, 120, 40)
+			for i := 0; i < count; i++ {
+				id, err := rtuiSessionCreateWidget("label")
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := rtuiSessionSetWidget(id, map[string]any{
+					"x": i%20 + 1, "y": i/20 + 1, "width": 6, "height": 1, "text": "x",
+				}); err != nil {
+					b.Fatal(err)
+				}
+				if err := rtuiSessionAddWidget(0, id); err != nil {
+					b.Fatal(err)
+				}
+			}
+			s.mu.Lock()
+			s.root.rect = rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height}
+			s.mu.Unlock()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				s.mu.Lock()
+				rtuiLayoutWidget(s.root, s.theme)
+				s.mu.Unlock()
+			}
+		})
+	}
+}
+
+func BenchmarkRTUIAsyncSubmit(b *testing.B) {
+	term, _ := newRTUIBenchSession(b, 100, 30)
+	label, err := rtuiSessionCreateWidget("label")
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(label, map[string]any{"x": 1, "y": 1, "width": 30, "height": 1, "text": "initial"}); err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, label); err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		b.Fatal(err)
+	}
+	term.bytesWritten.Store(0)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		text := "queued-a"
+		if i&1 == 1 {
+			text = "queued-b"
+		}
+		if err := rtuiSessionSubmit(label, map[string]any{"text": text}, 0); err != nil {
+			b.Fatal(err)
+		}
+		if err := rtuiSessionRender(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(term.bytesWritten.Load())/float64(b.N), "output-bytes/op")
+}
+
+func BenchmarkRTUIAsyncSubmitParallel(b *testing.B) {
+	_, _ = newRTUIBenchSession(b, 100, 30)
+	label, err := rtuiSessionCreateWidget("label")
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(label, map[string]any{"x": 1, "y": 1, "width": 30, "height": 1, "text": "initial"}); err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, label); err != nil {
+		b.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		b.Fatal(err)
+	}
+	var failures atomic.Int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if err := rtuiSessionSubmit(label, map[string]any{"text": "queued"}, 0); err != nil {
+				failures.Add(1)
+				return
+			}
+			if err := rtuiSessionRender(); err != nil {
+				failures.Add(1)
+				return
+			}
+		}
+	})
+	b.StopTimer()
+	if failures.Load() != 0 {
+		b.Fatalf("parallel submit failures = %d", failures.Load())
+	}
+}
+
+func BenchmarkRTUIPollIdleNonblocking(b *testing.B) {
+	_, _ = newRTUIBenchSession(b, 80, 24)
+	// Prime the session state so the benchmark measures idle polling only.
+	if ev, err := rtuiSessionPoll(0); err != nil || ev != nil {
+		b.Fatalf("initial idle poll = %#v, %v", ev, err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ev, err := rtuiSessionPoll(0)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if ev != nil {
+			b.Fatalf("unexpected idle event: %#v", ev)
+		}
+	}
+}
+
+func BenchmarkRTUISessionOpenClose(b *testing.B) {
+	resetRTUITestState()
+	b.Cleanup(resetRTUITestState)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		term := &rtuiBenchTerminal{width: 80, height: 24}
+		if err := rtuiOpenWithTerminal(term); err != nil {
+			b.Fatal(err)
+		}
+		if err := rtuiCloseSession(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+type rtuiBenchIdleInputTerminal struct {
+	*rtuiBenchTerminal
+	wakes atomic.Int64
+}
+
+func (t *rtuiBenchIdleInputTerminal) readInput(timeoutMs int) ([]byte, bool, error) {
+	t.wakes.Add(1)
+	if timeoutMs > 0 {
+		time.Sleep(time.Duration(timeoutMs) * time.Millisecond)
+	}
+	return nil, false, nil
+}
+
+func BenchmarkRTUIPollIdleTimeoutWakeups(b *testing.B) {
+	resetRTUITestState()
+	term := &rtuiBenchIdleInputTerminal{rtuiBenchTerminal: &rtuiBenchTerminal{width: 80, height: 24}}
+	if err := rtuiOpenWithTerminal(term); err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		_ = rtuiCloseSession()
+		resetRTUITestState()
+	}()
+	if ev, err := rtuiSessionPoll(0); err != nil || ev != nil {
+		b.Fatalf("initial poll = %#v, %v", ev, err)
+	}
+	term.wakes.Store(0)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ev, err := rtuiSessionPoll(25)
+		if err != nil || ev != nil {
+			b.Fatalf("idle timeout poll = %#v, %v", ev, err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(term.wakes.Load())/float64(b.N), "wakes/op")
 }

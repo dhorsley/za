@@ -7,11 +7,240 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
+
+type ptyScreen struct {
+	rows, cols int
+	cells      [][]string
+	row, col   int
+	pending    []byte
+	history    strings.Builder
+}
+
+func newPTYScreen(rows, cols int) *ptyScreen {
+	s := &ptyScreen{rows: rows, cols: cols, cells: make([][]string, rows)}
+	for y := 0; y < rows; y++ {
+		s.cells[y] = make([]string, cols)
+		for x := 0; x < cols; x++ {
+			s.cells[y][x] = " "
+		}
+	}
+	return s
+}
+
+func (s *ptyScreen) clear() {
+	for y := 0; y < s.rows; y++ {
+		for x := 0; x < s.cols; x++ {
+			s.cells[y][x] = " "
+		}
+	}
+}
+
+func (s *ptyScreen) text() string {
+	var b strings.Builder
+	for y := 0; y < s.rows; y++ {
+		for x := 0; x < s.cols; x++ {
+			if g := s.cells[y][x]; g != "" {
+				b.WriteString(g)
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func (s *ptyScreen) putRune(r rune) {
+	if s.row < 0 || s.row >= s.rows {
+		return
+	}
+	w := rtuiRuneWidth(r)
+	if w == 0 {
+		if s.col > 0 {
+			x := s.col - 1
+			if x >= s.cols {
+				x = s.cols - 1
+			}
+			for x >= 0 && s.cells[s.row][x] == "" {
+				x--
+			}
+			if x >= 0 {
+				s.cells[s.row][x] += string(r)
+			}
+		}
+		return
+	}
+	if s.col < 0 {
+		s.col = 0
+	}
+	if s.col >= s.cols {
+		return
+	}
+	s.cells[s.row][s.col] = string(r)
+	if w == 2 && s.col+1 < s.cols {
+		s.cells[s.row][s.col+1] = ""
+	}
+	s.col += w
+}
+
+func csiParams(params string) []int {
+	params = strings.TrimLeft(params, "?><!")
+	if params == "" {
+		return nil
+	}
+	parts := strings.Split(params, ";")
+	out := make([]int, len(parts))
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(p); err == nil {
+			out[i] = n
+		}
+	}
+	return out
+}
+
+func (s *ptyScreen) handleCSI(params string, final byte) {
+	nums := csiParams(params)
+	arg := func(i, def int) int {
+		if i < len(nums) && nums[i] > 0 {
+			return nums[i]
+		}
+		return def
+	}
+	switch final {
+	case 'H', 'f':
+		s.row = arg(0, 1) - 1
+		s.col = arg(1, 1) - 1
+		if s.row < 0 {
+			s.row = 0
+		}
+		if s.row >= s.rows {
+			s.row = s.rows - 1
+		}
+		if s.col < 0 {
+			s.col = 0
+		}
+		if s.col >= s.cols {
+			s.col = s.cols - 1
+		}
+	case 'J':
+		if len(nums) == 0 || nums[0] == 2 || nums[0] == 3 {
+			s.clear()
+		}
+	case 'K':
+		if s.row >= 0 && s.row < s.rows {
+			for x := s.col; x < s.cols; x++ {
+				if x >= 0 {
+					s.cells[s.row][x] = " "
+				}
+			}
+		}
+	case 'A':
+		s.row -= arg(0, 1)
+		if s.row < 0 {
+			s.row = 0
+		}
+	case 'B':
+		s.row += arg(0, 1)
+		if s.row >= s.rows {
+			s.row = s.rows - 1
+		}
+	case 'C':
+		s.col += arg(0, 1)
+		if s.col >= s.cols {
+			s.col = s.cols - 1
+		}
+	case 'D':
+		s.col -= arg(0, 1)
+		if s.col < 0 {
+			s.col = 0
+		}
+	case 'G':
+		s.col = arg(0, 1) - 1
+		if s.col < 0 {
+			s.col = 0
+		}
+		if s.col >= s.cols {
+			s.col = s.cols - 1
+		}
+	}
+}
+
+func (s *ptyScreen) feed(data string) {
+	if data == "" {
+		return
+	}
+	buf := append(s.pending, []byte(data)...)
+	s.pending = nil
+	for i := 0; i < len(buf); {
+		b := buf[i]
+		if b == 0x1b {
+			if i+1 >= len(buf) {
+				s.pending = append([]byte(nil), buf[i:]...)
+				break
+			}
+			if buf[i+1] == '[' {
+				j := i + 2
+				for j < len(buf) && !(buf[j] >= 0x40 && buf[j] <= 0x7e) {
+					j++
+				}
+				if j >= len(buf) {
+					s.pending = append([]byte(nil), buf[i:]...)
+					break
+				}
+				s.handleCSI(string(buf[i+2:j]), buf[j])
+				i = j + 1
+				continue
+			}
+			i += 2
+			continue
+		}
+		if b == '\r' {
+			s.col = 0
+			i++
+			continue
+		}
+		if b == '\n' {
+			s.row++
+			if s.row >= s.rows {
+				s.row = s.rows - 1
+			}
+			i++
+			continue
+		}
+		if b == '\b' {
+			if s.col > 0 {
+				s.col--
+			}
+			i++
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(buf[i:])
+		if r == utf8.RuneError && size == 1 {
+			if !utf8.FullRune(buf[i:]) {
+				s.pending = append([]byte(nil), buf[i:]...)
+				break
+			}
+			i++
+			continue
+		}
+		s.putRune(r)
+		i += size
+	}
+	s.history.WriteString(s.text())
+	s.history.WriteByte('\n')
+}
 
 func TestRTUIRealTerminalPTY(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -140,6 +369,8 @@ func TestRTUIRealTerminalPTY(t *testing.T) {
 		}
 	}()
 	dsrCount := 0
+	fbScreen := newPTYScreen(30, 100)
+	fbFed := 0
 	waitFB := func(offset int, want string) int {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
@@ -147,14 +378,16 @@ func TestRTUIRealTerminalPTY(t *testing.T) {
 			fbMu.Lock()
 			text := fbOut.String()
 			fbMu.Unlock()
+			if len(text) > fbFed {
+				fbScreen.feed(text[fbFed:])
+				fbFed = len(text)
+			}
 			if c := strings.Count(text, "\x1b[6n"); c > dsrCount {
 				dsrCount = c
 				_, _ = fbStdin.Write([]byte("\x1b[1;1R"))
 			}
-			if len(text) > offset {
-				if idx := strings.Index(text[offset:], want); idx >= 0 {
-					return offset + idx + len(want)
-				}
+			if len(text) > offset && strings.Contains(fbScreen.text(), want) {
+				return len(text)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -180,9 +413,10 @@ func TestRTUIRealTerminalPTY(t *testing.T) {
 	_, _ = fbStdin.Write([]byte("\x1b[B"))
 	off = waitFB(off, "Size: 13 B")
 	_, _ = fbStdin.Write([]byte("\x1b[<0;85;2M\x1b[<0;85;2m"))
-	off = waitFB(off, "Edit: ")
-	off = waitFB(off, "Save (Ctrl-S)")
 	off = waitFB(off, "Cancel (Esc)")
+	if scr := fbScreen.text(); !strings.Contains(scr, "Edit: ") || !strings.Contains(scr, "Save (Ctrl-S)") {
+		t.Fatalf("filebrowser edit screen missing expected controls: %q", scr)
+	}
 	_, _ = fbStdin.Write([]byte("X\x13"))
 	waitFile(notePath, "first\nsecond\nX")
 	off = waitFB(off, "Directory:")
@@ -191,15 +425,19 @@ func TestRTUIRealTerminalPTY(t *testing.T) {
 	off = waitFB(off, "Edit: ")
 	_, _ = fbStdin.Write([]byte("Y\x1b"))
 	waitFile(notePath, "first\nsecond\nX")
-	off = waitFB(off, "Directory:")
 	off = waitFB(off, "edit cancelled")
+	if !strings.Contains(fbScreen.text(), "Directory:") {
+		t.Fatalf("filebrowser cancel screen missing directory view: %q", fbScreen.text())
+	}
 	// Select long.txt, open the edit box, and confirm it scrolls to the cursor
 	// at the end of the file rather than showing the first lines.
 	_, _ = fbStdin.Write([]byte("\x1b[B"))
 	off = waitFB(off, "Size: 280 B")
 	_, _ = fbStdin.Write([]byte("\x1b[<0;85;2M\x1b[<0;85;2m"))
-	off = waitFB(off, "Edit: ")
 	off = waitFB(off, "line39")
+	if !strings.Contains(fbScreen.text(), "Edit: ") {
+		t.Fatalf("filebrowser long-file edit screen missing title: %q", fbScreen.text())
+	}
 	// Resize the PTY while the edit box has focus; the edit view must relayout
 	// and remain usable for the save below.
 	if err := os.WriteFile(resizeMarker, []byte("resize"), 0o644); err != nil {
@@ -216,9 +454,15 @@ func TestRTUIRealTerminalPTY(t *testing.T) {
 		t.Fatalf("filebrowser interactive PTY failed: %v", err)
 	}
 	logData, _ := os.ReadFile(fbLog)
-	for _, want := range []string{"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l", "\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?1049l", "Directory:", "Edit: ", "first", "Save (Ctrl-S)"} {
+	for _, want := range []string{"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l", "\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?1049l"} {
 		if !bytes.Contains(logData, []byte(want)) {
 			t.Fatalf("filebrowser PTY log missing %q\n%q", want, string(logData))
+		}
+	}
+	seen := string(logData) + "\n" + fbScreen.history.String()
+	for _, want := range []string{"Directory:", "Edit: ", "first", "Save (Ctrl-S)"} {
+		if !strings.Contains(seen, want) {
+			t.Fatalf("filebrowser PTY screen history missing %q", want)
 		}
 	}
 }
@@ -282,6 +526,8 @@ func TestRTUIThemeGalleryPTY(t *testing.T) {
 		}
 	}()
 	dsrCount := 0
+	galleryScreen := newPTYScreen(30, 100)
+	galleryFed := 0
 	waitFor := func(offset int, want string) int {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
@@ -289,14 +535,16 @@ func TestRTUIThemeGalleryPTY(t *testing.T) {
 			mu.Lock()
 			text := out.String()
 			mu.Unlock()
+			if len(text) > galleryFed {
+				galleryScreen.feed(text[galleryFed:])
+				galleryFed = len(text)
+			}
 			if c := strings.Count(text, "\x1b[6n"); c > dsrCount {
 				dsrCount = c
 				_, _ = stdin.Write([]byte("\x1b[1;1R"))
 			}
-			if len(text) > offset {
-				if idx := strings.Index(text[offset:], want); idx >= 0 {
-					return offset + idx + len(want)
-				}
+			if len(text) > offset && strings.Contains(galleryScreen.text(), want) {
+				return len(text)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -351,8 +599,10 @@ func TestRTUIThemeGalleryPTY(t *testing.T) {
 	off = waitFor(off, "Paste or type UTF-8 below:")
 	pasteText := "PASTE界🚀e\u0301\n次行🇺🇸"
 	_, _ = stdin.Write([]byte("\x1b[200~" + pasteText + "\x1b[201~"))
-	off = waitFor(off, "PASTE界")
 	off = waitFor(off, "次行🇺🇸")
+	if !strings.Contains(galleryScreen.text(), "PASTE界🚀") {
+		t.Fatalf("themegallery paste screen missing first line: %q", galleryScreen.text())
+	}
 	_, _ = stdin.Write([]byte("\x03"))
 	_ = stdin.Close()
 	if err := cmd.Wait(); err != nil {
@@ -363,6 +613,13 @@ func TestRTUIThemeGalleryPTY(t *testing.T) {
 	for _, want := range []string{
 		"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l",
 		"\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?1049l",
+	} {
+		if !bytes.Contains(logData, []byte(want)) {
+			t.Fatalf("themegallery PTY log missing %q", want)
+		}
+	}
+	seen := string(logData) + "\n" + galleryScreen.history.String()
+	for _, want := range []string{
 		"RTUI Theme Gallery", "主题画廊", "Semantic Roles", "Unicode & Charts",
 		"UTF-8: café Привет 日本語 한글", "Combining: e\u0301 a\u0308 n\u0303 · ＡＢ",
 		"Theme Dialog", "mode: truecolor", "mode: 256", "mode: 16", "mode: mono",
@@ -370,8 +627,8 @@ func TestRTUIThemeGalleryPTY(t *testing.T) {
 		"PASTE界🚀", "次行🇺🇸",
 		"ault Theme", "isabled Sample",
 	} {
-		if !bytes.Contains(logData, []byte(want)) {
-			t.Fatalf("themegallery PTY log missing %q", want)
+		if !strings.Contains(seen, want) {
+			t.Fatalf("themegallery PTY screen history missing %q", want)
 		}
 	}
 }

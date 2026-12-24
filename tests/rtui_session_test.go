@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -12,6 +13,7 @@ type fakeRTUITerminal struct {
 	writes        []string
 	events        []string
 	inputCh       chan []byte
+	inputStarted  chan struct{}
 
 	raw          bool
 	alt          bool
@@ -37,6 +39,12 @@ func (f *fakeRTUITerminal) feedInput(s string) {
 }
 
 func (f *fakeRTUITerminal) readInput(timeoutMs int) ([]byte, bool, error) {
+	if f.inputStarted != nil {
+		select {
+		case f.inputStarted <- struct{}{}:
+		default:
+		}
+	}
 	if f.inputCh == nil {
 		return nil, false, nil
 	}
@@ -380,5 +388,159 @@ func TestRTUIStdlibRegistration(t *testing.T) {
 		if spec.category == "rt" {
 			t.Fatalf("RTUI functions must be namespace-local, not category aliases: %+v", spec)
 		}
+	}
+}
+
+func TestRTUIWidgetSetPreservesDifferentialOutput(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 8)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	label, _ := rtuiSessionCreateWidget("label")
+	if err := rtuiSessionSetWidget(label, map[string]any{"x": 1, "y": 1, "width": 20, "height": 1, "text": "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, label); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	firstEnd := len(fake.writes)
+	firstBytes := 0
+	for _, w := range fake.writes[:firstEnd] {
+		firstBytes += len(w)
+	}
+	if firstBytes == 0 {
+		t.Fatal("initial render wrote no bytes")
+	}
+
+	if err := rtuiSessionSetWidget(label, map[string]any{"text": "bravo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	diff := strings.Join(fake.writes[firstEnd:], "")
+	if len(diff) == 0 {
+		t.Fatal("widget update produced no terminal output")
+	}
+	if len(diff) >= firstBytes {
+		t.Fatalf("widget update output=%d bytes, initial=%d bytes; expected differential output", len(diff), firstBytes)
+	}
+	if strings.Contains(diff, "\x1b[2J") {
+		t.Fatalf("ordinary widget update forced a full clear: %q", diff)
+	}
+}
+
+type blockingLifecycleTerminal struct {
+	mu            sync.Mutex
+	events        []string
+	width, height int
+	leaveRawStart chan struct{}
+	allowLeaveRaw chan struct{}
+}
+
+func newBlockingLifecycleTerminal(w, h int, block bool) *blockingLifecycleTerminal {
+	t := &blockingLifecycleTerminal{width: w, height: h, leaveRawStart: make(chan struct{}, 1)}
+	if block {
+		t.allowLeaveRaw = make(chan struct{})
+	}
+	return t
+}
+
+func (t *blockingLifecycleTerminal) record(s string) {
+	t.mu.Lock()
+	t.events = append(t.events, s)
+	t.mu.Unlock()
+}
+
+func (t *blockingLifecycleTerminal) snapshot() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]string, len(t.events))
+	copy(out, t.events)
+	return out
+}
+
+func (t *blockingLifecycleTerminal) size() (int, int, error) { return t.width, t.height, nil }
+func (t *blockingLifecycleTerminal) write(p []byte) error    { t.record("write"); return nil }
+func (t *blockingLifecycleTerminal) enterRaw() error         { t.record("enterRaw"); return nil }
+func (t *blockingLifecycleTerminal) enterAlt() error         { t.record("enterAlt"); return nil }
+func (t *blockingLifecycleTerminal) leaveAlt() error         { t.record("leaveAlt"); return nil }
+func (t *blockingLifecycleTerminal) enableMouse() error      { t.record("enableMouse"); return nil }
+func (t *blockingLifecycleTerminal) disableMouse() error     { t.record("disableMouse"); return nil }
+func (t *blockingLifecycleTerminal) hideCursor() error       { t.record("hideCursor"); return nil }
+func (t *blockingLifecycleTerminal) showCursor() error       { t.record("showCursor"); return nil }
+func (t *blockingLifecycleTerminal) leaveRaw() error {
+	t.record("leaveRaw-start")
+	select {
+	case t.leaveRawStart <- struct{}{}:
+	default:
+	}
+	if t.allowLeaveRaw != nil {
+		<-t.allowLeaveRaw
+	}
+	t.record("leaveRaw-done")
+	return nil
+}
+
+func TestRTUISessionCloseBlocksReopenUntilRestored(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	term1 := newBlockingLifecycleTerminal(10, 4, true)
+	if err := rtuiOpenWithTerminal(term1); err != nil {
+		t.Fatalf("open term1: %v", err)
+	}
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- rtuiCloseSession() }()
+	select {
+	case <-term1.leaveRawStart:
+	case <-time.After(time.Second):
+		t.Fatal("close did not reach terminal restoration")
+	}
+
+	term2 := newBlockingLifecycleTerminal(12, 5, false)
+	openStarted := make(chan struct{})
+	openDone := make(chan error, 1)
+	go func() {
+		close(openStarted)
+		openDone <- rtuiOpenWithTerminal(term2)
+	}()
+	<-openStarted
+	select {
+	case err := <-openDone:
+		t.Fatalf("second open completed before first terminal restoration finished: %v", err)
+	case <-time.After(75 * time.Millisecond):
+	}
+	if ev := term2.snapshot(); len(ev) != 0 {
+		t.Fatalf("second terminal was touched while first session was restoring: %v", ev)
+	}
+
+	close(term1.allowLeaveRaw)
+	if err := <-closeDone; err != nil {
+		t.Fatalf("close term1: %v", err)
+	}
+	select {
+	case err := <-openDone:
+		if err != nil {
+			t.Fatalf("open term2: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second open did not proceed after first close completed")
+	}
+	ev1 := term1.snapshot()
+	if len(ev1) == 0 || ev1[len(ev1)-1] != "leaveRaw-done" {
+		t.Fatalf("first terminal restoration did not finish before ownership transfer: %v", ev1)
+	}
+	if ev2 := term2.snapshot(); len(ev2) == 0 || ev2[0] != "enterRaw" {
+		t.Fatalf("second terminal did not start after restoration: %v", ev2)
+	}
+	if err := rtuiCloseSession(); err != nil {
+		t.Fatalf("close term2: %v", err)
 	}
 }
