@@ -17,7 +17,6 @@ Daniel Horsley
 
 </div>
 
-
 ---
 
 # Contents
@@ -121,8 +120,7 @@ D. [Appendix D - Standard Library Categories](#appendix-d-standard-library-categ
 
 E. [Appendix E - Worked Example Script](#appendix-e-worked-example-script)
 
-F. [Appendix F - C Library Imports (FFI) (v1.2.2+)](#appendix-f-c-library-imports-ffi-v1.2.2)
-
+F. [Appendix F - C Library Imports (FFI)](#appendix-f-c-library-imports-ffi)
 
 <div style="page-break-after: always;"></div>
 
@@ -213,7 +211,7 @@ $ za
 
 Upon startup, you'll see the default prompt:
 
-```za
+```text
 >>
 ```
 
@@ -222,7 +220,6 @@ Upon startup, you'll see the default prompt:
 A useful REPL feature is the startup script. Create a file at `~/.zarc` to automatically configure your session. Here's a simplified one:
 
 ```za
-
 # Set a basic prompt
 prompt=">> "
 
@@ -257,7 +254,7 @@ Za provides built-in help and discovery mechanisms. Use the command-line help to
 $ za -h
 ```
 
-For discovering available functions and modules, use the built-in `help` command to browse by category, or press TAB in the REPL for completion of function names and variables. The generated library reference at [zalang.org/funpages](https://zalang.org/user/data/za/funpages/) provides a complete, searchable listing of all 600+ standard library functions. Examples in the `eg/` and `za_tests/` directories demonstrate real-world usage patterns.
+For discovering available functions and modules, use the built-in `help` command to browse by category, or press TAB in the REPL for completion of function names and variables. The generated library reference at [zalang.org/funpages](https://zalang.org/user/data/za/funpages/) provides a complete, searchable listing of all 600+ standard library functions. Examples in the `eg/` directory demonstrate real-world usage patterns.
 
 ### 3.4 Interactive Features
 
@@ -265,7 +262,7 @@ For discovering available functions and modules, use the built-in `help` command
 
 The REPL maintains a persistent command history across sessions:
 
-```za
+```text
 # History is automatically saved to ~/.za_history
 # Navigate with up/down arrows
 # Search history with ctrl-r (reverse search)
@@ -294,7 +291,7 @@ ctrl-z  # suspend REPL to background
 
 Press TAB to complete standard-library function names, language keywords, and file/directory paths. The first TAB displays the list of matches above the input line; RIGHT/LEFT move the selector, ENTER accepts the selected match, and pressing SPACE accepts when only one match remains.
 
-```za
+```text
 >> prin<TAB>
 # Shows: print, println, printn, printf
 # (only standard library function names appear here)
@@ -307,7 +304,7 @@ Press TAB to complete standard-library function names, language keywords, and fi
 
 The REPL can offer fish-style history autosuggestion: as you type, the most likely continuation (the most recent history entry that starts with the typed text, otherwise a matching standard-library function or keyword) is shown dimmed in the input line. Press RIGHT or Ctrl-F to accept it, or keep typing to ignore it. When history has no match, the trailing token is completed against the current directory — fish-style, no `/` required — with literal, case-insensitive matching (a dot is a plain dot, not a wildcard); directories complete with a trailing slash.
 
-```za
+```text
 # Enable in ~/.zarc (or type it in the REPL)
 _=autocomplete(true)
 
@@ -334,7 +331,7 @@ _=autocomplete_colours("[#7]")
 
 For editing multi-line statements or pasting complex code blocks, press Ctrl+O to open the built-in multi-line editor. Pasting multi-line content into the single-line REPL input automatically switches to the multi-line editor. Compose code in the temporary buffer, then submit with Ctrl+D or cancel with Escape.
 
-```za
+```text
 >> ctrl-o
 # Opens multi-line editor
 # Type or paste multi-line code:
@@ -350,7 +347,7 @@ Macros provide powerful command shortcuts, particularly useful for repetitive sy
 
 #### Basic Macro Definition
 
-```za
+```text
 # Simple text replacement
 macro +ps `ps aux | grep -v grep`
 
@@ -361,7 +358,7 @@ macro +ps `ps aux | grep -v grep`
 
 #### Parameterized Macros
 
-```za
+```text
 # Macro with parameters
 macro +ls(path) `ls -la {path}`
 
@@ -372,7 +369,7 @@ macro +ls(path) `ls -la {path}`
 
 #### Varargs and Advanced Features
 
-```za
+```text
 # Variable arguments with ...
 macro +addall(base, ...) `$base + $1 + $2 + $3`
 
@@ -404,7 +401,7 @@ macro ! +test `echo "debug"`
 
 The REPL is ideal for prototyping and interactive data exploration. Test your commands interactively before incorporating them into scripts.
 
-```za
+```text
 # Filter system data for interesting entries
 >> high_usage = disk_usage() ?> `#.usage_percent > 50`
 
@@ -428,12 +425,10 @@ The REPL is ideal for prototyping and interactive data exploration. Test your co
 ALERT: /dev/sda1 at /boot is 92%
 ALERT: /dev/sda2 at / is 87%
 ```
-```
-```
 
 #### System Inspection Workflow
 
-```za
+```text
 # Quick system overview
 >> println sys_resources().pp
 {
@@ -506,8 +501,8 @@ Za also supports interpolation forms such as `{...}` and `{=...}` (interpolation
 
 - `{varname}` — substitute a variable: `"hello {name}"`
 - `{=expr}` — evaluate an expression: `"{=1 + 2}"`
-- `{varname:fmt}` — format a variable (v1.3.0): `"{n:04d}"`, `"{cost:.2f}"`, `"{n:08x}"`
-- `{=expr:fmt}` — format an expression result (v1.3.0): `"{=1+2:04d}"`, `"{=255:08x}"`
+- `{varname:fmt}` — format a variable : `"{n:04d}"`, `"{cost:.2f}"`, `"{n:08x}"`
+- `{=expr:fmt}` — format an expression result : `"{=1+2:04d}"`, `"{=255:08x}"`
 
 Format specs are Go `fmt.Sprintf` verbs without the leading `%` (e.g. `d`, `f`, `.2f`, `02d`, `x`, `08x`). Ternary expressions work inside `{=...}`; when mixing ternary with a format spec, wrap in parens for clarity: `{=(a > b ? c : d):.2f}`.
 
@@ -552,6 +547,7 @@ in invalid combinations with operators will report run-time errors.
 In the event that you wish to catch these type errors earlier, you can also
 declare a variable using the VAR statement:
 e.g.
+
 ```za
 var x int = 10
 ```
@@ -1435,7 +1431,7 @@ endfor
 ```za
 # c-like for construct - each term is optional
 for i=0, i<=10, i++
-	println i
+    println i
 endfor
 ```
 
@@ -1464,19 +1460,19 @@ It also allows for pattern matching:
 ```za
 case [expression]
 [is expression_value
-	# action
-	]
+    # action
+    ]
 [has condition_expression
     # action
-	]
+    ]
 [contains "regex_match"
-	# action
-	]
-	.
-	.
+    # action
+    ]
+    .
+    .
 [or
     # default action
-	]
+    ]
 endcase
 ```
 
@@ -1598,13 +1594,13 @@ end
 
 The return values may also be unpacked on return:
 
-```go
+```za
 def f(a,b,c)
-	return b,c,a
+    return b,c,a
 end
 
 def g(a,b,c)
-	return [b,c,a]
+    return [b,c,a]
 end
 
 b,c,a=f(1,2,3)
@@ -1633,6 +1629,7 @@ The USE statement
 This statement is used to indicate the order in which namespaces are processed by the interpreter.
 
 Syntax:
+
 ```za
     USE -           # empties the use_chain internal array
     USE + name      # adds name to the use_chain namespace list (if unique)
@@ -1650,11 +1647,11 @@ If you want to use a different namespace then you need to create a new file and 
 The use_chain array will be consulted, when not empty, on function calls, enum references and struct references for
 matches ahead of the default behaviour, if no explicit name is supplied:
 
-	0. std:: namespace bypass (forces stdlib lookup, skips everything else)
-	1. explicit namespace (name::)
-	2. user-defined function in the current namespace (exact match)
-	3. use_chain match (user-defined functions, declared C functions, or discovered C library symbols)
-	4. stdlib (built-in functions)
+    0. std:: namespace bypass (forces stdlib lookup, skips everything else)
+    1. explicit namespace (name::)
+    2. user-defined function in the current namespace (exact match)
+    3. use_chain match (user-defined functions, declared C functions, or discovered C library symbols)
+    4. stdlib (built-in functions)
 
 There is deliberately no fallback to main:: in 1.3.0: a bare call from a
 non-main namespace that matches nothing above is an error, even when a
@@ -1666,24 +1663,23 @@ intent with USE +ns.
 Example:
 
 ```za
-	# global ns / main program
-	MODULE "modpath/time" AS tm
+    # global ns / main program
+    MODULE "modpath/time" AS tm
 
-	tm::string_date()       # call function string_date in module time with explicit alias 'tm'
-	string_date()           # tries to call (non-existant) function string_date in main:: namespace (current namespace)
-							# which should error as undefined.
+    tm::string_date()       # call function string_date in module time with explicit alias 'tm'
+    string_date()           # tries to call (non-existant) function string_date in main:: namespace (current namespace)
+                            # which should error as undefined.
 
-	USE +tm
+    USE +tm
 
-	string_date()           # check if string_date() exists in tm namespace and call it if found.
+    string_date()           # check if string_date() exists in tm namespace and call it if found.
 
-							# if not found (even though this one would be) then falls through to stdlib.
-							# there is no fallback to main:: — an unmatched bare call is an error.
+                            # if not found (even though this one would be) then falls through to stdlib.
+                            # there is no fallback to main:: — an unmatched bare call is an error.
 
-							# whenever there are conflicting names then the first match takes precedence.
-							#  i.e.
-							# std:: > explicit name > user-defined > use_chain > stdlib
-
+                            # whenever there are conflicting names then the first match takes precedence.
+                            #  i.e.
+                            # std:: > explicit name > user-defined > use_chain > stdlib
 ```
 
 #### std:: Namespace Bypass
@@ -1709,60 +1705,39 @@ The `std::` prefix works for functions, and also prevents matching for enums,
 structs, constants, and typedefs through the USE chain. It is effectively a
 reserved namespace that always resolves to the standard library.
 
-Production native constants are `math::PI`, `math::E`, `math::TAU`,
-`math::PHI`, `math::LN2`, `math::LN10`, `math::SQRT2`,
-`date::MS_PER_SECOND`, `date::MS_PER_MINUTE`, `date::MS_PER_HOUR`,
-`date::MS_PER_DAY`, `date::NS_PER_MILLISECOND`, and `date::NS_PER_SECOND`.
-Native enums are `file::FileMode`, `file::FileLock`, `web::HttpMethod`, and
-`sum::S3SumError` (string and integer member values are scalar and immutable).
+Native constants, enums, and structs are available through `std::` and their
+owning categories:
 
-Native standard-library constants, enums, and Go structs are also available
-through `std::`, alongside stdlib functions:
+- **Constants:** `math::PI`, `math::E`, `math::TAU`, `math::PHI`, `math::LN2`,
+  `math::LN10`, `math::SQRT2`, `date::MS_PER_SECOND`, `date::MS_PER_MINUTE`,
+  `date::MS_PER_HOUR`, `date::MS_PER_DAY`, `date::NS_PER_MILLISECOND`, and
+  `date::NS_PER_SECOND`.
+- **Enums:** `file::FileMode`, `file::FileLock`, `web::HttpMethod`, and
+  `sum::S3SumError`.
+- **Structs:** `os::UserInfo`, `os::GroupInfo`, and `sum::S3SumResult`.
+
+For example:
 
 ```za
-println std::PI              # native scalar constants
-println std::TAU
-println std::MS_PER_SECOND
-println std::FileMode.read   # native string-valued enum members
-println std::HttpMethod.post
+println std::PI
+println math::PI
+println file::FileMode.read
 println enum_names(ref std::S3SumError)
-println enum_all(ref std::S3SumError)
 
 u = std::UserInfo("alice", 1001, 1002, "/home/alice", "/bin/sh", ["users"])
 println u.Username
 println u.Groups
 ```
 
-Native `std::` constants are immutable: direct assignment, compound assignment,
-`unset`, and passing them as `mut` are rejected. The same protection applies
-through category-qualified names (`math::PI`, `file::FileMode.read`) and through
-reassigned category aliases. Native enums reuse existing enum identity,
-ordering, member access, `CASE`, and `enum_names`/`enum_all` behavior. `with
-enum` is currently limited to unqualified enum names in the current namespace.
-
-Native `std::` constants and enums are registered during standard-library
-startup and are resolved at runtime. Existing help, REPL completion, and LSP
-surfaces are unchanged and do not enumerate these native symbols; tooling
-integration is deferred to a later stage.
-
-Native Go structs supported by the existing Za struct system can also be
-registered under `std::`. Their original named Go type is preserved during
-construction and field use. Registered production structs are
-`std::UserInfo`, `std::GroupInfo`, and `std::S3SumResult` (with category aliases
-`os::UserInfo`, `os::GroupInfo`, and `sum::S3SumResult`). Za has no
-private/public field distinction, so Go field export visibility does not
-exclude a returned struct or field from native registration; field lookup uses
-the explicit native field metadata and documented Za names. Supported native
-field types include scalars, slices, and `map[string]string`. `kind()` reports
-the registered `std::Name`; `type()` and `typeof()` retain their existing
-struct reflection output. `S3SumResult` exposes `.sum`, `.err`, and `.headers`;
-the `.err` field uses the `S3SumError` enum values (`ok`, `single_part_warning`,
-`file_error`, `checksum_error`).
+Native constants and enum members are read-only; assigning, `unset`, or passing
+them as `mut` is rejected. `std::` and category-qualified access refer to the same
+symbols. `S3SumResult` exposes `.sum`, `.err`, and `.headers`; `.err` is an
+`S3SumError` value.
 
 ### Namespace alias reassignment
 
-Loaded Za module namespaces and standard-library category namespaces can have
-their public alias reassigned during top-level initialization:
+At top level, before code runs, a module or category namespace can be given a
+new public alias:
 
 ```za
 module "./mymod.mod" as oldmod
@@ -1771,213 +1746,95 @@ namespace oldmod as newmod
 println newmod::my_function()
 ```
 
-`namespace old as new` only changes the public alias. It does not change the
-active namespace, current module, module scope, or underlying function,
-constant, enum, struct, or static identities. The old public alias is released.
-
-Reassignment is a registration-window operation at top level. The window closes
-permanently once runtime execution begins: a user, standard-library, category,
-or C function call, an asynchronous task launch, or a module-static/constant
-access. Reassignment is rejected after that point, inside user functions, and
-for C/FFI module namespaces and ad-hoc `namespace` scopes. Existing `namespace x`
-statements continue to switch the active namespace.
-
-Once released, a former category public alias may be reused as another
-category's public alias (for example, after `namespace math as m`, a subsequent
-`namespace string as math` is allowed; the original math category remains
-reachable as `m`). Internal module canonical identities remain reserved because
-module function/static storage is keyed by canonical module identity.
+`namespace old as new` changes only the public alias; the old alias is released
+and `new` reaches the same functions and data. Reassignment must appear at top
+level before script execution begins, and is not supported for C/FFI module
+namespaces or ad-hoc `namespace` scopes.
 
 ### Category namespaces
 
-Existing standard-library categories can also be used as namespaces while
-preserving existing unqualified and `std::` access:
+Standard-library categories can be used directly as namespaces while existing
+unqualified and `std::` access continues to work:
 
 ```za
 println math::abs(-3)
 println string::upper("abc")
-println math::PI              # category-native constant
+println math::PI
 println sum::S3SumError.file_error
-u = os::UserInfo("alice", 1001, 1002, "/home/alice", "/bin/sh", ["users"])
 ```
 
-Category namespaces are independent scopes and do not perform implicit searches
-across categories. If an application or native module has already registered a
-module alias with the same name, that existing module alias takes precedence
-over the category namespace. Native constants, enums, and structs are exposed
-through their owning categories without duplicating their canonical `std::`
-identity. Existing help, completion, and LSP surfaces do not list category
-aliases separately; tooling integration remains deferred.
-
-Category functions also participate in the USE chain. For example:
+Each category is an independent namespace; Za does not search across categories
+implicitly. If a loaded module alias has the same name, the module alias takes
+precedence. Category functions can also be imported through the `USE` chain:
 
 ```za
 use +date
-println epoch("2020-01-01T00:00:00Z")   # date::epoch alias resolves to date::epoch_time
+println epoch("2020-01-01T00:00:00Z")   # date::epoch -> date::epoch_time
+
 use +metrics
-println enabled()                        # metrics::enabled alias
-use +html
-println head("title")                    # html::head (category) wins over flat head()
+println enabled()                        # metrics::enabled
 ```
 
-USE-chain entries are resolved in chain order; a module alias shadows a category
-alias with the same public spelling, and an earlier category/C/module entry
-takes precedence over later ones. `use ^alias` moves an entry to the front.
-The `std::` prefix continues to bypass the USE chain.
+`USE`-chain entries are considered in chain order, and `use ^alias` moves an
+entry to the front. `std::` bypasses the `USE` chain.
 
-Explicit category-local shortened function aliases are registered directly to
-the same handler and do not change unqualified, `std::`, module, or C/FFI
-names. No automatic prefix stripping is used; all entries are static mappings.
+Some categories provide shorter function names, used with the category prefix:
 
-New native libraries can also register functions directly in a category
-namespace without creating a flat or `std::` name. These namespace-local
-functions are reached through the category name (or through the USE chain when
-that category is imported) and cannot collide with existing flat functions.
-The RTUI library uses this mechanism for `rt::open()`, `rt::create()`,
-`rt::render()`, and the rest of its API; in particular `rt::remove()` is
-distinct from `list::remove()`. Namespace-local functions do not have
-unqualified or `std::` spellings.
-
-For example, `db::query()` resolves to the canonical `db::db_query()`
-handler, and `html::escape()` resolves to `html_escape()`:
-
-| Alias | Canonical function |
-|---|---|
+| Shorter call | Canonical call |
+| --- | --- |
 | `db::query()` | `db::db_query()` |
 | `html::escape()` | `html_escape()` |
 | `pcre::match()` | `reg_match()` |
 | `sum::md5()` | `md5sum()` |
 | `tui::box()` | `tui::tui_box()` |
 
-The complete shortened sets, with each short name mapping to the canonical
-function in the same category:
+For other available short names, use `help <category>` or the online library
+reference. These names are only available with category qualification; they do
+not change unqualified or `std::` calls.
 
-- `cron`: `parse` → `cron_parse`, `from_quartz` → `quartz_to_cron`, `next` → `cron_next`, `validate` → `cron_validate`
-- `date`: `epoch` → `epoch_time`, `epoch_nano` → `epoch_nano_time`, `human` → `date_human`, `hour` → `time_hours`, `minute` → `time_minutes`, `second` → `time_seconds`, `nano` → `time_nanos`, `weekday` → `time_dow`, `day` → `time_dom`, `month` → `time_month`, `year` → `time_year`, `zone` → `time_zone`, `zone_offset` → `time_zone_offset`
-- `db`: `connect` → `db_init`, `query` → `db_query`, `close` → `db_close`, `begin` → `db_begin`, `commit` → `db_commit`, `rollback` → `db_rollback`
-- `error`: `message` → `error_message`, `source_location` → `error_source_location`, `source_context` → `error_source_context`, `source_line_numbers` → `error_source_line_numbers`, `call_chain` → `error_call_chain`, `call_stack` → `error_call_stack`, `local_variables` → `error_local_variables`, `global_variables` → `error_global_variables`, `default_handler` → `error_default_handler`, `extend` → `error_extend`, `emergency_exit` → `error_emergency_exit`, `filename` → `error_filename`, `style` → `error_style`
-- `file`: `mode` → `file_mode`, `size` → `file_size`, `read` → `read_file`, `write` → `write_file`
-- `gzip`: `compress` → `gzip_compress`, `decompress` → `gzip_decompress`, `compress_bytes` → `gzip_compress_bytes`, `decompress_bytes` → `gzip_decompress_bytes`
-- `html`: `page` → `wpage`, `body` → `wbody`, `div` → `wdiv`, `a` → `wa`, `img` → `wimg`, `head` → `whead`, `link` → `wlink`, `p` → `wp`, `table` → `wtable`, `thead` → `wthead`, `tbody` → `wtbody`, `tr` → `wtr`, `th` → `wth`, `td` → `wtd`, `h1` → `wh1`, `h2` → `wh2`, `h3` → `wh3`, `h4` → `wh4`, `h5` → `wh5`, `ol` → `wol`, `ul` → `wul`, `li` → `wli`, `escape` → `html_escape`, `unescape` → `html_unescape`
-- `image`: `start` → `svg_start`, `end` → `svg_end`, `title` → `svg_title`, `desc` → `svg_desc`, `plot` → `svg_plot`, `circle` → `svg_circle`, `ellipse` → `svg_ellipse`, `rect` → `svg_rect`, `roundrect` → `svg_roundrect`, `square` → `svg_square`, `line` → `svg_line`, `polyline` → `svg_polyline`, `polygon` → `svg_polygon`, `text` → `svg_text`, `grid` → `svg_grid`, `def` → `svg_def`, `def_end` → `svg_def_end`, `group` → `svg_group`, `group_end` → `svg_group_end`, `link` → `svg_link`, `link_end` → `svg_link_end`
-- `ini`: `read` → `ini_read`, `write` → `ini_write`, `meta_update` → `ini_meta_update`, `get_global` → `ini_get_global`, `set_global` → `ini_set_global`, `new_section` → `ini_new_section`, `insert_section` → `ini_insert_section`, `delete_section` → `ini_delete_section`, `add_key` → `ini_add_key`, `set_key` → `ini_set_key`, `delete_key` → `ini_delete_key`, `get_key` → `ini_get_key`, `has_key` → `ini_has_key`, `list_keys` → `ini_list_keys`, `get_section` → `ini_get_section`, `set_section` → `ini_set_section`, `add_key_with_comment` → `ini_add_key_with_comment`
-- `metrics`: `enabled` → `metric_enabled`, `register` → `metric_register`, `deregister` → `metric_deregister`, `inc` → `metric_inc`, `add` → `metric_add`, `set` → `metric_set`, `observe` → `metric_observe`
-- `network`: `stats` → `network_stats`, `interfaces` → `net_interfaces`, `interfaces_detailed` → `net_interfaces_detailed`
-- `pcre`: `match` → `reg_match`, `filter` → `reg_filter`, `replace` → `reg_replace`
-- `smtp`: `send` → `smtp_send`, `send_with_auth` → `smtp_send_with_auth`, `send_with_attachments` → `smtp_send_with_attachments`
-- `sum`: `md5` → `md5sum`, `sha1` → `sha1sum`, `sha224` → `sha224sum`, `sha256` → `sha256sum`, `s3` → `s3sum`
-- `tui`: `new` → `tui_new`, `style` → `tui_new_style`, `box` → `tui_box`, `screen` → `tui_screen`, `text` → `tui_text`, `pager` → `tui_pager`, `menu` → `tui_menu`, `progress` → `tui_progress`, `progress_reset` → `tui_progress_reset`, `clear` → `tui_clear`, `template` → `tui_template`, `table` → `tui_table`, `table_select` → `tui_table_select`, `radio` → `tui_radio`
-- `uuid`: `generate` → `uuid_generate`, `parse` → `uuid_parse`, `validate` → `uuid_validate`
-- `web`: `head` → `web_head`, `get` → `web_get`, `custom` → `web_custom`, `post` → `web_post`, `raw_send` → `web_raw_send`, `serve_start` → `web_serve_start`, `serve_start_tls` → `web_serve_start_tls`, `serve_stop` → `web_serve_stop`, `serve_up` → `web_serve_up`, `serve_path` → `web_serve_path`, `serve_log_throttle` → `web_serve_log_throttle`, `display` → `web_display`, `serve_decode` → `web_serve_decode`, `reply` → `web_reply`, `reply_file` → `web_reply_file`, `serve_log` → `web_serve_log`, `max_clients` → `web_max_clients`, `cache_enable` → `web_cache_enable`, `cache_max_size` → `web_cache_max_size`, `cache_max_age` → `web_cache_max_age`, `cache_cleanup_interval` → `web_cache_cleanup_interval`, `cache_max_memory` → `web_cache_max_memory`, `cache_purge` → `web_cache_purge`, `cache_stats` → `web_cache_stats`, `gzip_enable` → `web_gzip_enable`
-- `yaml`: `parse` → `yaml_parse`, `marshal` → `yaml_marshal`, `get` → `yaml_get`, `set` → `yaml_set`, `delete` → `yaml_delete`
-- `zip`: `create` → `zip_create`, `create_from_dir` → `zip_create_from_dir`, `extract` → `zip_extract`, `extract_file` → `zip_extract_file`, `entries` → `zip_list`, `add` → `zip_add`, `remove` → `zip_remove`
+A category can also own functions that are only reachable through its namespace.
+The RTUI library is an example: its calls are made as `rt::open()`,
+`rt::create()`, `rt::render()`, and so on. These names are distinct from
+similarly named functions in other categories.
 
-Ten approved aliases intentionally share spelling with unqualified flat
-functions because they are only reached with category qualification:
-`html::head`, `html::table`, `html::tr`, `pcre::match`, `pcre::filter`,
-`pcre::replace`, `tui::table`, `web::head`, `yaml::delete`, and `zip::remove`.
-Unqualified and `std::` behavior is unchanged. Categories without redundant
-naming (`array`, `auth`, `conversion`, `internal`, `list`, `map`, `math`,
-`notify`, `os`, `package`, `string`, `system`, and `ffi`) are intentionally left
-unchanged. In particular, `array_colours`, `array_format`, `func_inputs`,
-`func_outputs`, `func_descriptions`, and `func_categories` keep their names.
-`file::fopen`, `file::fclose`, `file::fread`, `file::fwrite`, `file::fseek`,
-`file::ftell`, `file::feof`, `file::fflush`, and `file::flock` also retain their
-C-style names; only `mode`, `size`, `read`, and `write` have aliases.
-`web_download` is unaliased because `download` is a distinct function in the
-same category, and `tui_input` retains its name because `input` is a reserved
-command keyword. The `email_*` helpers remain in the `smtp` category.
-
-Primary category/source corrections:
-
-- `html_escape` and `html_unescape` are owned by `html` (implementations in
-  `lib-html.go`); `web::html_escape` and `web::html_unescape` remain resolvable
-  as legacy compatibility entries.
-- `net_interfaces` is owned by `network` (implementation in
-  `lib-network.go`); `web::net_interfaces` remains resolvable as a legacy
-  compatibility entry. `net_interfaces_detailed` remains paired in `network`.
-- `error_source_line_numbers` and `error_style` are included in the `error`
-  category.
-
-Use `za -L script.za` for immediate diagnostics while parsing the script and
-its loaded modules. Warnings are written to stderr, report the source file and
-line, state that the long name has a shorter preferred alias, and suggest the
-shorter alias:
+To check a script for long standard-library names that have shorter preferred
+aliases, run `za -L script.za`. Each warning names the source location, the long
+name, and the suggested shorter form:
 
 ```text
 script.za:12: warning: long standard-library name 'db::db_query' has a shorter preferred alias; use 'db::query' instead.
 ```
 
-`za -zz -f script.za` automatically adds the same diagnostics to each file
-entry's `warnings` array in the parse-timing JSON output, including parsed
-modules; no separate `-L` flag is required. The warnings contain the line
-number, long standard-library name, preferred-alias notice, and a shorter alias
-when one exists.
+`za -zz` includes the same warnings in its diagnostics output.
 
-Native constants, enums, and structs are production symbols registered during
-standard-library startup; the former validation-only `TEST_INT`, `TEST_STRING`,
-`TEST_BOOL`, and `TestEnum` entries are not registered.
+### Bundling
 
-### Bundling (v.1.2.1+)
+`za -x` packages the interpreter, script, and module dependencies into a single
+executable:
 
-There is a facility for packaging the interpreter with a za script and its module dependencies into a single executable.
+> za -x [-n bundle_name] script_name
 
-If the -x argument is used, this bundling will be triggered.
+At runtime the bundle unpacks into a temporary directory. The working directory
+is preserved, but `execpath()` points into the extracted bundle directory rather
+than the original call location; use the working directory or paths relative to
+the bundle when locating resources. Without `-n`, the bundle is named `exec.za`.
 
-That is:
+For FFI-dependent scripts, `-xx` (which implies `-x`) can embed the platform's
+libffi runtime as well. Bundles are platform-specific; if libffi cannot be found
+at build time, `za` warns and creates the bundle without it.
 
-> za -x [ -n test_bundle_name ] script_name
+```text
+> za -x -n factest eg/fac
+Bundle created: factest
 
-On execution, the bundled version will unpack to a uniquely named directory in /tmp/. The working directory is preserved from where the bundle was invoked, but the script file itself resides in the extracted directory. Therefore `execpath()` returns the extraction directory, not the original call location. Avoid using `execpath()` to locate relative resources inside bundled scripts; use the working directory or bundle-relative paths instead.
+> ./factest 5
+120
+```
 
-If the -n argument is not provided, the default bundled file is named exec.za.
-
-FFI-dependent bundles can embed the native libffi runtime with `-xx` (which
-implies `-x`):
-
-> za -xx [ -n test_bundle_name ] script_name
-
-`-xx` adds the platform-native libffi library to the bundle (Windows:
-`libffi-8.dll` from `shared/win/`; Linux/BSD: the system `libffi.so.8`,
-falling back to `.so.7`/`.so`). On execution the library is unpacked beside the
-extracted script, and FFI loads it from the script's directory before any
-system path - so a `-xx` bundle runs with no system/wine libffi installed.
-If no native libffi can be located at build time, `za -x -xx` warns and
-continues without embedding. Bundles are OS-specific; `-xx` embeds the libffi
-for the platform za is running on. libffi is MIT-licensed and redistributable
-(`shared/win/LICENSE`).
-
-Example:
-
-    # build the bundle
-    > za -x -n factest eg/fac
-    Rewriting MODULE statements in module: eg/syntax_checks/modules/math.mod
-    RewriteModuleContent called for scriptDir=eg, modulePath=eg/syntax_checks/modules/math.mod
-    - Found 0 MODULE statements in module eg/syntax_checks/modules/math.mod
-    Discovered 1 modules
-    Module: syntax_checks/modules/math.mod -> syntax_checks/modules/math.mod
-    RewriteScript called with 1 modules
-    - Rewriting module: syntax_checks/modules/math.mod -> syntax_checks/modules/math.mod
-    - Replaced 1 instances of MODULE "syntax_checks/modules/math.mod" with "./syntax_checks/modules/math.mod"
-    - zaData size = 6229228, bundleData size = 4096
-    - tarStart = 6229228, tarLength = 4096
-    writing magic bytes: [90 65 66 85 78 68 76 69]
-    Bundle created: factest (6233348 bytes)
-
-    # execute the bundle with arguments
-    > ./factest 5
-    120
-
-New bundles include a reserved `za-manifest.json` entry containing schema and
-bundle-format versions, Za version/build metadata, platform (`GOOS`/`GOARCH`),
-interpreter SHA-256, main-script/module/extra-file paths, sizes and SHA-256
-hashes, and the embedded native dependency list. Older bundles without a
-manifest remain executable and are extracted normally; the manifest is excluded
-from module counts by current extractors. The manifest is descriptive metadata
-only: extraction does not verify recorded hashes or establish bundle authenticity.
-
-The aim of this bundling process is to keep dependencies together and allow for greater portability. There may still be architectural issues with bundles as they copy your local za version into the bundle.
-
+New bundles include a descriptive `za-manifest.json` containing versions,
+platform, contents, hashes, and embedded dependencies. It is metadata, not a
+signature; extraction does not verify hashes or authenticate the bundle.
+Bundles copy the local interpreter and may still have portability limitations.
 
 ---
 
@@ -2017,7 +1874,7 @@ catch err is "invalid"
 matching `catch`. Modes:
 
 | mode | behaviour on an unhandled exception |
-|---|---|
+| --- | --- |
 | `strict` | terminate with a diagnostic and `ERR_EXCEPTION` (14) — **the default** |
 | `permissive` | convert it to a normal panic |
 | `warn` | print a warning and **continue with the next statement** |
@@ -2056,19 +1913,22 @@ Za includes an interactive debugger that supports step execution, expression ins
 Debugging can be enabled in two ways:
 
 - **Via command line**:
-  ```bash
-  za -D script.za
-  ```
+
+```bash
+za -D script.za
+```
 
 - **From within a script**:
-  ```za
-  debug on
-  ```
+
+```za
+debug on
+```
 
 Disable it using:
-  ```za
-  debug off
-  ```
+
+```za
+debug off
+```
 
 ### 28.2 Debugger Activation
 
@@ -2099,14 +1959,14 @@ end
 
 When paused, Za shows an interactive prompt:
 
-```
+```text
 [scope main : line 0012 : idx 0008] debug> _
 ```
 
 #### Essential Debugger Commands
 
 | Command | Description |
-|---------|-------------|
+| --- | --- |
 | `c`, `continue` | Resume execution |
 | `s`, `step` | Step into next statement or function |
 | `n`, `next` | Step to next statement in current function |
@@ -2120,7 +1980,7 @@ When paused, Za shows an interactive prompt:
 #### Advanced Debugger Commands
 
 | Command | Description |
-|---------|-------------|
+| --- | --- |
 | `ctx` | Set line context size for `list` |
 | `mvars` | Dump module/global variables |
 | `gvars` | Dump system/global variables |
@@ -2218,9 +2078,10 @@ Za includes a built-in function-level profiler that records execution times for 
 Enable profiling using either:
 
 - **Command line**:
-  ```bash
-  za -P script.za
-  ```
+
+```bash
+za -P script.za
+```
 
 For a machine-readable evented profile, use `-PP`:
 
@@ -2293,8 +2154,6 @@ data_processing:
   validate_data: 15.2s
   transform_data: 45.6s  # <-- Bottleneck
   save_results: 1.1s
-```
-
 ```
 
 #### Analyzing Recursive Performance
@@ -2378,7 +2237,6 @@ By following these security practices and using `permit()` to control runtime ca
 
 Handle errors without exposing sensitive information:
 
-
 ### 30.2 Runtime Security with `permit()`
 
 The `permit()` function controls runtime capabilities such as allowing shell execution, eval, interpolation, macros, and strictness for uninitialised variables. For hardened scripts, disable what you don't need and re-enable only deliberately.
@@ -2401,7 +2259,6 @@ permit("sanitisation", false)
 ### 30.3 Input Validation and Sanitization
 
 Always validate and sanitize external inputs to prevent injection attacks and data corruption.
-
 
 ## 31. Common async patterns
 
@@ -2631,8 +2488,7 @@ endwhile
 ```
 
 Values cross goroutines by channel: treat yielded values as immutable
-after sending, or `dup()` them first. Test coverage:
-`za_tests/test_yield.za`.
+after sending, or `dup()` them first.
 
 ### 31.3 Runtime timeout defaults (`timeout`)
 
@@ -2736,8 +2592,6 @@ A full list of supported style macros can be found with:
 help colour
 ```
 
-
-
 ---
 
 # Part X — Standard Library Overview
@@ -2751,7 +2605,6 @@ calls use:
 HELP [statement_name|function_name]
 funcs("partial-function-name|category-name")
 ```
-
 
 ## 37. Category tour (representative idioms)
 
@@ -3071,7 +2924,6 @@ endfor
 Database operations enable interaction with various database systems for data storage and retrieval:
 
 ```za
-
 set_env("ZA_DB_ENGINE","sqlite3")
 
 try
@@ -3090,7 +2942,6 @@ try
         )
     )
 endtry
-
 ```
 
 ### 38.9 YAML and Configuration Operations
@@ -3158,8 +3009,6 @@ data = yaml_delete(data, "server.config.debug")
 data = yaml_delete(data, "server.ports[1]")  # removes second port
 ```
 
-Please see za_tests/test_yaml.za for a larger example set.
-
 ### 38.10 Archive Operations (ZIP)
 
 Archive operations are useful for backup, deployment, and file distribution.
@@ -3200,8 +3049,6 @@ Remove files:
 ```za
 result = zip_remove("test_archive.zip", ["test2.txt"])
 ```
-
-Please see za_tests/test_zip.za for a larger example set.
 
 ### 38.11 Compression Operations (GZIP)
 
@@ -3253,11 +3100,9 @@ compressed = gzip_compress_bytes(raw, map(.level "best"))
 
 Available level aliases: `"default"`, `"none"` / `"no"`, `"fast"` / `"speed"`, `"best"`, `"huffman"`.
 
-Please see za_tests/test_gzip.za for a larger example set.
-
 ### 38.12 Regular Expressions (PCRE)
 
-Regular expressions provide powerful pattern matching for text processing. The reg_* library calls use a PCRE1 library implementation instead of the builtin regular expression engine. These calls are only compiled into builds that link PCRE1 — they are absent from `netgo`/no-FFI builds, including the default static Alpine (`./build alpine`) build.
+Regular expressions provide powerful pattern matching for text processing. The `reg_*` functions are available in builds with PCRE support; in builds without PCRE, those functions are omitted.
 
 Searching:
 
@@ -3281,8 +3126,7 @@ Replacement:
 reg_replace(var, regex, replacement[, int_flags])
 ```
 
-On Alpine/musl and other builds without PCRE1, the example module in [`docs/alpine`](../alpine/README.md) provides `reg_match`, `reg_filter` and `reg_replace` alternatives using `libpcre2-8` through FFI, plus extra helpers for compile options, UTF mode, named groups and template replacement (`$1`/`${name}`). It requires a cgo-enabled Za build (`./build alpineffi`) and runtime `libpcre2-8` (Alpine package `pcre2`).
-
+If the `reg_*` functions are unavailable in your build, see [`docs/alpine`](../alpine/README.md) for a PCRE2-based alternative module.
 
 ### 38.13 Checksum Operations
 
@@ -3412,7 +3256,6 @@ tui_screen(1)  # Switch to secondary screen
 
 The TUI system uses maps to configure display properties like position (Row, Col), size (Width, Height), content (Content, Data), and styling (Border, colours)
 
-
 ### 38.15 Retained-Mode TUI (RTUI)
 
 RTUI provides an owned terminal session, retained cell-buffer renderer, widget
@@ -3465,7 +3308,7 @@ rt::close()
 #### Session and renderer functions
 
 | Function | Description |
-|---|---|
+| --- | --- |
 | `rt::open()` | Enter raw mode, alternate screen, and hide cursor; one session only |
 | `rt::close()` | Restore terminal state; idempotent |
 | `rt::size()` | Return `[columns, rows]`, refreshing on terminal resize |
@@ -3477,7 +3320,7 @@ rt::close()
 #### Theme and color functions
 
 | Function | Description |
-|---|---|
+| --- | --- |
 | `rt::color_rgb(r, g, b)` | Pack an RGB color (`0..255` components) |
 | `rt::color_index(index)` | Pack an indexed color (`0..255`) |
 | `rt::theme_default()` | Restore the built-in default theme |
@@ -3525,7 +3368,7 @@ leave the active theme unchanged.
 #### Widget functions
 
 | Function | Description |
-|---|---|
+| --- | --- |
 | `rt::create(type)` | Create a widget: `label`, `panel`, `container`, `spacer`, `progress`, `button`, `checkbox`, `radio_group`, `select_list`, `input`, `status_bar`, `text_area`, `table`, `menu`, `dropdown`, `menubar` (alias `menu_bar`), `log_view`, `scroll_view`, `tabs`, `split_pane`, `modal`, `tree`, `grid`, `dock`, `file_selector`, `fuzzy_selector`, `command_palette`, or `chart`; returns handle |
 | `rt::set(handle, options)` | Validate and merge widget options; handle `0` is the root |
 | `rt::get(handle)` | Return normalized options plus last computed allocation geometry |
@@ -3645,7 +3488,7 @@ options. `rt::get()` includes these values plus `focused`, `allocated_x`,
 #### Input, event, focus, and async functions
 
 | Function | Description |
-|---|---|
+| --- | --- |
 | `rt::poll([timeout_ms])` | Process queued updates/render changes, then return the next event map or `nil`. `0` is nonblocking; positive values wait that many milliseconds; negative values wait until an event, close, or task cancellation. Only one task may poll a session at a time; a concurrent poll returns an error immediately |
 | `rt::focus(handle)` | Assign keyboard focus to an eligible widget (or clear it with a negative handle); returns `true` on success and queues a `focus` event when changed |
 | `rt::focused()` | Return the focused widget handle, or `-1` when none is focused |
@@ -3875,7 +3718,6 @@ Supported event types for ev_mask:
 - "rename" - File/directory renaming
 - "chmod"  - Permission changes
 
-
 ### 38.17 Error Handling and Logging
 
 Robust error handling and logging are essential for reliable system administration:
@@ -3909,7 +3751,6 @@ log info: "Loading configuration from " + config_file
 log warning: "Using default values for missing settings"
 log error: "Failed to connect to database"
 log critical: "System out of memory"
-
 ```
 
 These representative idioms demonstrate the flexibility of Za's standard library categories for system administration tasks. Each category provides specialized tools that can be combined to create comprehensive automation solutions.
@@ -4400,7 +4241,7 @@ logging json off
 
 JSON logging provides structured data that's easier to parse and analyze:
 
-```json
+```text
 // Plain text output
 2023-10-15 14:23:11 [WEBMON] Service started on 15 Oct 23 14:23:11 +0000
 
@@ -4470,7 +4311,6 @@ The background queue system provides:
 - **Priority processing**: Errors get priority over normal logs
 - **Memory awareness**: Graceful degradation under memory pressure
 
-
 ## 47. Logging Architecture
 
 Za's logging system provides a comprehensive infrastructure for both application events and web access logging. The system is designed around non-blocking operations, unified processing, and graceful resource management to ensure reliable logging without impacting script performance.
@@ -4487,8 +4327,6 @@ Web Access Logging provides separate controls for HTTP request logging with conf
 
 Advanced Features include subject prefixes, automatic error logging, queue management, rotation control, and memory reservation.
 
-```za
-```
 Application Logging:
 
 ```za
@@ -4557,7 +4395,6 @@ Statistics tracking provides comprehensive monitoring of logging system performa
 
 This design ensures that logging operations provide comprehensive coverage of application events while maintaining high performance and reliability.
 
-
 ---
 
 # Part XIII - Testing
@@ -4598,13 +4435,13 @@ za -t --tap -o "results.tap" script
 
 TAP 13 output format (example):
 
-```tap
+```text
 TAP version 13
 # Test Section: math/basic
 ok 1 - math/basic : 1+1==2
 # at /tmp/test.za:2 in main() [module main]
 not ok 2 - math/basic : 2+2==5
-# Could not assert! () (line 3)
+# Could not assert! ()
 # at /tmp/test.za:3 in main() [module main]
 Bail out! Could not assert! ()
 ```
@@ -4851,7 +4688,6 @@ Yes?
 - Multi-line content: Using custom delimiters for block text
 - Default delimiter: "\n\n" when no DELIM specified
 
-
 ---
 
 <div style="page-break-after: always;"></div>
@@ -4955,7 +4791,7 @@ When using `ZA_PROMETHEUS_BIND="auto"`, Za detects the IP address of the interfa
 
 Startup logs show the effective bind address:
 
-```
+```text
 [za] metrics server on 192.168.1.5:9091: allowing: 192.168.1.0/24
 [za] metrics server on 127.0.0.1:9091: no CIDR set — all requests blocked
 ```
@@ -5085,7 +4921,7 @@ scrape_configs:
 
 Reload Prometheus to begin collecting metrics. Use PromQL to query, alert, and visualize:
 
-```
+```text
 # Example queries
 rate(za_web_requests_total[1m])                    # Request rate
 za_process_uptime_seconds                          # Za process uptime
@@ -5229,7 +5065,7 @@ endif
 
 When run with `za -M 9091 script.za`, the custom metrics become available at `http://localhost:9091/metrics`:
 
-```
+```text
 # HELP app_jobs_processed Total jobs processed
 # TYPE app_jobs_processed counter
 app_jobs_processed 5
@@ -5289,799 +5125,450 @@ app_job_duration_ns_count 5
 
 # Appendix D — Standard Library Categories
 
-Za’s standard library is implemented in the interpreter source as a set of built-in calls. These library calls do not require any module imports.
+Za’s standard library calls are built in and require no module imports.
 
-This appendix lists the calls **by category**. For each category, all function names are listed, followed by a short “commonly used” section.
+This appendix lists the available calls **by category**.
 
 > This appendix does not repeat full per-function documentation. The Za REPL supports `help` and `func(...)` lookups.
-Also, the library is covered here: [za standard library](https://zalang.org/user/data/za/funpages/)
-
+> Also, the library is covered here: [za standard library](https://zalang.org/user/data/za/funpages/)
 
 ## array
 
-**Functions (23):**
+**Functions (22):**
 
+argmax, argmin, concatenate, det, det_big, find, flatten, identity, inverse,
+inverse_big, mean, median, ones, rank, reshape, squeeze, stack, std, trace, variance,
+where, zeros
 
-argmax, argmin, concatenate, det, det_big, find, flatten, identity, inverse, inverse_big, mean, median, ones, prod, rank, reshape, squeeze, stack, std, trace, variance, where, zeros
+## auth
 
+**Functions (4):**
 
-**Commonly used (from examples/tests):**
-
-
-- find
-- where
-- inverse_big
-- det_big
-- argmax
-- mean
-- identity
-- argmin
-- stack
-- inverse
-- concatenate
-- prod
-
+password_hash, password_verify, random_token, secure_compare
 
 ## conversion
 
-**Functions (52):**
+**Functions (49):**
 
-
-as_bigf, as_bigi, as_bool, as_float, as_float32, as_int, as_int16, as_int32, as_int64, as_int8, as_string, as_uint, as_uint16, as_uint32, as_uint64, as_uint8, asc, base64d, base64e, btoi, byte, char, dtoo, f2n, format_currency, hex_decode, hex_encode, human_size, is_number, itob, json_decode, json_encode, json_format, json_query, kind, m2s, maxfloat, maxint, maxuint, md2ansi, otod, pp, read_struct, s2m, str, table, to_typed, type, typeof, url_decode, url_encode, write_struct
-
-
-**Commonly used (from examples/tests):**
-
-
-- as_float
-- pp
-- as_int
-- as_string
-- kind
-- json_query
-- char
-- to_typed
-- table
-- btoi
-- as_bool
-- is_number
-
+as_bigf, as_bigi, as_bool, as_float, as_float32, as_int, as_int16, as_int32, as_int64,
+as_int8, as_string, as_uint, as_uint16, as_uint32, as_uint64, as_uint8, asc, base64d,
+base64e, btoi, byte, char, dtoo, f2n, format_currency, hex_decode, hex_encode,
+human_size, is_number, itob, json_decode, json_encode, json_format, json_query, m2s,
+maxuint, md2ansi, otod, pp, read_struct, s2m, str, table, to_typed, type, typeof,
+url_decode, url_encode, write_struct
 
 ## cron
 
 **Functions (4):**
 
-
 cron_next, cron_parse, cron_validate, quartz_to_cron
-
-
-**Commonly used (from examples/tests):**
-
-
-- cron_parse
-- quartz_to_cron
-- cron_next
-- cron_validate
-
 
 ## date
 
 **Functions (18):**
 
-
-date, date_human, epoch_nano_time, epoch_time, format_date, format_time, now, time_diff, time_dom, time_dow, time_hours, time_minutes, time_month, time_nanos, time_seconds, time_year, time_zone, time_zone_offset
-
-
-**Commonly used (from examples/tests):**
-
-
-- epoch_nano_time
-- epoch_time
-- time_diff
-- now
-- date
-- date_human
-- time_seconds
-- time_minutes
-- time_hours
-- time_year
-- time_nanos
-- time_month
-- time_dow
-
+date, date_human, epoch_nano_time, epoch_time, format_date, format_time, now, time_diff,
+time_dom, time_dow, time_hours, time_minutes, time_month, time_nanos, time_seconds,
+time_year, time_zone, time_zone_offset
 
 ## db
 
 **Functions (6):**
 
-
 db_begin, db_close, db_commit, db_init, db_query, db_rollback
-
-
-**Commonly used (from examples/tests):**
-
-
-- db_query
-- db_init
-- db_close
-
 
 ## error
 
-**Functions (15):**
-
-
-error_call_chain, error_call_stack, error_default_handler, error_emergency_exit, error_extend, error_filename, error_global_variables, error_local_variables, error_message, error_source_context, error_source_line_numbers, error_source_location, error_style, log_exception, log_exception_with_stack
-
-
-**Commonly used (from examples/tests):**
-
-
-- error_extend
-- error_emergency_exit
-- error_source_location
-- error_source_context
-- error_message
-- error_local_variables
-- error_global_variables
-- error_call_stack
-- error_call_chain
-- error_style
-- error_source_line_numbers
-
-
-## file (unix)
-
-**Functions (17):**
-
-
-fclose, feof, fflush, file_mode, file_size, flock, fopen, fread, fseek, ftell, fwrite, is_dir, is_file, perms, read_file, stat, write_file
-
-
-**Commonly used (from examples/tests):**
-
-
-- is_file
-- read_file
-- write_file
-- is_dir
-- fopen
-- fread
-- fclose
-- feof
-- fwrite
-- file_size
-- stat
-- fseek
-
-
-## file (windows)
-
-**Functions (17):**
-
-
-fclose, feof, fflush, file_mode, file_size, flock, fopen, fread, fseek, ftell, fwrite, is_dir, is_file, perms, read_file, stat, write_file
-
-
-**Commonly used (from examples/tests):**
-
-
-- is_file
-- read_file
-- write_file
-- is_dir
-- fopen
-- fread
-- fclose
-- feof
-- fwrite
-- file_size
-- stat
-- fseek
-
-
-## html
-
-**Functions (24):**
-
-
-html_escape, html_unescape, wa, wbody, wdiv, wh1, wh2, wh3, wh4, wh5, whead, wimg, wli, wlink, wol, wp, wpage, wtable, wtbody, wtd, wth, wthead, wtr, wul
-
-
-**Commonly used (from examples/tests):**
-
-
-- wdiv
-- wtr
-- wthead
-- wth
-- wtd
-- wtable
-- wpage
-- wlink
-- wimg
-- whead
-- wbody
-- wa
-
-
-## image
-
-**Functions (22):**
-
-
-svg_circle, svg_def, svg_def_end, svg_desc, svg_ellipse, svg_end, svg_grid, svg_group, svg_group_end, svg_image, svg_line, svg_link, svg_link_end, svg_plot, svg_polygon, svg_polyline, svg_rect, svg_roundrect, svg_square, svg_start, svg_text, svg_title
-
-
-**Commonly used (from examples/tests):**
-
-
-- svg_line
-- svg_title
-- svg_text
-- svg_start
-- svg_square
-- svg_roundrect
-- svg_rect
-- svg_polyline
-- svg_polygon
-- svg_plot
-- svg_link_end
-- svg_link
-
-
-## internal
-
-**Functions (111):**
-
-
-ansi, argc, argv, array_colours, array_format, ast, async_wait_startup, await, bash_versinfo, bash_version, cancel, capture_shell, clear_line, clktck, cmd_version, coproc, cursoroff, cursoron, cursorx, defined, difference, dinfo, drain, dump, dup, echo, enum_all, enum_names, eval, exception_strictness, exec, execpath, expect, exreg, feed, format_stack_trace, func_categories, func_descriptions, func_inputs, func_outputs, funcref, funcs, gdump, get_col, get_cores, get_mem, get_row, has_colour, has_shell, has_term, home, hostname, import_errors, import_has_errors, interpol, interpolate, intersect, is_disjoint, is_subset, is_superset, key, keypress, lang, last, last_err, len, local, lock, log_queue_status, logging_stats, mdump, merge, os, pane_c, pane_h, pane_r, pane_w, panic, permit, pid, powershell_version, ppid, release_id, release_name, release_version, resume, rlen, set_depth, shell_pid, sizeof, symmetric_difference, system, sysvar, term, term_h, term_w, thisfunc, thisref, timeout, tokens, trap, trylock, unlock, unmap, user, utf8supported, varbind, wininfo, winterm, zainfo, zsh_version
-
-
-**Commonly used (from examples/tests):**
-
-
-- len
-- term_w
-- term_h
-- exreg
-- cursoroff
-- keypress
-- cursoron
-- key
-- interpol
-- permit
-- pid
-- execpath
-
-
-## list
-
-**Functions (35):**
-
-
-alltrue, anytrue, append, append_to, avg, col, concat, empty, eqlen, esplit, fieldsort, head, insert, list_bigf, list_bigi, list_bool, list_fill, list_float, list_float32, list_int, list_int64, list_string, max, min, peek, pop, push_front, remove, scan_left, sort, ssort, sum, tail, uniq, zip
-
-
-**Commonly used (from examples/tests):**
-
-
-- append
-- append_to
-- sum
-- min
-- sort
-- max
-- avg
-- list_int
-- fieldsort
-- col
-- tail
-- remove
-
-**Sort by computed key (v1.3.0):** `sort(list, map(.key `#.field`, .reverse true))` pre-computes
-a sort key per element using backtick expressions with `#`, `#.field`, and `$idx`.
-Eliminates decorate/sort/undecorate patterns. Example:
-
-```za
-sort(costs, map(.key `#.price`, .reverse true))
-sort(items, map(.key `#.name`))
-```
-
-
-## math
-
-**Functions (40):**
-
-
-abs, acos, acosh, asin, asinh, atan, atan2, atanh, cos, cosh, deg2rad, dot, e, floor, ibase, ln, ln10, ln2, log10, log2, logn, matmul, numcomma, phi, pi, pow, prec, rad2deg, rand, randf, randf32, round, seed, sin, sinh, tan, tanh, transpose, ubin8, uhex32
-
-
-**Commonly used (from examples/tests):**
-
-
-- rand
-- pi
-- seed
-- abs
-- sin
-- randf
-- cos
-- numcomma
-- logn
-- e
-- deg2rad
-- transpose
-
-
-## metrics
-
-**Functions (7):**
-
-
-metric_add, metric_deregister, metric_enabled, metric_inc, metric_observe, metric_register, metric_set
-
-
-**Commonly used (from examples/tests):**
-
-
-- metric_enabled
-- metric_register
-- metric_inc
-- metric_set
-- metric_observe
-
-
-## network
-
-**Functions (32):**
-
-
-dns_resolve, has_privileges, http_benchmark, http_headers, icmp_ping, icmp_traceroute, net_interfaces, net_interfaces_detailed, netstat, netstat_established, netstat_interface, netstat_listen, netstat_process, netstat_protocol, netstat_protocol_info, netstat_protocols, network_stats, open_files, port_scan, ssl_cert_install_help, ssl_cert_validate, tcp_available, tcp_client, tcp_close, tcp_ping, tcp_receive, tcp_send, tcp_server, tcp_server_accept, tcp_server_stop, tcp_traceroute, traceroute
-
-
-**Commonly used (from examples/tests):**
-
-
-- dns_resolve
-- http_headers
-- tcp_ping
-- port_scan
-- traceroute
-- tcp_server_stop
-- tcp_server
-- tcp_send
-- tcp_close
-- tcp_client
-- tcp_available
-- ssl_cert_validate
-
-
-## notify
-
-**Functions (7):**
-
-
-ev_event, ev_exists, ev_mask, ev_watch, ev_watch_add, ev_watch_close, ev_watch_remove
-
-
-**Commonly used (from examples/tests):**
-
-
-- ev_mask
-- ev_watch_close
-- ev_watch
-- ev_exists
-- ev_event
-
-
-## os
-
-**Functions (46):**
-
-
-can_read, can_write, cd, chmod, chown, chroot, copy, cwd, delete, dir, env, get_env, glob, group_add, group_del, group_info, group_list, group_membership, group_mod, groupname, is_device, is_pipe, is_setgid, is_setuid, is_socket, is_sticky, is_symlink, mkdir, mkdir_p, parent, readlink, rename, set_env, symlink, sync, temp_dir, temp_file, touch, truncate, umask, user_add, user_del, user_info, user_list, user_mod, username
-
-
-**Commonly used (from examples/tests):**
-
-
-- dir
-- set_env
-- get_env
-- delete
-- env
-- username
-- parent
-- groupname
-- cwd
-- can_read
-- is_symlink
-- is_socket
-- mkdir
-- mkdir_p
-- chmod
-- touch
-
-
-## package
-
-**Functions (5):**
-
-
-install, is_installed, service, uninstall, vcmp
-
-
-**Commonly used (from examples/tests):**
-
-
-- is_installed
-- install
-
-
-## pcre
-
-**Functions (3):**
-
-
-reg_filter, reg_match, reg_replace
-
-On Alpine/musl or other builds without PCRE1, see [`docs/alpine`](../alpine/README.md) for a `libpcre2-8` FFI module providing these alternatives (plus UTF, named-group and template-replacement helpers).
-
-
-**Commonly used (from examples/tests):**
-
-
-- reg_replace
-- reg_filter
-- reg_match
-
-
-## smtp
-
 **Functions (13):**
 
-
-email_add_header, email_base64_decode, email_base64_encode, email_extract_addresses, email_get_attachments, email_get_body, email_parse_headers, email_process_template, email_remove_header, email_validate, smtp_send, smtp_send_with_attachments, smtp_send_with_auth
-
-
-**Commonly used (from examples/tests):**
-
-
-- email_parse_headers
-- email_get_body
-- email_get_attachments
-- smtp_send
-- email_validate
-- email_remove_header
-- email_process_template
-- email_extract_addresses
-- email_base64_encode
-- email_base64_decode
-- email_add_header
-
-
-## string
-
-**Functions (59):**
-
-
-addansi, bg256, bgrgb, ccformat, clean, collapse, count, fg256, fgrgb, field, fields, filter, format, get_value, grep, gsub, has_end, has_start, inset, is_utf8, join, keys, levdist, line_add, line_add_after, line_add_before, line_delete, line_filter, line_head, line_match, line_replace, line_tail, lines, literal, log_sanitise, lower, match, next_match, pad, pos, progress_bar, replace, reverse, rvalid, sanitisation, sgrep, split, stripansi, stripcc, stripquotes, strpos, substr, tr, trim, trunc, upper, values, wrap, wrap_text
-
-
-**Commonly used (from examples/tests):**
-
-
-- format
-- tr
-- pad
-- replace
-- join
-- split
-- field
-- match
-- count
-- fields
-- substr
-- fgrgb
-- sgrep
-
-## sum
-
-**Functions (12):**
-
-
-crc32_file, md5sum, md5sum_bytes, md5sum_file, s3sum, sha1sum, sha1sum_file, sha224sum, sha256sum, sha256sum_bytes, sha256sum_file, sha512sum_file
-
-`std::S3SumResult` / `sum::S3SumResult` is the native return struct for `s3sum()`;
-`std::S3SumError` / `sum::S3SumError` contains its error-code enum members.
-
-
-**Commonly used:** (no occurrences found in `eg/` or `za_tests/` for this category in the uploaded tree)
-
-
-## system
-
-**Functions (26):**
-
-
-cpu_info, debug_cpu_files, dio, disk_usage, gw_address, gw_info, gw_interface, iodiff, mem_info, mount_info, net_devices, nio, pgrep, pkill, ps_info, ps_list, ps_map, ps_tree, resource_usage, send_signal, sys_load, sys_resources, top_cpu, top_dio, top_mem, top_nio
-
-
-**Commonly used (from examples/tests):**
-
-
-- sys_resources
-- gw_interface
-- gw_info
-- gw_address
-- cpu_info
-- ps_list
-- ps_info
-- nio
-- net_devices
-- mem_info
-- disk_usage
-- pgrep
-- pkill
-
-
-## tui
-
-**Functions (18):**
-
-
-editor, selector, tui, tui_box, tui_clear, tui_input, tui_menu, tui_new, tui_new_style, tui_pager, tui_progress, tui_progress_reset, tui_radio, tui_screen, tui_table, tui_table_select, tui_template, tui_text
-
-
-**Commonly used (from examples/tests):**
-
-
-- tui_clear
-- tui_screen
-- tui_table
-- tui_text
-- tui_template
-- tui_radio
-- tui_progress_reset
-- tui_progress
-- tui_pager
-- tui_menu
-- tui_input
-
-
-## uuid
-
-**Functions (3):**
-
-
-uuid_generate, uuid_parse, uuid_validate
-
-
-**Commonly used (from examples/tests):**
-
-
-- uuid_generate
-- uuid_validate
-- uuid_parse
-
-
-## web
-
-**Functions (25):**
-
-
-download, web_cache_cleanup_interval, web_cache_enable, web_cache_max_age, web_cache_max_memory, web_cache_max_size, web_cache_purge, web_cache_stats, web_custom, web_display, web_download, web_get, web_gzip_enable, web_head, web_max_clients, web_post, web_raw_send, web_reply, web_reply_file, web_serve_decode, web_serve_log, web_serve_log_throttle, web_serve_path, web_serve_start, web_serve_stop, web_serve_up
-
-
-**Commonly used (from examples/tests):**
-
-
-- web_serve_path
-- web_serve_start
-- web_serve_stop
-- web_get
-- web_serve_up
-- web_serve_decode
-- web_serve_log_throttle
-- web_gzip_enable
-- web_display
-- web_custom
-- web_reply_file
-- web_cache_stats
-- web_cache_max_size
-
-
-## yaml
-
-**Functions (5):**
-
-
-yaml_delete, yaml_get, yaml_marshal, yaml_parse, yaml_set
-
-
-**Commonly used (from examples/tests):**
-
-
-- yaml_parse
-- yaml_marshal
-
-
-## zip
-
-**Functions (7):**
-
-
-zip_add, zip_create, zip_create_from_dir, zip_extract, zip_extract_file, zip_list, zip_remove
-
-
-**Commonly used (from examples/tests):**
-
-
-- zip_create
-- zip_list
-- zip_extract
-- zip_remove
-- zip_extract_file
-- zip_add
+error_call_chain, error_call_stack, error_default_handler, error_emergency_exit,
+error_extend, error_filename, error_global_variables, error_local_variables,
+error_message, error_source_context, error_source_line_numbers, error_source_location,
+error_style
+
+## ffi
+
+**Functions (128):**
+
+c_alloc, c_alloc_array, c_alloc_array_uninit, c_alloc_bytes, c_alloc_floats32,
+c_alloc_floats64, c_alloc_int16s, c_alloc_int32s, c_alloc_int64s, c_alloc_int8s,
+c_alloc_struct, c_alloc_uint16s, c_alloc_uint32s, c_alloc_uint64s, c_alloc_uint8s,
+c_alloc_uninit, c_array_bulk_get_float32, c_array_bulk_get_float64,
+c_array_bulk_get_int16, c_array_bulk_get_int32, c_array_bulk_get_int64,
+c_array_bulk_get_int8, c_array_bulk_get_uint16, c_array_bulk_get_uint32,
+c_array_bulk_get_uint64, c_array_bulk_get_uint8, c_array_bulk_set_float32,
+c_array_bulk_set_float64, c_array_bulk_set_int16, c_array_bulk_set_int32,
+c_array_bulk_set_int64, c_array_bulk_set_int8, c_array_bulk_set_uint16,
+c_array_bulk_set_uint32, c_array_bulk_set_uint64, c_array_bulk_set_uint8,
+c_array_copy_from_c_float32, c_array_copy_from_c_float64, c_array_copy_from_c_int16,
+c_array_copy_from_c_int32, c_array_copy_from_c_int64, c_array_copy_from_c_int8,
+c_array_copy_from_c_uint16, c_array_copy_from_c_uint32, c_array_copy_from_c_uint64,
+c_array_copy_from_c_uint8, c_array_copy_to_c_float32, c_array_copy_to_c_float64,
+c_array_copy_to_c_int16, c_array_copy_to_c_int32, c_array_copy_to_c_int64,
+c_array_copy_to_c_int8, c_array_copy_to_c_uint16, c_array_copy_to_c_uint32,
+c_array_copy_to_c_uint64, c_array_copy_to_c_uint8, c_array_get_float32,
+c_array_get_float64, c_array_get_int16, c_array_get_int32, c_array_get_int64,
+c_array_get_int8, c_array_get_uint16, c_array_get_uint32, c_array_get_uint64,
+c_array_get_uint8, c_array_set_float32, c_array_set_float64, c_array_set_int16,
+c_array_set_int32, c_array_set_int64, c_array_set_int8, c_array_set_uint16,
+c_array_set_uint32, c_array_set_uint64, c_array_set_uint8, c_fclose, c_fopen, c_free,
+c_free_struct, c_get_byte, c_get_byte_at_addr, c_get_double, c_get_double_at_addr,
+c_get_float, c_get_float32, c_get_float32_at_addr, c_get_float_at_addr, c_get_int16,
+c_get_int16_at_addr, c_get_int32, c_get_int32_at_addr, c_get_int64, c_get_int64_at_addr,
+c_get_symbol, c_get_uint16, c_get_uint16_at_addr, c_get_uint32, c_get_uint32_at_addr,
+c_get_uint64, c_get_uint64_at_addr, c_new_string, c_null, c_ptr_is_null, c_ptr_to_int,
+c_ptr_to_string, c_set_byte, c_set_byte_at_addr, c_set_double, c_set_double_at_addr,
+c_set_float, c_set_float32, c_set_float32_at_addr, c_set_float_at_addr, c_set_int16,
+c_set_int16_at_addr, c_set_int32, c_set_int32_at_addr, c_set_int64, c_set_int64_at_addr,
+c_set_string, c_set_uint16, c_set_uint16_at_addr, c_set_uint32, c_set_uint32_at_addr,
+c_set_uint64, c_set_uint64_at_addr, c_unmarshal_struct
+
+## file
+
+**Functions (17):**
+
+fclose, feof, fflush, file_mode, file_size, flock, fopen, fread, fseek, ftell, fwrite,
+is_dir, is_file, perms, read_file, stat, write_file
 
 ## gzip
 
 **Functions (4):**
 
-
 gzip_compress, gzip_compress_bytes, gzip_decompress, gzip_decompress_bytes
 
+## html
 
-**Commonly used (from examples/tests):**
+**Functions (24):**
 
+html_escape, html_unescape, wa, wbody, wdiv, wh1, wh2, wh3, wh4, wh5, whead, wimg, wli,
+wlink, wol, wp, wpage, wtable, wtbody, wtd, wth, wthead, wtr, wul
 
-- gzip_compress
-- gzip_decompress
-- gzip_compress_bytes
-- gzip_decompress_bytes
+## image
+
+**Functions (22):**
+
+svg_circle, svg_def, svg_def_end, svg_desc, svg_ellipse, svg_end, svg_grid, svg_group,
+svg_group_end, svg_image, svg_line, svg_link, svg_link_end, svg_plot, svg_polygon,
+svg_polyline, svg_rect, svg_roundrect, svg_square, svg_start, svg_text, svg_title
+
+## ini
+
+**Functions (17):**
+
+ini_add_key, ini_add_key_with_comment, ini_delete_key, ini_delete_section,
+ini_get_global, ini_get_key, ini_get_section, ini_has_key, ini_insert_section,
+ini_list_keys, ini_meta_update, ini_new_section, ini_read, ini_set_global, ini_set_key,
+ini_set_section, ini_write
+
+## internal
+
+**Functions (97):**
+
+ansi, argc, argv, array_colours, array_format, ast, async_wait_startup, await,
+bash_versinfo, bash_version, cancel, capture_shell, clear_line, clktck, coproc,
+cursoroff, cursoron, cursorx, defined, drain, dump, dup, echo, enum_all, enum_names,
+eval, exec, execpath, expect, exreg, format_stack_trace, func_categories,
+func_descriptions, func_inputs, func_namespace_metadata, func_outputs, funcref, funcs,
+get_col, get_cores, get_mem, get_row, has_colour, has_shell, has_term, home, hostname,
+import_errors, import_has_errors, interpol, key, keypress, lang, last, last_err, len,
+local, lock, log_queue_status, logging_stats, mdump, os, pane_c, pane_h, pane_r, pane_w,
+panic, permit, pid, ppid, release_id, release_name, release_version, resume, rlen,
+set_depth, shell_pid, sizeof, system, sysvar, term, term_h, term_w, thisfunc, thisref,
+timeout, tokens, trap, trylock, unlock, unmap, user, utf8supported, varbind, winterm,
+zainfo, zsh_version
+
+## list
+
+**Functions (34):**
+
+alltrue, anytrue, append, append_to, avg, col, concat, empty, eqlen, esplit, fieldsort,
+head, insert, list_bigf, list_bigi, list_bool, list_fill, list_float, list_int,
+list_int64, list_string, max, min, peek, pop, push_front, remove, scan_left, sort,
+ssort, sum, tail, uniq, zip
+
+## map
+
+**Functions (4):**
+
+difference, intersect, merge, symmetric_difference
+
+## math
+
+**Functions (36):**
+
+abs, acos, acosh, asin, asinh, atan, atan2, atanh, cos, cosh, deg2rad, e, floor, ibase,
+ln, ln10, ln2, log10, log2, logn, numcomma, phi, pi, pow, prec, rad2deg, rand, randf,
+round, seed, sin, sinh, tan, tanh, ubin8, uhex32
+
+## metrics
+
+**Functions (7):**
+
+metric_add, metric_deregister, metric_enabled, metric_inc, metric_observe,
+metric_register, metric_set
+
+## network
+
+**Functions (31):**
+
+dns_resolve, http_benchmark, http_headers, icmp_ping, icmp_traceroute, net_interfaces,
+net_interfaces_detailed, netstat, netstat_established, netstat_interface,
+netstat_listen, netstat_process, netstat_protocol, netstat_protocol_info,
+netstat_protocols, network_stats, open_files, port_scan, ssl_cert_install_help,
+ssl_cert_validate, tcp_available, tcp_client, tcp_close, tcp_ping, tcp_receive,
+tcp_send, tcp_server, tcp_server_accept, tcp_server_stop, tcp_traceroute, traceroute
+
+## notify
+
+**Functions (7):**
+
+ev_event, ev_exists, ev_mask, ev_watch, ev_watch_add, ev_watch_close, ev_watch_remove
+
+## os
+
+**Functions (44):**
+
+can_read, can_write, cd, chmod, chown, chroot, copy, cwd, delete, dir, env, get_env,
+glob, group_add, group_del, group_info, group_list, group_membership, groupname,
+is_device, is_pipe, is_setgid, is_setuid, is_socket, is_sticky, is_symlink, mkdir,
+mkdir_p, parent, readlink, rename, set_env, symlink, sync, temp_dir, temp_file, touch,
+truncate, umask, user_add, user_del, user_info, user_list, username
+
+## package
+
+**Functions (5):**
+
+install, is_installed, service, uninstall, vcmp
+
+## pcre
+
+**Functions (3):**
+
+reg_filter, reg_match, reg_replace
+
+## rt
+
+**Functions (26):**
+
+These functions are namespace-local and are called with the `rt::` prefix.
+
+rt::add, rt::append, rt::clear, rt::close, rt::color_index, rt::color_rgb, rt::create,
+rt::focus, rt::focused, rt::get, rt::invalidate, rt::open, rt::poll, rt::post, rt::put,
+rt::remove, rt::render, rt::resume, rt::set, rt::size, rt::submit, rt::suspend,
+rt::theme_default, rt::theme_from_tui, rt::theme_get, rt::theme_set
+
+## smtp
+
+**Functions (13):**
+
+email_add_header, email_base64_decode, email_base64_encode, email_extract_addresses,
+email_get_attachments, email_get_body, email_parse_headers, email_process_template,
+email_remove_header, email_validate, smtp_send, smtp_send_with_attachments,
+smtp_send_with_auth
+
+## string
+
+**Functions (57):**
+
+addansi, bg256, bgrgb, ccformat, clean, collapse, count, fg256, fgrgb, field, fields,
+filter, format, get_value, grep, gsub, has_end, has_start, inset, is_utf8, join, keys,
+levdist, line_add, line_add_after, line_add_before, line_delete, line_filter, line_head,
+line_match, line_replace, line_tail, lines, literal, lower, match, next_match, pad, pos,
+progress_bar, replace, reverse, rvalid, sgrep, split, stripansi, stripcc, stripquotes,
+strpos, substr, tr, trim, trunc, upper, values, wrap, wrap_text
+
+## sum
+
+**Functions (5):**
+
+md5sum, s3sum, sha1sum, sha224sum, sha256sum
+
+## system
+
+**Functions (21):**
+
+cpu_info, dio, disk_usage, iodiff, mem_info, mount_info, net_devices, nio, pgrep, pkill,
+ps_info, ps_map, ps_tree, resource_usage, send_signal, sys_load, sys_resources, top_cpu,
+top_dio, top_mem, top_nio
+
+## tui
+
+**Functions (18):**
+
+editor, selector, tui, tui_box, tui_clear, tui_input, tui_menu, tui_new, tui_new_style,
+tui_pager, tui_progress, tui_progress_reset, tui_radio, tui_screen, tui_table,
+tui_table_select, tui_template, tui_text
+
+## uuid
+
+**Functions (3):**
+
+uuid_generate, uuid_parse, uuid_validate
+
+## web
+
+**Functions (30):**
+
+download, html_escape, html_unescape, net_interfaces, web_cache_cleanup_interval,
+web_cache_enable, web_cache_max_age, web_cache_max_memory, web_cache_max_size,
+web_cache_purge, web_cache_stats, web_custom, web_display, web_download, web_get,
+web_gzip_enable, web_head, web_max_clients, web_post, web_raw_send, web_reply,
+web_reply_file, web_serve_decode, web_serve_log, web_serve_log_throttle, web_serve_path,
+web_serve_start, web_serve_start_tls, web_serve_stop, web_serve_up
+
+## yaml
+
+**Functions (5):**
+
+yaml_delete, yaml_get, yaml_marshal, yaml_parse, yaml_set
+
+## zip
+
+**Functions (7):**
+
+zip_add, zip_create, zip_create_from_dir, zip_extract, zip_extract_file, zip_list,
+zip_remove
 
 <div style="page-break-after: always;"></div>
 
 # Appendix E — Worked Example Script
 
-This appendix is an annotated walkthrough of the shipped example script `eg/mon`. All claims below are grounded in the script itself, with line references.
+This appendix walks through the `eg/mon` example script, showing how its display and system-inspection features are put together.
 
 ## E.1 What `eg/mon` is
 
-The file identifies itself as a test/diagnostic script: it describes itself as a "Test script for za" and says it displays "key system resource information" in a summary view (lines 3–9).
+The file identifies itself as a test/diagnostic script: it describes itself as a "Test script for za" and says it displays "key system resource information" in a summary view.
 
 ## E.2 Core drawing primitives
 
 Before it gathers any system information, the script defines a small set of terminal-drawing helpers.
 
-`clear(lstart,lend,column)` clears a range of lines by calling `clear_line` in a counted loop (lines 15–19).
+`clear(lstart,lend,column)` clears a range of lines by calling `clear_line` in a counted loop.
 
-`header(t)` draws a coloured underline across the pane width, then prints a title at the top (lines 21–28). You can see it iterating from 0 to `pane_w()-2` and printing a coloured underscore (lines 23–25).
+`header(t)` draws a coloured underline across the pane width, then prints a title at the top. You can see it iterating from 0 to `pane_w()-2` and printing a coloured underscore.
 
 ### Vertical and horizontal bars
 
 The script implements its own bar widgets using block characters.
 
-- `vbar(...)` draws a vertical bar for a percentage value, with optional label rendering (lines 30–71). It computes unit size `us = vsize / 100f` and uses that to derive the filled height (lines 45–48).
+- `vbar(...)` draws a vertical bar for a percentage value, with optional label rendering. It computes unit size `us = vsize / 100f` and uses that to derive the filled height.
 
-- `chart(...)` draws a series of vertical bars by calling `vbar` for each value in `series` (lines 74–82). Notice that it derives a per-bar colour by substituting into a template string and evaluating it (line 76).
+- `chart(...)` draws a series of vertical bars by calling `vbar` for each value in `series`. Notice that it derives a per-bar colour by substituting into a template string and evaluating it.
 
-- `bar(...)` draws a horizontal progress bar using partial block characters for quarter steps (lines 84–102).
+- `bar(...)` draws a horizontal progress bar using partial block characters for quarter steps.
 
 ## E.3 Small utility helpers
 
 Several short helpers support later panes:
 
-- `interface_ip(ip_in)` scans `net_devices()` and returns the first IP address of the matching interface name (lines 104–109).
+- `interface_ip(ip_in)` scans `net_devices()` and returns the first IP address of the matching interface name.
 
-- `negreg(inp,matcher)` filters out lines that match a pattern using `continue if match(...)` (lines 111–118).
+- `negreg(inp,matcher)` filters out lines that match a pattern using `continue if match(...)`.
 
-- `shorten(s,l)` truncates long strings and uses an ellipsis if UTF‑8 is supported (lines 126–129).
+- `shorten(s,l)` truncates long strings and uses an ellipsis if UTF‑8 is supported.
 
 ## E.4 Built-in unit test embedded in the script
 
 `eg/mon` includes a small unit test section:
 
-- `logging testfile "mon.test.out"` sets a test log file (line 120).
+- `logging testfile "mon.test.out"` sets a test log file.
 
-- A `test ... et` block named `"fn_ip"` asserts that the loopback interface IP starts with `127.0.0.` (lines 121–124).
+- A `test ... et` block named `"fn_ip"` asserts that the loopback interface IP starts with `127.0.0.`.
 
 ## E.5 Environment pane (`showEnv`)
 
-`showEnv()` selects the `envs` pane, redraws its line colour, prints a header, clears a region, and prints system facts such as hostname, user, OS, locale, and distribution information (lines 131–149).
+`showEnv()` selects the `envs` pane, redraws its line colour, prints a header, clears a region, and prints system facts such as hostname, user, OS, locale, and distribution information.
 
-A small OS-specific clause is shown via `case os()` where it prints the bash version only for Linux (lines 145–148).
+A small OS-specific clause is shown via `case os()` where it prints the bash version only for Linux.
 
 ## E.6 Files/inodes pane (`showFiles`)
 
-`showFiles()` is guarded to avoid Windows terminal mode: it runs only when `!winterm()` (lines 155–185).
+`showFiles()` is guarded to avoid Windows terminal mode: it runs only when `!winterm()`.
 
-It reads Linux kernel counters directly from `/proc` using `$in` (lines 160–162), then parses them using string helpers such as `field`, `tr`, and `as_float` (lines 171–183).
+It reads Linux kernel counters directly from `/proc` using `$in`, then parses them using string helpers such as `field`, `tr`, and `as_float`.
 
-If either `/proc/sys/fs/file-nr` or `/proc/sys/fs/inode-nr` could not be read, it returns early (line 163).
+If either `/proc/sys/fs/file-nr` or `/proc/sys/fs/inode-nr` could not be read, it returns early.
 
 ## E.7 Memory pane (`showMem`)
 
 `showMem()` shows two important things:
 
-First, it gathers memory information from **built-in calls**: it calls `mem_info()` (line 216) and `sys_resources()` (line 252), then pulls named fields such as `MemoryTotal`, `MemoryFree`, `MemoryCached`, `SwapFree`, and `SwapTotal` (lines 253–259).
+First, it gathers memory information from **built-in calls**: it calls `mem_info()` and `sys_resources()`, then pulls named fields such as `MemoryTotal`, `MemoryFree`, `MemoryCached`, `SwapFree`, and `SwapTotal`.
 
-Second, it optionally computes "slab" usage details when it has privileges (`access`) (lines 210–212, 290–313). It iterates `mem_detailed.Slab` and derives MB sizes from object counts and sizes (lines 224–228), then sorts via `fieldsort` (line 237).
+Second, it optionally computes "slab" usage details when it has privileges (`access`). It iterates `mem_detailed.Slab` and derives MB sizes from object counts and sizes, then sorts via `fieldsort`.
 
-For display, it uses `mdisplay(...)` which draws a bar and prints a compact size using `smallprint` (lines 189–199, 270–281).
+For display, it uses `mdisplay(...)` which draws a bar and prints a compact size using `smallprint`.
 
-It also displays Za’s own memory usage via `get_mem().alloc` and `get_mem().system` (lines 283–287).
+It also displays Za’s own memory usage via `get_mem().alloc` and `get_mem().system`.
 
 ## E.8 Process pane (`showProcs`)
 
-`showProcs(ct, uptime)` calls `ps_list(map(.include_cmdline true))` to obtain process info (line 324).
+`showProcs(ct, uptime)` calls `ps_list(map(.include_cmdline true))` to obtain process info.
 
-It builds `proc_list` as a map keyed by PID, storing a small array of derived metrics including computed CPU percentages (lines 326–352).
+It builds `proc_list` as a map keyed by PID, storing a small array of derived metrics including computed CPU percentages.
 
-To present the "top" entries, it serialises rows into a string (`shellout`), sorts with `fieldsort(..., "n", true)` and takes lines (`lines(":17")`) before applying `uniq` (lines 358–365).
+To present the "top" entries, it serialises rows into a string (`shellout`), sorts with `fieldsort(..., "n", true)` and takes lines (`lines(":17")`) before applying `uniq`.
 
-The display loop uses `fields(p," ")` and the resulting `F[...]` fields for formatted printing. It supports filtering with a regex against `proc_filter` (lines 374–387).
+The display loop uses `fields(p," ")` and the resulting `F[...]` fields for formatted printing. It supports filtering with a regex against `proc_filter`.
 
 ## E.9 CPU pane (`showCpu`)
 
-`showCpu(...)` pulls per-core usage from `cpu_info().Usage["cores"]` (line 424) and uses `prev`/`diff` maps to compute deltas over time (lines 427–451).
+`showCpu(...)` pulls per-core usage from `cpu_info().Usage["cores"]` and uses `prev`/`diff` maps to compute deltas over time.
 
-If the script is still in its initial warm-up period (`sample_start_in-->0`), it prints a message and returns the updated counter (lines 453–457).
+If the script is still in its initial warm-up period (`sample_start_in-->0`), it prints a message and returns the updated counter.
 
-Core names are sorted alphanumerically (`cpuinfo.keys.sort(map(.alphanumeric true))`, line 460).
+Core names are sorted alphanumerically (`cpuinfo.keys.sort(map(.alphanumeric true))`).
 
 The pane can show:
-- detailed per-activity counters (lines 472–481),
-- a coloured bar row built from repeated activity glyphs (lines 483–497),
-- and an optional totals column (lines 499–506).
+- detailed per-activity counters,
+- a coloured bar row built from repeated activity glyphs,
+- and an optional totals column.
 
 ## E.10 Disk pane (`showHdd`)
 
-`showHdd()` uses `disk_usage()` directly (line 521). It then filters out unwanted devices using regex conditions under a `case os()` block and continues early for skipped entries (lines 534–542).
+`showHdd()` uses `disk_usage()` directly. It then filters out unwanted devices using regex conditions under a `case os()` block and continues early for skipped entries.
 
-It assembles a sortable list of anonymous structs containing `usage_pct` from the `usage_percent` field and the mounted path (lines 543–552).
+It assembles a sortable list of anonymous structs containing `usage_pct` from the `usage_percent` field and the mounted path.
 
-It sorts with `ssort(sorted_disks, "usage_pct", false)` (line 555) and prints a limited number of rows (lines 557–582).
+It sorts with `ssort(sorted_disks, "usage_pct", false)` and prints a limited number of rows.
 
-Sizes are formatted using the local `hobbitsize(...)` helper (lines 399–404) and strings are truncated with `shorten(...)` (lines 126–129, 576–579).
+Sizes are formatted using the local `hobbitsize(...)` helper and strings are truncated with `shorten(...)`.
 
 ## E.11 Network pane (`showNet`)
 
-`showNet(...)` selects the network pane, prints the chosen interface and its IP, then scans `nio()` for that interface (lines 586–598).
+`showNet(...)` selects the network pane, prints the chosen interface and its IP, then scans `nio()` for that interface.
 
-It keeps previous byte counters (`prev_rbytes`, `prev_tbytes`) and maintains history lists `rblist` and `tblist` by shifting and appending new deltas (lines 610–619).
+It keeps previous byte counters (`prev_rbytes`, `prev_tbytes`) and maintains history lists `rblist` and `tblist` by shifting and appending new deltas.
 
-The charts are plotted by mapping the history list through an expression string using `->` and then converting to integers with `.list_int` (lines 628–629). The expression clamps values with `[0f:100f]` inside the string.
+The charts are plotted by mapping the history list through an expression string using `->` and then converting to integers with `.list_int`. The expression clamps values with `[0f:100f]` inside the string.
 
-Finally it prints averaged RX/TX rates using `humansize(...)` scaled by the sampling timeout (lines 635–641).
+Finally it prints averaged RX/TX rates using `humansize(...)` scaled by the sampling timeout.
 
 ## E.12 Pane layout (`redef_layout`)
 
-`redef_layout(cpu_count,pfilter)` defines the pane grid using repeated `pane define` calls (lines 647–659).
+`redef_layout(cpu_count,pfilter)` defines the pane grid using repeated `pane define` calls.
 
-It also initialises the network history lists to a fixed length (`net_sample_count = 40`, lines 660–668) and draws an origin line for the network chart using a UTF‑8 glyph when supported (lines 672–681).
+It also initialises the network history lists to a fixed length (`net_sample_count = 40`) and draws an origin line for the network chart using a UTF‑8 glyph when supported.
 
 ## E.13 Main loop and key handling
 
-The script exits early if there is no output channel (`term_h()==-1`, line 690).
+The script exits early if there is no output channel (`term_h()==-1`).
 
-It sets up timing (`key_timeout=1000`, lines 695–697), determines the gateway interface (`gw_interface()`, line 701), and detects privilege level (`access=has_privileges()`, line 716).
+It sets up timing (`key_timeout=1000`), determines the gateway interface (`gw_interface()`), and detects privilege level (`access=has_privileges()`).
 
-It computes CPU tick rate via `clktck()` and aborts if unavailable (lines 706–709).
+It computes CPU tick rate via `clktck()` and aborts if unavailable.
 
-Panes are created by calling `redef_layout(cpu_count,pfilter)` after discovering core count (`get_cores()`, lines 721–728).
+Panes are created by calling `redef_layout(cpu_count,pfilter)` after discovering core count (`get_cores()`).
 
-Inside the main `while !quit` loop (line 752), it redraws on window changes, captures uptime (`sys_resources().Uptime`, line 765), and calls the pane renderers (lines 768–774).
+Inside the main `while !quit` loop, it redraws on window changes, captures uptime (`sys_resources().Uptime`), and calls the pane renderers.
 
-The bottom status line prints a human date (`date_human(...)`) and frame time based on `epoch_nano_time()` deltas (lines 783–795).
+The bottom status line prints a human date (`date_human(...)`) and frame time based on `epoch_nano_time()` deltas.
 
-User input is handled with `keypress(key_timeout)` and a `case char(k)` dispatch (lines 798–834). It supports changing interface (`i`), process filter (`f`), timeout (`t`), toggling CPU sections (`D`, `B`, `T`), help (`h`), quit (`q`), and redraw on Ctrl‑L (`k==12`) (lines 800–834).
+User input is handled with `keypress(key_timeout)` and a `case char(k)` dispatch. It supports changing interface (`i`), process filter (`f`), timeout (`t`), toggling CPU sections (`D`, `B`, `T`), help (`h`), quit (`q`), and redraw on Ctrl‑L (`k==12`).
 
-On exit it restores terminal state and turns the cursor back on (lines 841–844).
+On exit it restores terminal state and turns the cursor back on.
 
-
-# Appendix F — C Library Imports (FFI) (v1.2.2+)
+# Appendix F — C Library Imports (FFI)
 
 ## F.1 Introduction and Use Cases
 
@@ -6100,7 +5587,7 @@ Za's Foreign Function Interface (FFI) is an experimental feature that enables di
 - Shell commands are simpler and sufficient for the task
 - The overhead of C interop outweighs benefits
 
-**Platform support:** FFI is fully supported on Unix/Linux/BSD systems via libffi (`dlopen`/`dlsym`) and on Windows (`load library`/`GetProcAddress`). The feature requires CGO and is disabled in no-FFI builds.
+**Platform support:** FFI is available on Unix/Linux/BSD and Windows in builds with cgo and libffi support. Minimal/no-FFI builds disable it.
 
 ## F.2 Loading Libraries with MODULE
 
@@ -6226,23 +5713,23 @@ The AUTO clause parses C headers and extracts:
 
 5. **Enum definitions** (single-line or multiline):
 
-   ```c
-   enum Status {
-       OK = 0,
-       ERROR = -1,
-       PENDING = 100
-   };
-   ```
+```c
+enum Status {
+    OK = 0,
+    ERROR = -1,
+    PENDING = 100
+};
+```
 
 6. **Function signatures** (auto-generates LIB declarations):
 
-   ```c
-   size_t strlen(const char *s);
-   void *malloc(size_t size);
-   int printf(const char *format, ...);
-   BGD_DECLARE(gdImagePtr) gdImageCreateTrueColor(int sx, int sy);
-   __declspec(dllexport) void exported_function(void);
-   ```
+```c
+size_t strlen(const char *s);
+void *malloc(size_t size);
+int printf(const char *format, ...);
+BGD_DECLARE(gdImagePtr) gdImageCreateTrueColor(int sx, int sy);
+__declspec(dllexport) void exported_function(void);
+```
 
    - Supports simple and pointer return types
    - Supports multiline declarations
@@ -6253,11 +5740,11 @@ The AUTO clause parses C headers and extracts:
 
 7. **Constants referencing earlier constants**:
 
-   ```c
-   #define BASE_SIZE 1024
-   #define BUFFER_SIZE (BASE_SIZE * 2)      // Works! = 2048
-   #define LARGE_BUFFER (BUFFER_SIZE * 4)   // Works! = 8192
-   ```
+```c
+#define BASE_SIZE 1024
+#define BUFFER_SIZE (BASE_SIZE * 2)      // Works! = 2048
+#define LARGE_BUFFER (BUFFER_SIZE * 4)   // Works! = 8192
+```
 
    - Supports chained references (A → B → C)
    - Limitation: Forward references not supported (constants must be defined in order)
@@ -6265,11 +5752,11 @@ The AUTO clause parses C headers and extracts:
 
 8. **Typedef declarations**:
 
-   ```c
-   typedef unsigned int uint32_t;
-   typedef struct Point { int x, y; } Point;
-   typedef Point* PointPtr;
-   ```
+```c
+typedef unsigned int uint32_t;
+typedef struct Point { int x, y; } Point;
+typedef Point* PointPtr;
+```
 
    - Simple type aliases
    - Typedef chains (multi-level resolution)
@@ -6282,24 +5769,24 @@ The AUTO clause parses C headers and extracts:
 
 9. **Preprocessor conditionals** (platform-aware parsing):
 
-   ```c
-   #ifdef __linux__
-     #define BUFFER_SIZE 2048
-     int linux_only_func(void);
-   #endif
+```c
+#ifdef __linux__
+  #define BUFFER_SIZE 2048
+  int linux_only_func(void);
+#endif
 
-   #ifndef __WINDOWS__
-     #define UNIX_FLAG 1
-   #endif
+#ifndef __WINDOWS__
+  #define UNIX_FLAG 1
+#endif
 
-   #if defined(__LP64__) && VERSION > 1
-     typedef unsigned long size_t;  // 64-bit
-   #elif VERSION == 1
-     typedef unsigned int size_t;   // 32-bit legacy
-   #else
-     typedef unsigned short size_t;  // 16-bit
-   #endif
-   ```
+#if defined(__LP64__) && VERSION > 1
+  typedef unsigned long size_t;  // 64-bit
+#elif VERSION == 1
+  typedef unsigned int size_t;   // 32-bit legacy
+#else
+  typedef unsigned short size_t;  // 16-bit
+#endif
+```
 
    - Supported directives: `#ifdef`, `#ifndef`, `#if`, `#elif`, `#else`, `#endif`, `#define`, `#include`
    - **`#if` and `#elif`** with full expression evaluation:
@@ -6322,7 +5809,6 @@ The AUTO clause parses C headers and extracts:
    - Inactive blocks automatically skipped (not parsed)
    - Enables parsing real system headers (stdio.h, stdlib.h, sys/types.h)
    - Debug output: Set `ZA_DEBUG_AUTO=1` to see condition evaluation
-   - **Note**: Macro names prefixed internally to avoid Za keyword conflicts (e.g., VERSION)
    - **Note**: C literal prefixes preserved during evaluation (`L'x'`, `u'x'`, `U'x'`, `u8"str"`)
 
 10. **Struct definitions** (automatically registered as Za types):
@@ -6337,17 +5823,14 @@ The AUTO clause parses C headers and extracts:
        uint8_t rgb[3];
        char name[32];
    } Color;
-   ```
+```
 
-   - C structs automatically registered in Za's `structmaps`
-   - Supports VAR declarations: `var p Point`, `var c mylib::Color`
-   - **VAR-declared AUTO structs are Go structs** - use **dot notation** to access fields
-   - **Struct instantiation** uses Za syntax: `color_t(.rgb [255, 128, 64], .alpha 200)`
-   - Can be received from C functions (by value or pointer) - returns as Za map
-   - Can be passed to C functions (marshaled automatically)
-   - Array fields fully supported in both instantiation and marshaling
-   - Field names work in both lowercase and capitalized forms
-   - See test: `za_tests/test_auto_struct*.za`
+   - C structs found in headers can be declared with `var` (`var p Point`,
+     `var c mylib::Color`) and accessed with dot notation.
+   - Construct values with Za syntax: `color_t(.rgb [255, 128, 64], .alpha 200)`.
+   - Structs can be passed to C functions and returned from them as Za maps.
+   - Fixed-size array fields are supported in both construction and marshaling.
+   - Field names accept lowercase or capitalized forms.
 
 11. **Numeric type coercion** (comparison operators):
 
@@ -6359,22 +5842,22 @@ The AUTO clause parses C headers and extracts:
 
 12. **wchar_t support** (platform-aware implicit type alias):
 
-    ```c
-    // C header
-    int get_wchar_size(void);
-    wchar_t wchar_echo(wchar_t c);
-    void wchar_fill_array(wchar_t *arr, int len);
-    ```
+```c
+// C header
+int get_wchar_size(void);
+wchar_t wchar_echo(wchar_t c);
+void wchar_fill_array(wchar_t *arr, int len);
+```
 
-    ```za
-    # Za code - wchar_t automatically mapped
-    module "./libtest.so" as tw auto "./test.h"
-    use +tw
+```za
+# Za code - wchar_t automatically mapped
+module "./libtest.so" as tw auto "./test.h"
+use +tw
 
-    size = get_wchar_size()    # Returns 4 on Linux, 2 on Windows
-    result = wchar_echo(65)    # wchar_t as value → uint16/uint32
-    wchar_fill_array(ptr, 5)   # wchar_t* as pointer → CPointer
-    ```
+size = get_wchar_size()    # Returns 4 on Linux, 2 on Windows
+result = wchar_echo(65)    # wchar_t as value → uint16/uint32
+wchar_fill_array(ptr, 5)   # wchar_t* as pointer → CPointer
+```
 
     **How it works:**
 
@@ -6388,10 +5871,12 @@ The AUTO clause parses C headers and extracts:
     - Transparent to Za code - just pass/receive as integers
 
     **Compatible with typedefs:**
-    ```c
-    typedef wchar_t WCHAR;
-    typedef WCHAR* LPWSTR;
-    ```
+
+```c
+typedef wchar_t WCHAR;
+typedef WCHAR* LPWSTR;
+```
+
     Already handled by existing typedef resolution (item 8 above).
 
     **Use cases:**
@@ -6402,13 +5887,13 @@ The AUTO clause parses C headers and extracts:
     - POSIX wcs* functions (wcslen, wcscpy, etc.)
     - Windows wide character APIs (16-bit `wchar_t` on Windows, detected at runtime)
 
-13. **Function pointer typedefs** (v1.2.2+):
+13. **Function pointer typedefs**:
 
-   ```c
-   typedef int (*compare_t)(const void*, const void*);
-   typedef void (*callback_t)(int signal);
-   typedef double (*math_func_t)(double);
-   ```
+```c
+typedef int (*compare_t)(const void*, const void*);
+typedef void (*callback_t)(int signal);
+typedef double (*math_func_t)(double);
+```
 
    - Parses function pointer signatures from typedef declarations
    - Stores signature metadata (parameter types, return type)
@@ -6417,19 +5902,19 @@ The AUTO clause parses C headers and extracts:
    - Module-scoped (isolated per library alias)
    - See F.12 "Calling Function Pointers" for usage examples
 
-14. **Function pointer fields in structs and unions** (v1.2.2+):
+14. **Function pointer fields in structs and unions**:
 
-   ```c
-   typedef struct {
-       int (*callback)(void*);
-       void (*cleanup)(void);
-   } Handler;
+```c
+typedef struct {
+    int (*callback)(void*);
+    void (*cleanup)(void);
+} Handler;
 
-   typedef union {
-       int (*compare)(int, int);
-       void (*action)(void);
-   } FuncUnion;
-   ```
+typedef union {
+    int (*compare)(int, int);
+    void (*action)(void);
+} FuncUnion;
+```
 
    - Parses function pointer field declarations like `int (*callback)(void*)`
    - Stores signature metadata for type-safe access
@@ -6497,6 +5982,7 @@ endif
 AUTO automatically parses function prototypes from headers and generates LIB declarations, eliminating manual function signature declarations.
 
 **Without AUTO:**
+
 ```za
 module "libc.so.6" as c
 use +c
@@ -6511,6 +5997,7 @@ len = strlen("hello")  # Requires manual LIB declaration above
 ```
 
 **With AUTO:**
+
 ```za
 module "libgd.so" as gd auto
 use +gd
@@ -6564,8 +6051,8 @@ Many C libraries use declaration macros to wrap function signatures with platfor
 **Examples of declaration macros:**
 
 | Library | Macro | Definition | Used For |
-|---------|-------|------------|----------|
-| libgd   | `BGD_DECLARE(type)` | Expands to platform-specific export qualifiers | Export control on different platforms |
+| --- | --- | --- | --- |
+| libgd | `BGD_DECLARE(type)` | Expands to platform-specific export qualifiers | Export control on different platforms |
 | Windows | `__declspec(dllexport)` | Windows DLL export decorator | DLL symbol visibility |
 | GCC/POSIX | `__attribute__((visibility(...)))` | Visibility control | Symbol visibility management |
 | POSIX | `WINAPI`, `__stdcall` | Calling conventions | Function calling convention specifiers |
@@ -6579,14 +6066,16 @@ BGD_DECLARE(gdImagePtr) gdImageCreateTrueColor(int sx, int sy);
 ```
 
 Without expansion, Za would see this as:
-```
+
+```text
 gdImageCreateTrueColor(...) -> void    # WRONG: No visible return type!
 ```
 
 **Solution with AUTO (macro expansion enabled):**
 
 Za automatically expands the `BGD_DECLARE` macro, then correctly parses:
-```
+
+```text
 gdImageCreateTrueColor(...) -> void*<gdImagePtr*>   # CORRECT: Pointer return type identified
 ```
 
@@ -6627,7 +6116,7 @@ If AUTO cannot find or parse headers:
 - Module still loads successfully
 - Functions remain accessible (constants unavailable)
 
-```
+```text
 Warning: failed to parse headers for png: header file not found
   Searched: /usr/include/png.h, /usr/local/include/png.h, ...
   Hint: Specify explicit path: module "libpng.so" as png auto "/path/to/png.h"
@@ -6715,6 +6204,7 @@ gdImageDestroy(image)
 C functions require explicit type declarations using the `LIB` keyword. This tells Za how to marshal arguments and return values.
 
 **Syntax:**
+
 ```za
 lib namespace::function_name(param1:type1, param2:type2, ...) -> return_type
 ```
@@ -6747,10 +6237,10 @@ lib namespace::function_name(param1:type1, param2:type2, ...) -> return_type
 - `void` - Return type only (function returns nothing)
 - `bool` - C boolean type
 - `struct<TypeName>` - Struct passed by value
-- `struct TypeName` (v1.2.2+) - C-style syntax, auto-converted to `struct<TypeName>`
-- `struct TypeName *` (v1.2.2+) - C-style pointer, auto-converted to `pointer`
+- `struct TypeName` - C-style syntax, auto-converted to `struct<TypeName>`
+- `struct TypeName *` - C-style pointer, auto-converted to `pointer`
 
-**Array types (v1.2.2+):**
+**Array types:**
 
 - `[]int` - C pointer to int array (int*)
 - `[]float64` - C pointer to double array (double*)
@@ -6814,7 +6304,7 @@ lib gd::gdImageCreate(width:int, height:int) -> pointer
 lib gd::gdImageColorAllocate(im:pointer, r:int, g:int, b:int) -> int
 lib gd::gdImageDestroy(im:pointer) -> void
 
-# Array parameters (v1.2.2+) - automatic conversion to C pointers
+# Array parameters - automatic conversion to C pointers
 lib arr::sum_int_array(data:[]int, len:int) -> int
 lib arr::average_float_array(values:[]float64, len:int) -> double
 lib arr::double_int_array(data:mut []int, len:int) -> void
@@ -6822,6 +6312,7 @@ lib arr::fill_sequence(arr:mut []int, len:int, start:int) -> void
 ```
 
 **Variadic functions** (experimental):
+
 ```za
 # Functions with variable arguments
 lib c::printf(fmt:string, ...args) -> int
@@ -6829,7 +6320,7 @@ lib c::printf(fmt:string, ...args) -> int
 
 **Optional return types:** Functions that perform side effects without returning meaningful values use `-> void`.
 
-## F.4.4 Arrays as Function Parameters (v1.2.2+)
+## F.4.4 Arrays as Function Parameters
 
 Za automatically converts Za arrays to C pointers when passing them to C functions. This eliminates the need for verbose manual memory allocation patterns like `c_alloc()` and `c_set_byte()`.
 
@@ -6952,7 +6443,7 @@ result = lib::process(large, 100000)  # Automatically allocated and managed
 
 ## F.4.5 Passing Structs by Reference with `mut`
 
-The `mut` keyword allows passing VAR-declared structs by reference to C functions, enabling C code to modify struct fields in place. This is the preferred method for "out parameters" with AUTO-registered structs (available in v1.2.2+).
+The `mut` keyword allows passing VAR-declared structs by reference to C functions, enabling C code to modify struct fields in place. This is the preferred method for "out parameters" with AUTO-registered structs.
 
 #### Basic Usage
 
@@ -7057,30 +6548,19 @@ blue = alloc_colour(0, 0, 255)
 #### Requirements
 
 - Struct type must be registered via `AUTO` header parsing
-- Struct fields accessed with dot notation (Go struct semantics)
+- Struct fields are accessed with dot notation
 - C function signature must accept pointer (not by-value)
 
-#### Technical Details
-
-When you use `mut structname`:
-
-1. Za passes a pointer to the Go struct's memory
-2. C function writes directly to that memory
-3. No marshaling/unmarshaling overhead
-4. Changes are immediately visible in Za
-
-This is more efficient than manual marshaling which requires:
-
-- Memory allocation in C heap
-- Copy from C memory to Za memory (unmarshal)
-- Explicit memory deallocation
+When you use `mut structname`, C updates the struct in place and the changes
+are immediately visible in Za. This avoids manual heap allocation, copying, and
+deallocation.
 
 #### Related Sections
 
 - **F.3.10**: AUTO struct registration from headers
 - **F.10.2**: Struct marshaling reference (alternative approach)
 
-## F.4.6 Global Variable Fallback for `mut` Parameters (v1.2.2+)
+## F.4.6 Global Variable Fallback for `mut` Parameters
 
 When using the `mut` keyword to pass a variable to a C function, Za now checks both local and global scopes for the variable. If a local variable with the given name doesn't exist, Za will look for a global variable with the same identifier.
 
@@ -7151,7 +6631,7 @@ Global variable updates via `mut` parameters are protected with locks to ensure 
 - Function semantics require explicit parameter passing
 - You want to avoid implicit global state changes
 
-## F.4.7 Output Parameter Declaration: `var name mut` (v1.2.2+)
+## F.4.7 Output Parameter Declaration: `var name mut`
 
 The `var name mut` syntax declares variables with unknown types that will be determined by the result of FFI calls. This is useful for receiving opaque pointers and complex types from C functions without pre-declaring their types.
 
@@ -7179,6 +6659,7 @@ println buffer[0]  # 200
 This syntax is specifically for declaring output parameters that will receive their type and initial value from C functions. Use it when:
 
 1. **Opaque pointers from C** - You receive a pointer to an unknown struct type:
+
 ```za
 var font mut
 # FreeType function fills the font pointer - type unknown until call
@@ -7187,6 +6668,7 @@ arr::create_font(mut font, "/path/to/font.ttf")
 ```
 
 2. **Complex C types** - You need to receive struct/union types without pre-declaring them:
+
 ```za
 var result mut
 # C function writes struct data to result parameter
@@ -7195,6 +6677,7 @@ my_lib::get_struct_data(mut result)
 ```
 
 3. **When type is truly unknown** - C function returns data with type determined at runtime:
+
 ```za
 var data mut
 # C function determines what data structure to create
@@ -7218,7 +6701,7 @@ When a `mut`-declared variable is used as an output parameter (`mut varname`):
 Supported return types are automatically determined:
 
 | C Return Type | Za Type | IKind |
-|---|---|---|
+| --- | --- | --- |
 | `int` | `int` | `kint` |
 | `int[]` | `[]int` | `ksint` |
 | `float64` | `float` | `kfloat` |
@@ -7303,7 +6786,7 @@ endif
 ### Advantages Over Manual Marshaling
 
 | Aspect | `var mut` | Manual Marshaling |
-|---|---|---|
+| --- | --- | --- |
 | Syntax | Simple: `var x mut` | Complex: `c_alloc()` + setup |
 | Type declaration | Automatic | Manual via `c_unmarshal_struct()` |
 | Memory management | Automatic | Manual: `c_alloc()` + `c_free()` |
@@ -7324,6 +6807,7 @@ Once declared with `LIB`, C functions are called using `namespace::function(args
 6. Current namespace / main:: (global namespace) fallback
 
 **With namespace qualifier:** Za calls the explicitly specified version:
+
 ```za
 c::strlen(str)     # Always calls libc version
 strlen(str)        # Calls libc version if c is in USE chain and LIB is declared
@@ -7377,6 +6861,7 @@ The memory access functions (`c_get_uint32`, `c_get_int32`, etc.) require a `CPo
 ### The Problem and Solution
 
 **The Problem:**
+
 ```za
 # Opaque pointer returned as int64 (from FreeType library)
 library_handle = FT_Init_FreeType(mut ft_library)  # Returns int64
@@ -7502,6 +6987,7 @@ endfor
 ### Common Access Patterns
 
 **Pattern 1: Nested struct access**
+
 ```za
 # Get address of nested struct field
 nested_address = opaque_ptr + offset_to_nested_struct
@@ -7511,12 +6997,14 @@ value = c_get_uint32_at_addr(nested_address, field_offset)
 ```
 
 **Pattern 2: Array element access**
+
 ```za
 # Array of int32 at opaque_address, get element 5
 element_5 = c_get_int32_at_addr(opaque_address, 5 * 4)  # 4 bytes per int32
 ```
 
 **Pattern 3: Chain of pointers**
+
 ```za
 # Read pointer field from opaque struct
 pointer_field = c_get_int64_at_addr(opaque_address, pointer_offset)
@@ -8015,7 +7503,7 @@ println "File size:", stats.st_size
 c_free_struct(statbuf)
 ```
 
-## Function Pointer Operations (v1.2.2+)
+## Function Pointer Operations
 
 Za provides functions for working with C function pointers, enabling callbacks from C libraries like qsort comparators, signal handlers, and event-driven libraries.
 
@@ -8076,7 +7564,7 @@ end
 **Error handling:**
 - Returns error if pointer is null
 - Validates argument count against signature
-- Checks type compatibility through libffi
+- Validates type compatibility against the signature
 
 **Use with AUTO-parsed function pointer typedefs:** When AUTO parses typedef declarations like `typedef int (*compare_t)(const void*, const void*)`, the type information is registered and can be used with these functions.
 
@@ -8115,7 +7603,8 @@ help plugin
 ```
 
 **Output:**
-```
+
+```text
 Loaded C libraries:
   m -> /usr/lib/libm.so.6 (45 symbols)
   c -> /usr/lib/libc.so.6 (200 symbols)
@@ -8131,7 +7620,8 @@ help plugin m
 ```
 
 **Output:**
-```
+
+```text
 C Library: m
 Symbols found: 45
 
@@ -8157,7 +7647,8 @@ help plugin find strlen
 ```
 
 **Output:**
-```
+
+```text
 Searching for function: strlen
 
 Found in 1 library:
@@ -8177,6 +7668,7 @@ For more details:
 ```
 
 **Namespaced search:**
+
 ```za
 help plugin find c::strlen
 help plugin find glib::g_malloc
@@ -8195,7 +7687,7 @@ help plugin pth
 
 **Output:**
 
-```
+```text
 C Library: pth
 Path: /usr/include/pthread.h
 Symbols found: 89
@@ -8222,7 +7714,7 @@ Functions:
 **Macro status indicators:**
 
 | Symbol | Color | Meaning |
-|--------|-------|---------|
+| --- | --- | --- |
 | `✓` | Green | Successfully evaluated - value available as constant |
 | `○` | Gray | Skipped - filtered out (references system macros, contains type keywords, etc.) |
 | `✗` | Red | Evaluation failed - attempted but encountered error |
@@ -8241,7 +7733,7 @@ Functions:
 **Integer types:**
 
 | C Type | Za Type | Range | Auto-converts from Za types |
-|--------|---------|-------|---------------------------|
+| --- | --- | --- | --- |
 | `int`, `int32_t` | `int` | -2³¹ to 2³¹-1 | int, uint, int64, uint64 |
 | `unsigned int`, `uint32_t` | `uint` | 0 to 2³²-1 | int, uint, int64, uint64 |
 | `int8_t` | `int8` | -128 to 127 | int, int64, uint, uint64, uint8 |
@@ -8258,7 +7750,7 @@ Functions:
 **Floating-point types:**
 
 | C Type | Za Type | Notes |
-|--------|---------|-------|
+| --- | --- | --- |
 | `float` | `float` | 32-bit single precision |
 | `double` | `double` | 64-bit double precision (preferred) |
 | `long double` | `longdouble` | 80-bit extended precision (may lose precision) |
@@ -8266,17 +7758,17 @@ Functions:
 **Other types:**
 
 | C Type | Za Type | Notes |
-|--------|---------|-------|
+| --- | --- | --- |
 | `void` | (none) | Return type only |
 | `void*` | `pointer` | Generic pointer |
 | `char*` | `string` | Null-terminated strings |
 | `bool`, `_Bool` | `bool` | Boolean type |
 | `struct`, `union` | `pointer` or `struct<name>` | Opaque pointer OR marshaled struct (see F.9.1, F.9.2) |
 
-**Array types (v1.2.2+):**
+**Array types:**
 
 | Za Type | C Equivalent | Notes |
-|---------|-------------|-------|
+| --- | --- | --- |
 | `[]int` | `int*` | Dynamic array of integers, automatically converted to pointer |
 | `[]float64` | `double*` | Dynamic array of doubles, automatically converted to pointer |
 | `[]float32` | `float*` | Dynamic array of floats, automatically converted to pointer |
@@ -8417,7 +7909,7 @@ println json_str
 json_object_put(person)
 ```
 
-### F.9.5 Array Processing (v1.2.2+)
+### F.9.5 Array Processing
 
 Arrays are automatically converted to C pointers when passed to C functions, eliminating manual memory management:
 
@@ -8462,8 +7954,6 @@ println "Args: {arg_count}"
 ```
 
 ### F.9.6 Graphics (libgd)
-
-
 
 ```za
 module "/usr/lib/libgd.so.3" as gd
@@ -8738,18 +8228,18 @@ endif
 #### Supported Field Types
 
 | Za Field Type | C Equivalent | Notes |
-|--------------|--------------|-------|
+| --- | --- | --- |
 | `int` | `int`, `long`, `int32_t` | Signed integer |
 | `float` | `float` | Single precision |
 | `double` | `double` | Double precision |
 | `bool` | `_Bool`, `int` | Converted to 0/1 |
 | `string` | `char*` | Allocated as C string |
 | `pointer` | `void*` | Raw pointer value |
-| `[int]` | `int[N]` | Fixed-size arrays (v1.2.2+) |
+| `[int]` | `int[N]` | Fixed-size arrays |
 
-**Supported (v1.2.2+)**: Fixed-size arrays in structs, union types, struct-by-value parameters/returns, nested structs/unions, function pointer fields
+**Supported**: Fixed-size arrays in structs, union types, struct-by-value parameters/returns, nested structs/unions, function pointer fields
 
-#### Struct-by-Value Support (v1.2.2+)
+#### Struct-by-Value Support
 
 Za fully supports C functions that pass or return structs by value (not pointers). This is handled automatically when using the `AUTO` clause or when struct definitions are registered with the FFI system.
 
@@ -8795,20 +8285,18 @@ println "Sum: {sum}"  # Prints: Sum: 150
 
 **Key features:**
 
-1. **Automatic marshaling**: Za creates proper libffi type descriptors for structs
+1. **Automatic marshaling**: Za handles struct layout conversion automatically
 2. **Array expansion**: Fixed-size arrays like `uint8_t rgb[3]` work correctly
 3. **Round-trip fidelity**: Data is preserved when passing structs C → Za → C
 4. **Type safety**: Validates struct definitions exist before calling C functions
-5. **Performance**: Struct type descriptors are cached and reused
 
 **Notes:**
 
 - Struct-by-value is distinct from pointer-based struct passing (`pointer` type)
 - When using `AUTO` clause, struct definitions are parsed from headers automatically
 - For manual `LIB` declarations, ensure struct definitions match C layouts exactly
-- See `za_tests/test_ffi_struct_arrays.za` for comprehensive examples
 
-#### Union Support (v1.2.2+)
+#### Union Support
 
 Za supports C unions through the AUTO clause. Unions are instantiated using Za's `map()` constructor with a single active field:
 
@@ -8850,16 +8338,10 @@ println "Alpha: {color["alpha"]}"
 - Unions returned from C are unmarshaled as Za maps
 - All union fields are accessible via map keys (C memory is reinterpreted)
 - Only the active field (set in C) contains valid data
-- Nested structs within unions work correctly (v1.2.2+)
-- Nested unions within structs work correctly (v1.2.2+)
-- Function pointer fields in unions work correctly (v1.2.2+)
+- Nested structs within unions work correctly
+- Nested unions within structs work correctly
+- Function pointer fields in unions work correctly
 - Field validation ensures type safety
-
-See working examples in:
-
-- `za_tests/ffi/test_union.za` - Basic union support
-- `za_tests/ffi/test_union_marshal.za` - Comprehensive marshaling tests
-- `za_tests/test_union_struct_simple.za` - Unions with nested structs
 
 #### Best Practices
 
@@ -8868,16 +8350,6 @@ See working examples in:
 3. **Use automatic when possible**: For input parameters, `struct<typename>` handles cleanup
 4. **Manual for out parameters**: When C fills the struct, use alloc → call → unmarshal → free pattern
 5. **Platform differences**: Struct layouts can vary by platform - test on target systems
-
-#### Complete Examples
-
-See working examples in:
-
-- `za_tests/test_ffi_struct_basic.za` - Allocation and deallocation
-- `za_tests/test_ffi_struct_marshal.za` - Marshaling tests
-- `za_tests/test_ffi_struct_stat.za` - Real-world stat() with out parameters
-- `za_tests/test_ffi_struct_arrays.za` - Struct-by-value with fixed-size arrays (v1.2.2+)
-- `za_tests/test_ffi_png_struct.za` - Opaque pointers (library-managed structs)
 
 #### When to Use Each Mode
 
@@ -8985,6 +8457,7 @@ println "File operations completed successfully"
 ### F.10.6 Memory Management Patterns
 
 **Pattern 1: Allocate-Use-Free**
+
 ```za
 buffer = c::malloc(1024)
 if !c_ptr_is_null(buffer)
@@ -8996,6 +8469,7 @@ endif
 ```
 
 **Pattern 2: Resource wrapper with cleanup**
+
 ```za
 def safe_file_operation(filename, data)
     fp = c_fopen(filename, "w")
@@ -9013,6 +8487,7 @@ end
 ```
 
 **Pattern 3: Library-managed memory**
+
 ```za
 # Some libraries manage their own memory
 obj = json::json_object_new_object()
@@ -9026,22 +8501,22 @@ Za supports passing Za functions to C as callbacks (function pointers). This ena
 
 ### F.11.1 How Callbacks Work
 
-Za uses a **trampoline pattern** with `cgo.Handle` to safely pass Za functions through C:
+Use the callback API as follows:
 
-1. Register a Za function with `c_register_callback()`
-2. Receive a callback object with `.trampoline` and `.handle` fields
-3. Pass these to the C function (trampoline = function pointer, handle = context)
-4. When C calls back, the trampoline invokes your Za function
-5. Cleanup with `c_unregister_callback()` when done
+1. Register a Za function with `c_register_callback()`.
+2. Receive a callback object with `.trampoline` and `.handle` fields.
+3. Pass these to the C function (`trampoline` is the function pointer; `handle` carries context).
+4. When C calls back, Za invokes your function.
+5. Call `c_unregister_callback()` when done.
 
 ### F.11.2 Supported Callback Signatures
 
-**Za supports callback signatures via libffi closures!** The system automatically generates closures for any signature.
+Za supports the following callback signatures.
 
 **Core Signatures:**
 
 | Signature | C Type | Use Case |
-|-----------|--------|----------|
+| --- | --- | --- |
 | `ptr,ptr->int` | `int (*)(void*, void*, void*)` | qsort_r comparators |
 | `int,int->int` | `int (*)(int, int, void*)` | Integer comparators |
 | `ptr->ptr` | `void* (*)(void*)` | pthread_create threads |
@@ -9105,7 +8580,7 @@ end
 
 # Create array and get pointer
 arr = [5, 2, 8, 1, 9, 3]
-arr_ptr = get_array_pointer(arr)  # Implementation-specific
+arr_ptr = get_array_pointer(arr)  # Obtain a pointer to the array data
 
 # Register callback
 cb = c_register_callback("compare_ints", "ptr,ptr->int")
@@ -9214,7 +8689,7 @@ cb = c_register_callback("main::mixed_callback", "int32,float,ptr->int64")
 #### Type Mapping Reference
 
 | Za Signature Type | C Type | Size |
-|-------------------|--------|------|
+| --- | --- | --- |
 | `int8` | `int8_t` | 1 byte |
 | `uint8` / `byte` | `uint8_t` | 1 byte |
 | `int16` | `int16_t` | 2 bytes |
@@ -9233,18 +8708,21 @@ cb = c_register_callback("main::mixed_callback", "int32,float,ptr->int64")
 ### F.11.6 Callback Lifecycle
 
 **Registration:**
+
 ```za
 cb = c_register_callback(function_name, signature)
 # Returns: map with .trampoline and .handle fields
 ```
 
 **Usage:**
+
 ```za
 # Pass to C function that accepts function pointer + context
 c::some_function(cb.trampoline, other_args, cb.handle)
 ```
 
 **Cleanup:**
+
 ```za
 c_unregister_callback(cb)
 # Must be called when C will no longer call the callback
@@ -9283,16 +8761,17 @@ c_unregister_callback(cb)
 ### F.11.9 Best Practices
 
 1. **Always cleanup:** Use try/catch blocks to ensure callbacks are unregistered:
-   ```za
-   cb = c_register_callback("my_func", "ptr,ptr->int")
-   try
-       # Use callback
-   catch e
-       c_unregister_callback(cb)
-       throw e
-   endtry
-   c_unregister_callback(cb)
-   ```
+
+```za
+cb = c_register_callback("my_func", "ptr,ptr->int")
+try
+    # Use callback
+catch e
+    c_unregister_callback(cb)
+    throw e
+endtry
+c_unregister_callback(cb)
+```
 
 2. **Check return values:** Many C APIs return error codes. Check them before assuming success.
 
@@ -9309,7 +8788,7 @@ Za provides **three different ways** to open and close files. Understanding when
 #### The Three Variants
 
 | Variant | Type | Returns | Use Case |
-|---------|------|---------|----------|
+| --- | --- | --- | --- |
 | `fopen()` / `fclose()` | Za built-in | `pfile` (Za file handle) | Za file operations (read_file, write_file, etc.) |
 | `c_fopen()` / `c_fclose()` | Za helper | `CPointer` (FILE*) | Convenient wrapper for C file operations |
 | `c::fopen()` / `c::fclose()` | FFI direct | `pointer` / `int` | Direct C library calls via FFI |
@@ -9359,6 +8838,7 @@ assert result == 0, "fclose failed"
 #### Common Pitfall: Wrong Function Called
 
 **Problem - Namespace collision:**
+
 ```za
 module "libc.so.6" as c
 use +c
@@ -9373,18 +8853,21 @@ result = fclose(fp)                # Returns int, not void
 
 If you need the **Za built-in** version while the C library is still in the USE chain,
 use the `std::` namespace bypass:
+
 ```za
 std::fopen("/tmp/file", "w")         # Returns pfile (Za built-in), ignores USE chain
 ```
 
 Alternatively, remove the library from the USE chain so the built-in is no longer
 shadowed (this only works at the top level, not inside functions):
+
 ```za
 use -c                               # Remove libc from USE chain
 fp = fopen("/tmp/file", "w")         # Returns pfile (Za built-in)
 ```
 
 **Best practice:** Use explicit namespace qualifiers when you need a specific version:
+
 ```za
 # WITH namespace qualifier - calls C library version explicitly
 fp = c::fopen("/tmp/file", "w")   # ✓ Returns FILE* pointer
@@ -9405,7 +8888,7 @@ fp = std::fopen("/tmp/file", "w")  # ✓ Returns pfile (Za built-in)
 #### Other Functions with Multiple Variants
 
 | Function | Za Built-in | C Library | Behavior Difference |
-|----------|-------------|-----------|---------------------|
+| --- | --- | --- | --- |
 | `getenv` | Za environment vars | C getenv | Different variable sources |
 | `system` | Za system calls | C system() | Different error handling |
 
@@ -9418,16 +8901,17 @@ See section 24 ("Modules and namespaces") for namespace resolution rules.
 1. **Manual memory management:** Unlike Za's garbage collection, C memory must be manually freed with `free()` or library-specific cleanup functions.
 
 2. **Preprocessor macros:** C `#define` constants are not symbols in the .so file, but can be extracted using the `AUTO` clause (see F.3). For simple cases without headers, define them in Za:
-   ```za
-   # With AUTO clause (recommended):
-   module "libc.so.6" as c auto
-   use +c
-   # EOF, NULL, etc. now available from stdio.h
 
-   # Without AUTO (manual definition):
-   NULL = c_null()
-   EOF = -1
-   ```
+```za
+# With AUTO clause (recommended):
+module "libc.so.6" as c auto
+use +c
+# EOF, NULL, etc. now available from stdio.h
+
+# Without AUTO (manual definition):
+NULL = c_null()
+EOF = -1
+```
 
 3. **Platform-specific behavior:** Some libraries behave differently across platforms. Test thoroughly.
 
@@ -9436,7 +8920,7 @@ See section 24 ("Modules and namespaces") for namespace resolution rules.
    - Define structs in Za and automatically pass to C using `struct<typename>` syntax
    - Read C struct data into Za using `c_unmarshal_struct()`
    - Direct field access works within Za structs (e.g., `point.x`)
-   - Nested structs and fixed-size arrays in structs are fully supported (v1.2.2+)
+   - Nested structs and fixed-size arrays in structs are fully supported
 
 5. **Size_t special handling:** Functions returning `size_t` require `c_ptr_to_int()` conversion.
 
@@ -9445,25 +8929,27 @@ See section 24 ("Modules and namespaces") for namespace resolution rules.
 1. **Prefer Za standard library:** If Za has built-in functionality, use it instead of FFI.
 
 2. **Check for null pointers:** Always verify pointers before use:
-   ```za
-   ptr = c::malloc(1000)
-   if c_ptr_is_null(ptr)
-       println "Allocation failed"
-       exit 1
-   endif
-   ```
+
+```za
+ptr = c::malloc(1000)
+if c_ptr_is_null(ptr)
+    println "Allocation failed"
+    exit 1
+endif
+```
 
 3. **Free all allocated memory:** Track allocations and ensure cleanup:
-   ```za
-   buf = c::malloc(1000)
-   try
-       # Use buffer
-   catch e
-       c::free(buf)
-       throw e
-   endtry
-   c::free(buf)
-   ```
+
+```za
+buf = c::malloc(1000)
+try
+    # Use buffer
+catch e
+    c::free(buf)
+    throw e
+endtry
+c::free(buf)
+```
 
 4. **Document C library versions:** Different library versions may have incompatible ABIs.
 
@@ -9474,26 +8960,28 @@ See section 24 ("Modules and namespaces") for namespace resolution rules.
 7. **Use help plugin for discovery:** Leverage `help plugin find` to get correct signatures from man pages.
 
 8. **Wrap C operations in Za functions:** Create higher-level abstractions:
-   ```za
 
-   def json_create_person(name, age)
-       obj = json::json_object_new_object()
-       json::json_object_object_add(obj, "name",
-           json::json_object_new_string(name))
-       json::json_object_object_add(obj, "age",
-           json::json_object_new_int(age))
-       return obj
-   end
-   ```
+```za
+def json_create_person(name, age)
+    obj = json::json_object_new_object()
+    json::json_object_object_add(obj, "name",
+        json::json_object_new_string(name))
+    json::json_object_object_add(obj, "age",
+        json::json_object_new_int(age))
+    return obj
+end
+```
 
 9. **When in doubt, use shell commands:** If FFI becomes complex, consider using Za's shell integration instead.
 
 10. **Keep local copies for distribution:** When distributing FFI-capable scripts, include local copies of both `.so` and `.h` files in the same directory as your script:
-   ```za
-   # Use relative paths for portability
-   module "./mylib.so" as mylib auto "./mylib.h"
-   use +mylib
-   ```
+
+```za
+# Use relative paths for portability
+module "./mylib.so" as mylib auto "./mylib.h"
+use +mylib
+```
+
    Benefits:
 
    - Ensures script works regardless of system library paths
@@ -9504,55 +8992,13 @@ See section 24 ("Modules and namespaces") for namespace resolution rules.
 
 ## F.13 Platform Support and Build Requirements
 
-**Unix/Linux:**
+FFI is available in builds that include cgo and libffi support.
 
-- Full FFI support via `dlopen()` and libffi
-- Supports GNU IFUNC and symbol versioning (@@GLIBC)
-- Alpine/musl: the default `./build alpine` artifact is static pure-Go with FFI disabled (`CGO_ENABLED=0`, `noffi`). A cgo-enabled musl build is available as `./build alpineffi` (musl C compiler auto-detected: `gcc` on Alpine, otherwise `musl-gcc`/`x86_64-linux-musl-gcc`; override with `CC=...`) and needs `libffi` (`apk add libffi`) at runtime. See [`docs/alpine`](../alpine/README.md) for the build, runtime Dockerfile, and a PCRE2-via-FFI module replacing the PCRE1 `reg_*` builtins.
-
-**Windows:**
-
-- Same FFI implementation as Unix (no separate/forked Windows FFI)
-- DLL loading via `LoadLibraryA`, symbol resolution via `GetProcAddress`
-- Exported-symbol discovery via PE export-table parsing (`MODULE ... AUTO`)
-- Windows `amd64` ABI selected at runtime from the loaded libffi build's own
-  `ffi_get_default_abi()` (GNU/mingw libffi builds report `FFI_UNIX64`; an
-  arch/OS fallback maps `windows/amd64` to `FFI_WIN64`)
-- libffi is runtime-loaded, so `za.exe` starts even when libffi is absent;
-  FFI then reports a clear libffi-specific error when used
-- The libffi DLL (`libffi-8.dll`) is looked for in the executed script's
-  directory first, then via the OS DLL search path; a copy ships at
-  `shared/win/libffi-8.dll`
-- Full callback/closure support via libffi closures; POSIX signal-handler
-  callbacks are Unix-only
-
-**No-FFI Builds:**
-
-- `lib-c_noffi.go` provides graceful error messages
-- FFI functions return errors explaining the feature is disabled
-- Useful for minimal builds or restricted environments
-- Both the `alpine` (`za.alpine`) and `noffi` (`za.noffi`) targets are no-FFI; use `alpineffi` for the Alpine cgo/libffi build. See [`docs/alpine`](../alpine/README.md).
-
-**Build flags:**
-```go
-//go:build !noffi && cgo
-```
-
-FFI requires:
-
-- CGO enabled (`CGO_ENABLED=1`)
-- C compiler available
-- libffi available at runtime:
-  - Unix: `libffi.so.8`/`libffi.so` (package `libffi`/`libffi8`)
-  - Windows: `libffi-8.dll` beside the script or on the DLL search path
-
-**Checking for FFI support:** If FFI is not available, `MODULE` statements will produce an error message indicating the feature is not supported in this build.
-
-**Fallback strategies:** If FFI is unavailable:
-
-- Use Za's standard library functions
-- Use shell commands with external tooling
+- **Unix/Linux:** FFI uses `dlopen()`/libffi. Some minimal or static builds, including Alpine/musl variants, omit FFI; use an FFI-enabled build for those scripts.
+- **Windows:** FFI-enabled builds load DLLs and resolve exported symbols. libffi must be available beside the script or on the system search path. Callback/closure support is available; POSIX signal-handler callbacks are Unix-only.
+- **Requirements:** FFI requires a build with cgo/libffi enabled, a C compiler at build time, and libffi at runtime. If FFI is unavailable, `MODULE` statements produce an error explaining that the feature is not supported in the build.
+- **Fallback:** Use Za's standard library or shell commands with external tools.
 
 ---
 
-*This appendix documents Za's experimental FFI feature. The API may change in future versions. Test thoroughly and refer to test files in `za_tests/test_ffi*.za` for additional examples.*
+*This appendix documents Za's experimental FFI feature. The API may change in future versions. Test thoroughly before relying on FFI in production.*

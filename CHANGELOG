@@ -180,6 +180,10 @@ language changes
       delivery remain silenced as stale. `rt::poll()` now enforces a
       single-consumer model and rejects concurrent polling immediately with an
       error, keeping timeout semantics predictable.
+    - Fixed Windows console input handling so queued non-key records (resize,
+      focus, mouse, key releases, and modifier-only presses) no longer leave
+      `rt::poll()` blocked in `ReadFile` until a keypress; startup, redraw, and
+      resize events now proceed immediately.
     - Added example applications `eg/rt/sysmon/sysmon.za`,
       `eg/rt/filebrowser/filebrowser.za`,
       `eg/rt/themegallery/themegallery.za`,
