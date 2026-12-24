@@ -3426,10 +3426,25 @@ position (Row, Col), size (Width, Height), content (Content, Data), and
 styling (Border, colours)</p>
 <h3 id="retained-mode-tui-rtui">38.15 Retained-Mode TUI (RTUI)</h3>
 <p>RTUI provides an owned terminal session, retained cell-buffer
-renderer, widget tree with basic layout, progress bars, and a validated
-theme layer. Its functions live in the <code>rt</code> category
-namespace with short category-local names. They are not registered as
-flat global functions or <code>std::</code> functions.</p>
+renderer, widget tree with layout, progress bars, interactive controls,
+and a validated theme layer. Its functions live in the <code>rt</code>
+category namespace with short category-local names; they are not flat
+global functions or <code>std::</code> functions.</p>
+<p>Use qualified names in help and discovery: <code>help rt::open</code>
+shows one function, <code>help rt</code> lists the RTUI category, and
+<code>funcs("rt")</code> searches the category and qualified names. A
+bare name shared with a flat function (for example
+<code>help remove</code>) lists every matching candidate.
+<code>func_categories()</code> includes namespace categories such as
+<code>rt</code>, with each category mapped to its sorted bare local
+function names; the returned category lists can be indexed normally, for
+example <code>func_categories()["rt"]</code>.
+<code>func_inputs()</code>, <code>func_outputs()</code>, and
+<code>func_descriptions()</code> remain flat, while
+<code>func_namespace_metadata()</code> returns category-scoped maps with
+<code>category</code>, <code>name</code>, <code>qualified</code>,
+<code>in</code>, <code>out</code>, and <code>action</code> for tools and
+documentation generation.</p>
 <pre class="za"><code>rt::open()
 try
     rt::theme_set(map(
@@ -3699,7 +3714,8 @@ focusable by default (except containers where noted) and support
 includes these values plus <code>focused</code>,
 <code>allocated_x</code>, <code>allocated_y</code>,
 <code>allocated_width</code>, and <code>allocated_height</code>.</p>
-<p><strong>Stage 5 text entry and status</strong></p>
+<h4 id="text-entry-and-status-widgets">Text entry and status
+widgets</h4>
 <ul>
 <li><code>input</code>: single-line editing with <code>text</code>,
 <code>placeholder</code>, <code>max_length</code>, <code>cursor</code>,
@@ -3730,7 +3746,7 @@ cursor-only moves emit <code>cursor</code> (including
 <code>text_area</code>); Enter on <code>input</code> emits
 <code>submit</code>.</li>
 </ul>
-<p><strong>Stage 6 advanced widgets</strong></p>
+<h4 id="advanced-widgets">Advanced widgets</h4>
 <ul>
 <li><code>table</code>: <code>headers</code> and <code>rows</code>
 arrays, column-aligned rendering, <code>selected</code> row navigation
@@ -3945,7 +3961,7 @@ or task cancellation. Terminal resize detection refreshes buffers before
 emitting a <code>resize</code> event. In async tasks, cancellation stops
 waiting promptly and a blocked <code>rt::submit()</code> or
 <code>rt::post()</code> returns a cancellation error.</p>
-<p><strong>Stage 7 optional enhancements</strong></p>
+<h4 id="layouts-and-optional-widgets">Layouts and optional widgets</h4>
 <ul>
 <li><code>grid</code>: container with <code>columns</code> (default 2)
 and <code>spacing</code>; distributes available content width/height
@@ -4040,16 +4056,10 @@ parent content rectangles. Normal terminal output (<code>println</code>,
 functions) must not be used while an RTUI session owns the terminal.
 Creating/using widgets switches rendering to composed widget frames; a
 manual <code>rt::put</code> workflow remains available when no widgets
-are used. RTUI requires a terminal and returns an error outside a
-TTY.</p>
-<p>Unix/Linux terminal support, input parsing, focus/interactive
-widgets, text editing, advanced/optional widgets, suspension, and async
-update integration are covered by headless tests and PTY integration
-tests, including race-detector runs. Windows builds use native console
-mode APIs to enable virtual-terminal raw input and output, restore saved
-modes on close/emergency exit, and report a clear error when the console
-cannot enable VT processing; Windows terminal runtime behavior is not
-covered by Linux CI.</p>
+are used. RTUI requires an interactive terminal: it works on Unix-like
+terminals and on Windows consoles with virtual-terminal support, and
+returns an error outside a TTY or when raw/VT mode cannot be
+enabled.</p>
 <h3 id="notification-operations">38.16 Notification Operations</h3>
 <p>Za provides 7 builtin file system notification library functions.</p>
 <p>Watcher Management Functions</p>
