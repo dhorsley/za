@@ -113,6 +113,7 @@ func defaultRTUITheme() *rtuiTheme {
 	t.glyphs["tree_last"] = "└─"
 	t.glyphs["scrollbar_track"] = "░"
 	t.glyphs["scrollbar_thumb"] = "█"
+	t.glyphs["meter"] = "■"
 	return t
 }
 

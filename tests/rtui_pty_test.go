@@ -759,6 +759,260 @@ func TestRTUIMandelbrotPTY(t *testing.T) {
 	}
 }
 
+func TestRTUIMonPTY(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("PTY integration test is Linux-only")
+	}
+	scriptBin, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("script(1) not available")
+	}
+	if _, err := os.Stat("go.mod"); err != nil {
+		t.Skip("PTY end-to-end test requires repository root")
+	}
+	monScript, err := filepath.Abs(filepath.Join("eg", "rt", "mon", "mon.za"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	exe := filepath.Join(workDir, "za-mon-pty")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build za mon PTY binary: %v\n%s", err, out)
+	}
+	logPath := filepath.Join(workDir, "mon.log")
+	resizeMarker := filepath.Join(workDir, "resize-marker")
+	shellCmd := "stty rows 30 cols 100; ( while [ ! -f \"" + resizeMarker + "\" ]; do sleep 0.02; done; stty rows 24 cols 80 < /dev/tty ) >/dev/null 2>&1 & \"" + exe + "\" \"" + monScript + "\""
+	cmd := exec.Command(scriptBin, "-qec", shellCmd, logPath)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
+	var mu sync.Mutex
+	var out bytes.Buffer
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := stdout.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				out.Write(buf[:n])
+				mu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	dsrCount := 0
+	monScreen := newPTYScreen(30, 100)
+	monFed := 0
+	pump := func() string {
+		mu.Lock()
+		text := out.String()
+		mu.Unlock()
+		if len(text) > monFed {
+			monScreen.feed(text[monFed:])
+			monFed = len(text)
+		}
+		if c := strings.Count(text, "\x1b[6n"); c > dsrCount {
+			dsrCount = c
+			_, _ = stdin.Write([]byte("\x1b[1;1R"))
+		}
+		return text
+	}
+	waitFor := func(offset int, want string) int {
+		t.Helper()
+		deadline := time.Now().Add(6 * time.Second)
+		for time.Now().Before(deadline) {
+			text := pump()
+			if len(text) > offset && strings.Contains(monScreen.text(), want) {
+				return len(text)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("mon PTY timed out waiting for %q after offset %d\n%q", want, offset, monScreen.text())
+		return offset
+	}
+	waitGone := func(offset int, want string) int {
+		t.Helper()
+		deadline := time.Now().Add(6 * time.Second)
+		for time.Now().Before(deadline) {
+			text := pump()
+			if len(text) > offset && !strings.Contains(monScreen.text(), want) {
+				return len(text)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("mon PTY timed out waiting for %q to disappear\n%q", want, monScreen.text())
+		return offset
+	}
+
+	off := waitFor(0, "Za Monitor")
+	off = waitFor(off, "View")
+	off = waitFor(off, "F10 menu")
+	off = waitFor(off, "slip")
+	off = waitFor(off, "avg")
+	off = waitFor(off, "1 Overview")
+	off = waitFor(off, "Processes")
+	off = waitFor(off, "Mem")
+	off = waitFor(off, "Net")
+
+	// Menubar opens View menu and closes on Escape.
+	_, _ = stdin.Write([]byte("\x1bv"))
+	off = waitFor(off, "Memory")
+	_, _ = stdin.Write([]byte("\x1b"))
+	off = waitGone(off, "Memory")
+
+	// F10 opens and closes the selected menu without an Alt mnemonic.
+	_, _ = stdin.Write([]byte("\x1b[21~"))
+	off = waitFor(off, "Memory")
+	_, _ = stdin.Write([]byte("\x1b[21~"))
+	off = waitGone(off, "Memory")
+
+	// Pause and resume.
+	_, _ = stdin.Write([]byte("p"))
+	off = waitFor(off, "PAUSED")
+	_, _ = stdin.Write([]byte("p"))
+	off = waitGone(off, "PAUSED")
+
+	// Set timeout through the retained input prompt.
+	_, _ = stdin.Write([]byte("t"))
+	off = waitFor(off, "Timeout (ms)")
+	_, _ = stdin.Write([]byte("\x152000\r"))
+	off = waitFor(off, "2000ms")
+
+	// Toggle CPU display controls and restore them.
+	_, _ = stdin.Write([]byte("D"))
+	time.Sleep(250 * time.Millisecond)
+	off = waitFor(off, "CPU")
+	_, _ = stdin.Write([]byte("D"))
+	time.Sleep(250 * time.Millisecond)
+	off = waitFor(off, "CPU")
+	_, _ = stdin.Write([]byte("B"))
+	off = waitGone(off, "C0")
+	_, _ = stdin.Write([]byte("B"))
+	off = waitFor(off, "C0")
+	_, _ = stdin.Write([]byte("T"))
+	time.Sleep(200 * time.Millisecond)
+	_, _ = stdin.Write([]byte("T"))
+	off = waitFor(off, "CPU")
+
+	// Detail views.
+	_, _ = stdin.Write([]byte("2"))
+	off = waitFor(off, "CPU Details")
+	_, _ = stdin.Write([]byte("3"))
+	off = waitFor(off, "Memory Details")
+	off = waitFor(off, "Slab Top 5")
+	_, _ = stdin.Write([]byte("4"))
+	off = waitFor(off, "USE%")
+	_, _ = stdin.Write([]byte("5"))
+	off = waitFor(off, "scale log")
+	_, _ = stdin.Write([]byte("g"))
+	off = waitFor(off, "scale linear")
+	_, _ = stdin.Write([]byte("g"))
+	off = waitFor(off, "scale log")
+	_, _ = stdin.Write([]byte("6"))
+	off = waitFor(off, "Regex filter")
+	_, _ = stdin.Write([]byte("7"))
+	off = waitFor(off, "Hostname")
+	off = waitFor(off, "Filesystem diagnostics")
+	_, _ = stdin.Write([]byte("1"))
+	off = waitFor(off, "CPU")
+
+	// Process sorting and detail modal.
+	_, _ = stdin.Write([]byte("6"))
+	off = waitFor(off, "Processes  sort user")
+	_, _ = stdin.Write([]byte("s"))
+	off = waitFor(off, "Processes  sort sys")
+	_, _ = stdin.Write([]byte("S"))
+	off = waitFor(off, "Processes  sort sys ↑")
+	_, _ = stdin.Write([]byte("e"))
+	off = waitFor(off, "Process Details")
+	off = waitFor(off, "Command:")
+	_, _ = stdin.Write([]byte("\t\r"))
+	off = waitFor(off, "Confirm SIGINT")
+	off = waitFor(off, "Send SIGINT")
+	_, _ = stdin.Write([]byte("\x1b"))
+	off = waitGone(off, "Confirm SIGINT")
+
+	// F5 toggles the process tree view; branches are expanded by default.
+	_, _ = stdin.Write([]byte("\x1b[15~"))
+	off = waitFor(off, "Processes  tree")
+	off = waitFor(off, "├─")
+	_, _ = stdin.Write([]byte("\x1b[15~"))
+	off = waitFor(off, "Processes  sort")
+
+	// Filter processes with a regular expression and apply with Enter.
+	_, _ = stdin.Write([]byte("f"))
+	_, _ = stdin.Write([]byte("bash\r"))
+	off = waitFor(off, "f:bash")
+	_, _ = stdin.Write([]byte("F"))
+	off = waitGone(off, "f:bash")
+
+	// Interface prompt opens and closes on Escape.
+	_, _ = stdin.Write([]byte("i"))
+	off = waitFor(off, "Network interface")
+	_, _ = stdin.Write([]byte("\x1b"))
+	off = waitGone(off, "Network interface:")
+
+	// Help overlay opens and closes on any key.
+	_, _ = stdin.Write([]byte("h"))
+	off = waitFor(off, "Key controls")
+	_, _ = stdin.Write([]byte("x"))
+	off = waitGone(off, "Key controls")
+
+	// Resize redraws at the smaller dimensions.
+	if err := os.WriteFile(resizeMarker, []byte("resize"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	off = waitFor(off, "Za Monitor")
+	_ = off
+
+	_, _ = stdin.Write([]byte("q"))
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("mon PTY failed: %v", err)
+	}
+	logData, _ := os.ReadFile(logPath)
+	for _, want := range []string{
+		"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?25l",
+		"\x1b[?25h", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?1049l",
+	} {
+		if !bytes.Contains(logData, []byte(want)) {
+			t.Fatalf("mon PTY log missing %q", want)
+		}
+	}
+	seen := string(logData) + "\n" + monScreen.history.String()
+	for _, want := range []string{
+		"Za Monitor", "CPU", "Mem", "Disk", "Net", "Processes",
+		"Key controls", "PAUSED", "2000ms", "f:bash",
+		"CPU Details", "Memory Details", "Slab Top 5", "USE%",
+		"scale log", "scale linear", "Regex filter", "Hostname",
+		"Filesystem diagnostics", "Network interface",
+		"■ usr", "■ sys", "┈", "Process Details", "Command:",
+		"Confirm SIGINT", "Send SIGINT",
+		"Processes  sort sys", "Processes  tree", "Memory", "⣀", "CPU%▼",
+	} {
+		if !strings.Contains(seen, want) {
+			t.Fatalf("mon PTY screen history missing %q", want)
+		}
+	}
+}
+
 func TestRTUIThemeGalleryPTY(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("PTY integration test is Linux-only")

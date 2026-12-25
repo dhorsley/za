@@ -1,0 +1,2975 @@
+#!/usr/bin/env za
+# RTUI retained-mode system monitor with btop-style braille graphs.
+# Run: ./za eg/rt/mon/mon.za
+#
+# Controls:
+#   1-7 views (Overview, CPU, Mem, Disks, Net, Procs, System)
+#   q / Ctrl-C quit             p pause/resume
+#   t set sample interval (ms)  i set network interface / I cycle
+#   g toggle network log/linear graph scale
+#   f or / edit process regex filter; Enter applies; Escape returns to table
+#   D / B / T CPU details / bars / totals
+#   h help                      r force refresh
+#   Ctrl-L invalidate/redraw
+
+def add_widget(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+def rgb(r, g, b)
+    return rt::color_rgb(r, g, b)
+end
+
+def fmt_rate(v)
+    units = ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s"]
+    x = v.as_float
+    if x < 0f
+        x = 0f
+    endif
+    i = 0
+    while x >= 1024 and i < units.len - 1
+        x = x / 1024
+        i++
+    endwhile
+    return format("%.1f %s", x, units[i])
+end
+
+def fmt_compact(v)
+    units = ["B", "K", "M", "G", "T"]
+    x = v.as_float
+    if x < 0f
+        x = 0f
+    endif
+    i = 0
+    while x >= 1024 and i < units.len - 1
+        x = x / 1024
+        i++
+    endwhile
+    return format("%.1f%s", x, units[i])
+end
+
+def fmt_rate_compact(v)
+    units = ["B/s", "K/s", "M/s", "G/s", "T/s"]
+    x = v.as_float
+    if x < 0f
+        x = 0f
+    endif
+    i = 0
+    while x >= 1024 and i < units.len - 1
+        x = x / 1024
+        i++
+    endwhile
+    return format("%.1f%s", x, units[i])
+end
+
+def fmt_pair(used, total)
+    if total >= 1073741824f
+        return format("%.1f/%.0fG", used.as_float / 1073741824.0, total.as_float / 1073741824.0)
+    endif
+    if total >= 1048576f
+        return format("%.0f/%.0fM", used.as_float / 1048576.0, total.as_float / 1048576.0)
+    endif
+    return format("%.0f/%.0fK", used.as_float / 1024.0, total.as_float / 1024.0)
+end
+
+def fmt_bytes(v)
+    units = ["B", "KiB", "MiB", "GiB", "TiB"]
+    x = v.as_float
+    if x < 0f
+        x = 0f
+    endif
+    i = 0
+    while x >= 1024 and i < units.len - 1
+        x = x / 1024
+        i++
+    endwhile
+    return format("%.1f %s", x, units[i])
+end
+
+def clamp_pct(v)
+    x = v.as_float
+    if x < 0f
+        return 0f
+    endif
+    if x > 100f
+        return 100f
+    endif
+    return x
+end
+
+def load_role(pct)
+    if pct >= 85f
+        return "bar_hot"
+    endif
+    if pct >= 60f
+        return "bar_warn"
+    endif
+    return "bar_ok"
+end
+
+def short_text(s, n)
+    if n < 1
+        return ""
+    endif
+    if s.len <= n
+        return s
+    endif
+    return s[:n - 1] + "…"
+end
+
+def repeat_text(c, n)
+    s = ""
+    if n < 0
+        n = 0
+    endif
+    for i = 0 to n - 1
+        s = s + c
+    endfor
+    return s
+end
+
+def act_role(k)
+    if k == 0
+        return "cpu_act_1"
+    endif
+    if k == 1
+        return "cpu_act_2"
+    endif
+    if k == 2
+        return "cpu_act_3"
+    endif
+    if k == 3
+        return "cpu_act_4"
+    endif
+    if k == 4
+        return "cpu_act_5"
+    endif
+    if k == 5
+        return "cpu_act_6"
+    endif
+    return "cpu_act_7"
+end
+
+def act_abbrev(k)
+    if k == "user"
+        return "usr"
+    endif
+    if k == "system"
+        return "sys"
+    endif
+    if k == "iowait"
+        return "iow"
+    endif
+    if k == "irq"
+        return "irq"
+    endif
+    if k == "softirq"
+        return "sft"
+    endif
+    if k == "steal"
+        return "stl"
+    endif
+    if k == "guest"
+        return "gst"
+    endif
+    return short_text(k, 3)
+end
+
+def interface_ip(ip_in)
+    foreach n in net_devices()
+        if n["name"].as_string == ip_in
+            if n["ip_addresses"].len > 0
+                return n["ip_addresses"][0].as_string
+            endif
+        endif
+    endfor
+    return ""
+end
+
+def filter_matches(text)
+    if filter_text == ""
+        return true
+    endif
+    matched = false
+    try
+        matched = text ~i filter_text
+    catch err
+        matched = filter_text.lower in text.lower
+    endtry
+    return matched
+end
+
+def log_net(v)
+    x = v.as_float
+    if x <= 0f
+        return 0f
+    endif
+    return clamp_pct(20f * logn(x, 64f))
+end
+
+def zero_history(n)
+    h = []
+    for i = 0 to n - 1
+        h = h.append(0f)
+    endfor
+    return h
+end
+
+def append_history(h, val)
+    return h.tail.append(val)
+end
+
+def add_meter_row(parent, label_text, fill_role)
+    row = add_widget(parent, "container", map(
+        .layout "horizontal",
+        .spacing 0,
+        .height 1,
+        .expand false
+    ))
+    add_widget(row, "label", map(
+        .width 5,
+        .height 1,
+        .text label_text,
+        .style_role "muted"
+    ))
+    bar = add_widget(row, "progress", map(
+        .expand true,
+        .height 1,
+        .min 0,
+        .max 100,
+        .value 0,
+        .format "percent",
+        .gradient true,
+        .gradient_roles ["bar_ok", "bar_warn", "bar_hot"],
+        .fill_role fill_role,
+        .empty_role "bar_empty",
+        .label_role "muted"
+    ))
+    return bar
+end
+
+def add_stat_row(parent, label_text, fill_role, gradient_roles)
+    row = add_widget(parent, "container", map(
+        .layout "horizontal",
+        .spacing 0,
+        .height 1,
+        .expand false
+    ))
+    add_widget(row, "label", map(
+        .width 8,
+        .height 1,
+        .text label_text,
+        .style_role "muted"
+    ))
+    bar = add_widget(row, "progress", map(
+        .expand true,
+        .height 1,
+        .min 0,
+        .max 100,
+        .value 0,
+        .format "none",
+        .gradient true,
+        .gradient_roles gradient_roles,
+        .fill_role fill_role,
+        .empty_role "bar_empty",
+        .label_role "muted"
+    ))
+    val = add_widget(row, "label", map(
+        .width 24,
+        .height 1,
+        .align "right",
+        .style_role "muted",
+        .text ""
+    ))
+    return map(.bar bar, .value val)
+end
+
+def update_stat_row(row, amount, pct)
+    cp = clamp_pct(pct)
+    rt::set(row["bar"], map(.value cp))
+    rt::set(row["value"], map(.text fmt_compact(amount) + " " + format("%.0f%%", cp)))
+end
+
+def focus_page(idx)
+    if idx == 0
+        rt::focus(overview_table)
+    else if idx == 1
+        rt::focus(cpu_scroll)
+    else if idx == 5
+        if proc_tree_mode
+            rt::focus(proc_tree)
+        else
+            rt::focus(proc_detail_table)
+        endif
+    else
+        rt::focus(tabs)
+    endif
+end
+
+def open_prompt(kind, title, initial)
+    @prompt_visible = true
+    @prompt_kind = kind
+    @help_visible = false
+    rt::set(help_modal, map(.hidden true))
+    rt::set(prompt_modal, map(.title title, .hidden false))
+    rt::set(prompt_label, map(.text title + ":"))
+    rt::set(prompt_input, map(.text initial))
+    rt::focus(prompt_input)
+    rt::render()
+end
+
+def close_prompt()
+    @prompt_visible = false
+    rt::set(prompt_modal, map(.hidden true))
+    focus_page(tab_index)
+    rt::render()
+end
+
+def switch_tab(idx)
+    @tab_index = idx
+    @refresh = true
+    rt::set(tabs, map(.selected idx))
+    focus_page(idx)
+    update_status()
+    rt::render()
+end
+
+def apply_interface(name)
+    @iface = name
+    @iface_ip = interface_ip(name)
+    found = false
+    foreach nm in ifaces
+        if nm == name
+            found = true
+            break
+        endif
+    endfor
+    if not found
+        @ifaces = ifaces.append(name)
+    endif
+    for i = 0 to ifaces.len - 1
+        if ifaces[i] == name
+            @iface_index = i
+        endif
+    endfor
+    @prev_net = map(.valid false, .rx 0f, .tx 0f)
+    @rx_hist = zero_history(history_len)
+    @tx_hist = zero_history(history_len)
+    @refresh = true
+end
+
+def sync_sort_indicators()
+    ov_idx = 0
+    for i = 0 to overview_sort_fields.len - 1
+        if overview_sort_fields[i] == overview_sort_field
+            ov_idx = i
+        endif
+    endfor
+    dt_idx = -1
+    for i = 0 to proc_table_fields.len - 1
+        if proc_table_fields[i] == proc_sort_field
+            dt_idx = i
+        endif
+    endfor
+    rt::set(overview_table, map(.sort_column ov_idx, .sort_desc overview_sort_desc))
+    rt::set(proc_detail_table, map(.sort_column dt_idx, .sort_desc proc_sort_desc))
+    rt::set(proc_tree, map(.sort_column dt_idx, .sort_desc proc_sort_desc))
+end
+
+def cycle_proc_sort()
+    if tab_index == 0
+        idx = 0
+        for i = 0 to overview_sort_fields.len - 1
+            if overview_sort_fields[i] == overview_sort_field
+                idx = i
+            endif
+        endfor
+        @overview_sort_field = overview_sort_fields[(idx + 1) % overview_sort_fields.len]
+    else
+        idx = 0
+        for i = 0 to proc_sort_fields.len - 1
+            if proc_sort_fields[i] == proc_sort_field
+                idx = i
+            endif
+        endfor
+        @proc_sort_field = proc_sort_fields[(idx + 1) % proc_sort_fields.len]
+    endif
+    @refresh = true
+    sync_sort_indicators()
+end
+
+def reverse_proc_sort()
+    if tab_index == 0
+        @overview_sort_desc = not overview_sort_desc
+    else
+        @proc_sort_desc = not proc_sort_desc
+    endif
+    @refresh = true
+    sync_sort_indicators()
+end
+
+def proc_state_role(st)
+    if st == "R"
+        return "success"
+    endif
+    if st == "D" or st == "T"
+        return "warning"
+    endif
+    if st == "Z"
+        return "error"
+    endif
+    return "muted"
+end
+
+def proc_pct_role(v, warn, err)
+    if v >= err
+        return "error"
+    endif
+    if v >= warn
+        return "warning"
+    endif
+    if v > 0f
+        return "success"
+    endif
+    return "base"
+end
+
+def proc_thr_role(thr)
+    if thr >= 200
+        return "error"
+    endif
+    if thr >= 50
+        return "warning"
+    endif
+    if thr > 1
+        return "success"
+    endif
+    return "muted"
+end
+
+def proc_tree_cells(p)
+    cmd = p.cmd
+    if cmd == ""
+        cmd = "[" + p.name + "]"
+    endif
+    return [
+        p.state,
+        p.ppid.as_string,
+        p.pid.as_string,
+        format("%.1f", p.user),
+        format("%.1f", p.sys),
+        p.thr.as_string,
+        cmd
+    ]
+end
+
+def proc_tree_styles(p)
+    return [
+        proc_state_role(p.state),
+        "muted",
+        "accent",
+        proc_pct_role(p.user, 1f, 10f),
+        proc_pct_role(p.sys, 1f, 5f),
+        proc_thr_role(p.thr),
+        "base"
+    ]
+end
+
+def build_proc_tree_node(pid_str, by_pid, children, expanded_map, include_map, use_filter)
+    if use_filter and not key(ref include_map, pid_str)
+        return nil
+    endif
+    if not key(ref by_pid, pid_str)
+        return nil
+    endif
+    p = by_pid[pid_str]
+    expanded = true
+    if key(ref expanded_map, pid_str)
+        expanded = expanded_map[pid_str]
+    endif
+    kids = []
+    if key(ref children, pid_str)
+        foreach cid in children[pid_str]
+            child = build_proc_tree_node(cid, by_pid, children, expanded_map, include_map, use_filter)
+            if child != nil
+                kids = kids.append(child)
+            endif
+        endfor
+    endif
+    return map(
+        .id pid_str,
+        .pid p.pid,
+        .pid_str pid_str,
+        .cells proc_tree_cells(p),
+        .cell_styles proc_tree_styles(p),
+        .expanded expanded,
+        .children kids
+    )
+end
+
+def flatten_tree_pids(items, expanded_map, out)
+    foreach it in items
+        pid_str = it["pid_str"].as_string
+        out = out.append(it["pid"].as_int)
+        expanded = true
+        if key(ref expanded_map, pid_str)
+            expanded = expanded_map[pid_str]
+        endif
+        kids = it["children"]
+        if expanded and kids.len > 0
+            out = flatten_tree_pids(kids, expanded_map, out)
+        endif
+    endfor
+    return out
+end
+
+def build_proc_tree(procs, sort_field, sort_desc, expanded_map)
+    sorted = ssort(procs, sort_field, not sort_desc)
+    by_pid = map()
+    parent = map()
+    children = map()
+    foreach p in sorted
+        ps = p.pid.as_string
+        pp = p.ppid.as_string
+        by_pid[ps] = p
+        parent[ps] = pp
+        if not key(ref children, pp)
+            children[pp] = []
+        endif
+        children[pp] = children[pp].append(ps)
+    endfor
+    use_filter = filter_text != ""
+    include_map = map()
+    if use_filter
+        foreach p in sorted
+            if filter_matches(p.cmd)
+                cur = p.pid.as_string
+                steps = 0
+                while cur != "" and cur != "0" and steps < 64
+                    if not key(ref include_map, cur)
+                        include_map[cur] = true
+                    endif
+                    if not key(ref parent, cur)
+                        break
+                    endif
+                    nxt = parent[cur]
+                    if nxt == cur
+                        break
+                    endif
+                    cur = nxt
+                    steps = steps + 1
+                endwhile
+            endif
+        endfor
+    endif
+    items = []
+    foreach p in sorted
+        ps = p.pid.as_string
+        pp = p.ppid.as_string
+        if not key(ref by_pid, pp)
+            if (not use_filter) or key(ref include_map, ps)
+                node = build_proc_tree_node(ps, by_pid, children, expanded_map, include_map, use_filter)
+                if node != nil
+                    items = items.append(node)
+                endif
+            endif
+        endif
+    endfor
+    pids = flatten_tree_pids(items, expanded_map, [])
+    return map(.items items, .pids pids)
+end
+
+def set_all_tree_expanded(expanded)
+    next_expanded = map()
+    for i = 0 to proc_all_pids.len - 1
+        next_expanded[proc_all_pids[i].as_string] = expanded
+    endfor
+    @tree_expanded = next_expanded
+    @refresh = true
+    update_status()
+    rt::render()
+end
+
+def toggle_proc_tree()
+    @proc_tree_mode = not proc_tree_mode
+    rt::set(proc_detail_table, map(.hidden proc_tree_mode))
+    rt::set(proc_tree, map(.hidden not proc_tree_mode))
+    if tab_index != 5
+        switch_tab(5)
+    endif
+    if proc_tree_mode
+        rt::focus(proc_tree)
+    else
+        rt::focus(proc_detail_table)
+    endif
+    @refresh = true
+    update_status()
+    rt::render()
+end
+
+def open_proc_detail()
+    if selected_pid < 0
+        rt::set(status, map(.detail "no process selected"))
+        return
+    endif
+    detail_text = "PID: " + selected_pid.as_string
+    try
+        p = ps_info(selected_pid)
+        if p == nil
+            detail_text = detail_text + "\nProcess no longer exists."
+        else
+            detail_text = "PID: " + p.PID.as_string + "\n"
+            detail_text = detail_text + "Name: " + p.Name + "\n"
+            detail_text = detail_text + "State: " + p.State + "\n"
+            detail_text = detail_text + "PPID: " + p.PPID.as_string + "\n"
+            detail_text = detail_text + "Threads: " + p.Threads.as_string + "\n"
+            detail_text = detail_text + "RSS: " + fmt_compact(p.MemoryRSS.as_float) + "\n"
+            detail_text = detail_text + "Command: " + p.Command
+        endif
+    catch err
+        detail_text = detail_text + "\nUnable to read process details: " + err.as_string
+    endtry
+    rt::set(proc_detail_text, map(.text detail_text))
+    rt::set(proc_detail_modal, map(.title "Process Details — PID " + selected_pid.as_string, .hidden false))
+    @proc_detail_visible = true
+    @help_visible = false
+    rt::set(help_modal, map(.hidden true))
+    rt::focus(btn_pd_close)
+    rt::render()
+end
+
+def open_confirm_signal(pid, sig_name)
+    @pending_signal_pid = pid
+    @pending_signal_name = sig_name
+    @proc_detail_visible = false
+    @confirm_visible = true
+    rt::set(proc_detail_modal, map(.hidden true))
+    rt::set(confirm_label, map(.text "Send SIG" + sig_name + " to PID " + pid.as_string + "?"))
+    rt::set(confirm_modal, map(.title "Confirm SIG" + sig_name, .hidden false))
+    rt::focus(btn_confirm_cancel)
+    rt::render()
+end
+
+def close_overlay_modals()
+    @proc_detail_visible = false
+    @confirm_visible = false
+    rt::set(proc_detail_modal, map(.hidden true))
+    rt::set(confirm_modal, map(.hidden true))
+    focus_page(tab_index)
+    rt::render()
+end
+
+def main_menu_items()
+    view_items = [
+        map(.label "&Overview", .command "view_overview", .shortcut "1"),
+        map(.label "&CPU", .command "view_cpu", .shortcut "2"),
+        map(.label "&Memory", .command "view_memory", .shortcut "3"),
+        map(.label "&Disks", .command "view_disks", .shortcut "4"),
+        map(.label "&Network", .command "view_network", .shortcut "5"),
+        map(.label "&Processes", .command "view_processes", .shortcut "6"),
+        map(.label "&System", .command "view_system", .shortcut "7")
+    ]
+    iface_items = []
+    foreach nm in ifaces
+        iface_items = iface_items.append(map(
+            .label nm,
+            .command "iface:" + nm,
+            .checked nm == iface
+        ))
+    endfor
+    timeout_items = []
+    foreach ms in [250, 500, 1000, 2000, 5000]
+        timeout_items = timeout_items.append(map(
+            .label ms.as_string + " ms",
+            .command "timeout:" + ms.as_string,
+            .checked ms == timeout_ms
+        ))
+    endfor
+    filter_items = []
+    fi = filter_history.len - 1
+    while fi >= 0
+        fv = filter_history[fi]
+        filter_items = filter_items.append(map(
+            .label short_text(fv, 24),
+            .command "filter:" + fv
+        ))
+        fi = fi - 1
+    endwhile
+    return [
+        map(.label "&View", .items view_items),
+        map(.label "&Network", .items [
+            map(.label "Set &interface...", .command "iface_prompt", .shortcut "i"),
+            map(.label "Cycle interface", .command "iface_next", .shortcut "I"),
+            map(.label "Interface", .items iface_items),
+            map(.label "Log scale", .command "scale_log", .shortcut "g", .checked scale_mode == "log"),
+            map(.label "Linear scale", .command "scale_linear", .checked scale_mode == "linear"),
+            map(.label "Reset peak/history", .command "net_reset", .shortcut "R")
+        ]),
+        map(.label "&Processes", .items [
+            map(.label "Next sort field", .command "proc_sort_next", .shortcut "s"),
+            map(.label "Reverse sort", .command "proc_sort_rev", .shortcut "S"),
+            map(.label "Tree view", .command "proc_tree_toggle", .shortcut "F5", .checked proc_tree_mode),
+            map(.label "Expand all", .command "proc_tree_expand_all", .shortcut "+", .enabled proc_tree_mode),
+            map(.label "Collapse all", .command "proc_tree_collapse_all", .shortcut "-", .enabled proc_tree_mode),
+            map(.label "Details...", .command "proc_details", .shortcut "e"),
+            map(.label "Focus filter", .command "proc_filter", .shortcut "f"),
+            map(.label "Clear filter", .command "proc_filter_clear", .shortcut "F"),
+            map(.label "Recent filters", .items filter_items, .enabled filter_history.len > 0)
+        ]),
+        map(.label "&Options", .items [
+            map(.label "Pause/Resume", .command "pause", .shortcut "p", .checked paused),
+            map(.label "Set interval...", .command "timeout_prompt", .shortcut "t"),
+            map(.label "Interval", .items timeout_items),
+            map(.label "Compact layout", .command "density", .shortcut "L", .checked compact_mode),
+            map(.label "CPU details", .command "cpu_details", .shortcut "D", .checked show_details),
+            map(.label "CPU bars", .command "cpu_bars", .shortcut "B", .checked show_bars),
+            map(.label "CPU totals", .command "cpu_totals", .shortcut "T", .checked show_totals)
+        ]),
+        map(.label "&Help", .items [
+            map(.label "Help", .command "help", .shortcut "h"),
+            map(.label "Quit", .command "quit", .shortcut "q")
+        ])
+    ]
+end
+
+def run_menu_command(cmd)
+    if cmd == "view_overview"
+        switch_tab(0)
+    else if cmd == "view_cpu"
+        switch_tab(1)
+    else if cmd == "view_memory"
+        switch_tab(2)
+    else if cmd == "view_disks"
+        switch_tab(3)
+    else if cmd == "view_network"
+        switch_tab(4)
+    else if cmd == "view_processes"
+        switch_tab(5)
+    else if cmd == "view_system"
+        switch_tab(6)
+    else if cmd == "iface_prompt"
+        open_prompt("iface", "Network interface", iface)
+    else if cmd == "iface_next"
+        if ifaces.len > 0
+            apply_interface(ifaces[(iface_index + 1) % ifaces.len])
+            update_status()
+            rt::render()
+        endif
+    else if cmd ~ "^iface:"
+        apply_interface(cmd[6:])
+        update_status()
+        rt::render()
+    else if cmd == "scale_log" or cmd == "scale_linear"
+        if cmd == "scale_log"
+            @scale_mode = "log"
+        else
+            @scale_mode = "linear"
+        endif
+        rt::set(net_detail_panel, map(.title "Network  scale " + scale_mode + "  (g)"))
+        layout_ui()
+        update_status()
+        rt::render()
+    else if cmd == "net_reset"
+        @rx_hist = zero_history(history_len)
+        @tx_hist = zero_history(history_len)
+        @prev_net = map(.valid false, .rx 0f, .tx 0f)
+        @refresh = true
+        update_status()
+        rt::render()
+    else if cmd == "proc_sort_next"
+        cycle_proc_sort()
+        update_status()
+        rt::render()
+    else if cmd == "proc_sort_rev"
+        reverse_proc_sort()
+        update_status()
+        rt::render()
+    else if cmd == "proc_tree_toggle"
+        toggle_proc_tree()
+    else if cmd == "proc_tree_expand_all"
+        set_all_tree_expanded(true)
+    else if cmd == "proc_tree_collapse_all"
+        set_all_tree_expanded(false)
+    else if cmd == "proc_details"
+        open_proc_detail()
+    else if cmd == "proc_filter"
+        if tab_index != 5
+            switch_tab(5)
+        endif
+        rt::focus(filter_input)
+        update_status()
+        rt::render()
+    else if cmd == "proc_filter_clear"
+        @filter_text = ""
+        rt::set(filter_input, map(.text ""))
+        @refresh = true
+        update_status()
+        rt::render()
+    else if cmd ~ "^filter:"
+        fv = cmd[7:]
+        @filter_text = fv
+        rt::set(filter_input, map(.text fv))
+        @refresh = true
+        update_status()
+        rt::render()
+    else if cmd == "pause"
+        @paused = not paused
+        if not paused
+            @refresh = true
+        endif
+        update_status()
+        rt::render()
+    else if cmd == "timeout_prompt"
+        open_prompt("timeout", "Timeout (ms)", timeout_ms.as_string)
+    else if cmd ~ "^timeout:"
+        @timeout_ms = cmd[8:].as_int
+        update_status()
+        rt::render()
+    else if cmd == "density"
+        @compact_mode = not compact_mode
+        layout_ui()
+        update_status()
+        rt::render()
+    else if cmd == "cpu_details"
+        @show_details = not show_details
+        layout_ui()
+        update_status()
+        rt::render()
+    else if cmd == "cpu_bars"
+        @show_bars = not show_bars
+        layout_ui()
+        update_status()
+        rt::render()
+    else if cmd == "cpu_totals"
+        @show_totals = not show_totals
+        layout_ui()
+        update_status()
+        rt::render()
+    else if cmd == "help"
+        @help_visible = true
+        rt::set(help_modal, map(.hidden false))
+        rt::render()
+    else if cmd == "quit"
+        @quit = true
+    endif
+end
+
+def apply_cpu_segment_widths()
+    for i = 0 to core_count - 1
+        pcts = core_activity_pcts[i]
+        cum = 0.0
+        prev_target = 0
+        for k = 0 to 6
+            seg = cpu_detail_segments[i][k]
+            if (not show_bars) or k >= pcts.len
+                rt::set(seg, map(.hidden true, .width 0))
+            else
+                cum = cum + pcts[k].as_float
+                target = (cum * cpu_bar_width.as_float / 100.0 + 0.5).as_int
+                if target > cpu_bar_width
+                    target = cpu_bar_width
+                endif
+                w = target - prev_target
+                if w < 0
+                    w = 0
+                endif
+                prev_target = target
+                if w <= 0
+                    rt::set(seg, map(.hidden true, .width 0))
+                else
+                    rt::set(seg, map(.hidden false, .width w, .fill_role act_role(k)))
+                endif
+            endif
+        endfor
+    endfor
+end
+
+def layout_ui()
+    sz = rt::size()
+    cols = sz[0].as_int
+    rows = sz[1].as_int
+    @ui_cols = cols
+    @ui_rows = rows
+
+    page_w = cols - 2
+    if page_w < 20
+        page_w = 20
+    endif
+    page_h = rows - 4
+    if page_h < 8
+        page_h = 8
+    endif
+
+    rt::set(topbar, map(.x 2, .y 1, .width page_w, .height 1))
+    tabs_h = rows - 3
+    if tabs_h < 3
+        tabs_h = 3
+    endif
+    rt::set(tabs, map(.x 2, .y 2, .width page_w, .height tabs_h))
+    rt::set(status, map(.x 2, .y rows, .width page_w, .height 1))
+    rt::set(latency_row, map(.x 2, .y rows - 1, .width page_w, .height 1))
+    @latency_compact = page_w < 60
+    @latency_tiny = page_w < 36
+    if latency_tiny
+        rt::set(latency_label, map(.width 9))
+        rt::set(latency_stats, map(.hidden true, .width 0))
+    else if latency_compact
+        rt::set(latency_label, map(.width 10, .hidden false))
+        rt::set(latency_stats, map(.hidden false, .width 20))
+    else
+        rt::set(latency_label, map(.width 13, .hidden false))
+        rt::set(latency_stats, map(.hidden false, .width 35))
+    endif
+
+    top_pct = 55
+    if compact_mode
+        top_pct = 42
+    endif
+    top_h = (page_h * top_pct / 100).as_int
+    if top_h < 9
+        top_h = 9
+    endif
+    if top_h > page_h - 5
+        top_h = page_h - 5
+    endif
+    if top_h < 4
+        top_h = 4
+    endif
+    proc_y = top_h + 2
+    proc_h = page_h - top_h - 1
+    if proc_h < 3
+        proc_h = 3
+    endif
+    rt::set(top_row, map(.x 1, .y 1, .width page_w, .height top_h))
+    rt::set(overview_proc_panel, map(.x 1, .y proc_y, .width page_w, .height proc_h))
+
+    foreach p in detail_panels
+        rt::set(p, map(.x 1, .y 1, .width page_w, .height page_h))
+    endfor
+
+    side_w = (page_w * 38 / 100).as_int
+    if side_w < 28
+        side_w = 28
+    endif
+    if side_w > 52
+        side_w = 52
+    endif
+    if page_w - side_w - 1 < 28
+        side_w = page_w - 29
+    endif
+    if side_w < 18
+        side_w = 18
+    endif
+    rt::set(side_stack, map(.width side_w))
+
+    cpu_w = page_w - side_w - 3
+    cpu_h = top_h - 2
+    core_cols = 1
+    if cpu_w >= 42
+        core_cols = 2
+    endif
+    rt::set(cpu_core_grid, map(.columns core_cols))
+
+    max_show = 0
+    if show_bars and cpu_h >= 4
+        reserve = 3
+        if cpu_h < 5
+            reserve = 1
+        endif
+        max_rows = cpu_h - reserve
+        if max_rows < 1
+            max_rows = 1
+        endif
+        max_show = max_rows * core_cols
+        if max_show > core_count
+            max_show = core_count
+        endif
+        grid_rows = (max_show + core_cols - 1) / core_cols
+        if grid_rows < 1
+            grid_rows = 1
+        endif
+        rt::set(cpu_core_grid, map(.hidden false, .height grid_rows))
+    else
+        rt::set(cpu_core_grid, map(.hidden true))
+    endif
+    for i = 0 to core_rows.len - 1
+        hidden_row = i >= max_show
+        rt::set(core_rows[i], map(.hidden hidden_row))
+        rt::set(core_pct_labels[i], map(.hidden not show_totals))
+    endfor
+
+    sys_h = 5
+    if compact_mode
+        sys_h = 4
+    endif
+    if top_h < 8
+        sys_h = top_h - 2
+        if sys_h < 3
+            sys_h = 3
+        endif
+    endif
+    rt::set(sys_panel, map(.height sys_h))
+
+    details_w = 20
+    if cols >= 110
+        details_w = 48
+    else if cols >= 100
+        details_w = 42
+    else if cols >= 90
+        details_w = 30
+    endif
+    bar_w = 16
+    if cols >= 110
+        bar_w = 34
+    else if cols >= 100
+        bar_w = 28
+    else if cols >= 90
+        bar_w = 26
+    endif
+    @cpu_bar_width = bar_w
+    for i = 0 to core_count - 1
+        rt::set(cpu_detail_boxes[i], map(.width details_w, .hidden not show_details))
+        rt::set(cpu_detail_bars[i], map(.width bar_w, .hidden not show_bars))
+        rt::set(cpu_detail_totals[i], map(.hidden not show_totals))
+    endfor
+    apply_cpu_segment_widths()
+
+    origin_w = side_w - 4
+    if origin_w < 1
+        origin_w = 1
+    endif
+    rt::set(net_overview_origin, map(.text repeat_text("┈", origin_w)))
+    rt::set(net_origin, map(.text repeat_text("┈", page_w - 4)))
+    if scale_mode == "log"
+        rt::set(net_rx_log_chart, map(.hidden false))
+        rt::set(net_tx_log_chart, map(.hidden false))
+        rt::set(net_rx_lin_chart, map(.hidden true))
+        rt::set(net_tx_lin_chart, map(.hidden true))
+    else
+        rt::set(net_rx_log_chart, map(.hidden true))
+        rt::set(net_tx_log_chart, map(.hidden true))
+        rt::set(net_rx_lin_chart, map(.hidden false))
+        rt::set(net_tx_lin_chart, map(.hidden false))
+    endif
+
+    mw = 68
+    if cols - 8 < mw
+        mw = cols - 8
+    endif
+    if mw < 24
+        mw = 24
+    endif
+    mh = 18
+    if rows - 4 < mh
+        mh = rows - 4
+    endif
+    if mh < 6
+        mh = 6
+    endif
+    mx = (cols - mw) / 2 + 1
+    if mx < 1
+        mx = 1
+    endif
+    my = (rows - mh) / 2 + 1
+    if my < 1
+        my = 1
+    endif
+    rt::set(help_modal, map(.x mx, .y my, .width mw, .height mh))
+
+    pw = 54
+    if cols - 8 < pw
+        pw = cols - 8
+    endif
+    if pw < 24
+        pw = 24
+    endif
+    ph = 7
+    px = (cols - pw) / 2 + 1
+    if px < 1
+        px = 1
+    endif
+    py = (rows - ph) / 2 + 1
+    if py < 1
+        py = 1
+    endif
+    rt::set(prompt_modal, map(.x px, .y py, .width pw, .height ph))
+
+    dw = 74
+    if cols - 8 < dw
+        dw = cols - 8
+    endif
+    if dw < 28
+        dw = 28
+    endif
+    dh = 14
+    if rows - 4 < dh
+        dh = rows - 4
+    endif
+    if dh < 8
+        dh = 8
+    endif
+    dx = (cols - dw) / 2 + 1
+    if dx < 1
+        dx = 1
+    endif
+    dy = (rows - dh) / 2 + 1
+    if dy < 1
+        dy = 1
+    endif
+    rt::set(proc_detail_modal, map(.x dx, .y dy, .width dw, .height dh))
+
+    cw = 54
+    if cols - 8 < cw
+        cw = cols - 8
+    endif
+    if cw < 24
+        cw = 24
+    endif
+    ch = 7
+    cx = (cols - cw) / 2 + 1
+    if cx < 1
+        cx = 1
+    endif
+    cy = (rows - ch) / 2 + 1
+    if cy < 1
+        cy = 1
+    endif
+    rt::set(confirm_modal, map(.x cx, .y cy, .width cw, .height ch))
+end
+
+def update_latency_ui()
+    if latency_tiny
+        left_text = format("f %3.0fms", latency_frame_ms)
+        stats_text = ""
+    else if latency_compact
+        left_text = format("f %4.0fms", latency_frame_ms)
+        stats_text = format("avg %4.0f slip %4.0f", latency_avg_ms, latency_slip_ms)
+    else
+        left_text = format("frame %4.0fms", latency_frame_ms)
+        stats_text = format("avg %4.0fms  slip %4.0fms  max %4.0fms", latency_avg_ms, latency_slip_ms, latency_max_ms)
+    endif
+    stats_role = "muted"
+    if latency_slip_ms > 0f
+        stats_role = "warning"
+    endif
+    rt::set(latency_label, map(.text left_text))
+    rt::set(latency_stats, map(.text stats_text, .style_role stats_role))
+    rt::set(latency_chart, map(.series [map(.values latency_hist, .style_role "accent", .gradient true)]))
+end
+
+def update_status()
+    hint = "1-7  F10 menu  Alt+V/N/P/O/H  q quit  h help"
+    if paused
+        hint = "PAUSED  " + hint
+    endif
+    detail = "t" + tick.as_string + " " + timeout_ms.as_string + "ms"
+    if selected_pid >= 0
+        detail = detail + " p" + selected_pid.as_string
+    endif
+    if filter_text != ""
+        detail = detail + " f:" + short_text(filter_text, 10)
+    endif
+    rt::set(status, map(.text hint, .detail detail))
+    if menubar != 0
+        mstate = rt::get(menubar)
+        if not mstate["open"]
+            rt::set(menubar, map(.items main_menu_items()))
+        endif
+    endif
+end
+
+
+# State and initial data
+core_count = get_cores()
+if core_count < 1
+    core_count = 1
+endif
+history_len = 160
+cpu_hist = zero_history(history_len)
+rx_hist = zero_history(history_len)
+tx_hist = zero_history(history_len)
+
+prev_cpu = map()
+has_cpu_prev = false
+prev_net = map(.valid false, .rx 0f, .tx 0f)
+prev_proc = map()
+
+ifaces = []
+foreach d in net_devices()
+    nm = d["name"].as_string
+    ifaces = ifaces.append(nm)
+endfor
+iface = gw_interface().as_string
+if iface == ""
+    if ifaces.len > 0
+        iface = ifaces[0]
+    endif
+endif
+if iface == ""
+    iface = "lo"
+endif
+found_iface = false
+foreach nm in ifaces
+    if nm == iface
+        found_iface = true
+        break
+    endif
+endfor
+if not found_iface
+    ifaces = ifaces.append(iface)
+endif
+iface_index = 0
+for i = 0 to ifaces.len - 1
+    if ifaces[i] == iface
+        iface_index = i
+    endif
+endfor
+iface_ip = interface_ip(iface)
+
+timeout_ms = 1000
+clk = clktck()
+if clk <= 0
+    clk = 100
+endif
+access = has_privileges()
+
+paused = false
+refresh = true
+quit = false
+show_details = true
+show_bars = true
+show_totals = true
+help_visible = false
+prompt_visible = false
+prompt_kind = ""
+filter_text = ""
+selected_pid = -1
+tick = 0
+tab_index = 0
+scale_mode = "log"
+cpu_warm = 2
+last_sample_ns = epoch_nano_time()
+total_pct = 0f
+user_pct = 0f
+sys_pct = 0f
+core_pct_values = []
+core_activity_pcts = []
+core_hists = []
+for i = 0 to core_count - 1
+    core_pct_values = core_pct_values.append(0f)
+    core_activity_pcts = core_activity_pcts.append([])
+    core_hists = core_hists.append(zero_history(history_len))
+endfor
+overview_pids = []
+detail_pids = []
+cpu_bar_width = 34
+ui_cols = 0
+ui_rows = 0
+menubar = 0
+compact_mode = false
+proc_sort_field = "user"
+proc_sort_desc = true
+proc_sort_fields = ["user", "sys", "cpu", "mem", "pid", "name", "state", "ppid", "thr", "cmd"]
+proc_table_fields = ["state", "ppid", "pid", "user", "sys", "thr", "cmd"]
+proc_all_pids = []
+overview_sort_field = "cpu"
+overview_sort_desc = true
+overview_sort_fields = ["pid", "name", "cpu", "mem", "cmd"]
+filter_history = []
+proc_detail_visible = false
+confirm_visible = false
+pending_signal_pid = -1
+pending_signal_name = ""
+proc_tree_mode = false
+tree_expanded = map()
+tree_pids = []
+latency_hist = zero_history(history_len)
+frame_time_hist = zero_history(history_len)
+latency_samples = 0
+latency_avg_window = 30
+latency_frame_ms = 0f
+latency_slip_ms = 0f
+latency_avg_ms = 0f
+latency_max_ms = 0f
+latency_compact = false
+latency_tiny = false
+
+
+rt::open()
+try
+    rt::theme_set(map(
+        .styles map(
+            .base map(.fg rgb(210, 225, 240), .bg rgb(9, 13, 20)),
+            .muted map(.fg rgb(105, 125, 150), .bg rgb(9, 13, 20)),
+            .accent map(.fg rgb(80, 215, 255), .bg rgb(9, 13, 20), .bold true),
+            .success map(.fg rgb(80, 235, 160), .bg rgb(9, 13, 20), .bold true),
+            .warning map(.fg rgb(250, 215, 95), .bg rgb(9, 13, 20), .bold true),
+            .error map(.fg rgb(255, 100, 115), .bg rgb(9, 13, 20), .bold true),
+            .panel map(.fg rgb(210, 225, 240), .bg rgb(9, 13, 20)),
+            .panel_border map(.fg rgb(45, 65, 90), .bg rgb(9, 13, 20)),
+            .panel_title map(.fg rgb(80, 215, 255), .bg rgb(9, 13, 20), .bold true),
+            .focused map(.fg rgb(9, 13, 20), .bg rgb(80, 215, 255), .bold true),
+            .selected map(.fg rgb(9, 13, 20), .bg rgb(120, 230, 255), .bold true),
+            .input map(.fg rgb(225, 235, 245), .bg rgb(18, 27, 40)),
+            .cursor map(.fg rgb(9, 13, 20), .bg rgb(80, 215, 255)),
+            .button map(.fg rgb(210, 225, 240), .bg rgb(24, 36, 52)),
+            .button_focus map(.fg rgb(9, 13, 20), .bg rgb(80, 215, 255), .bold true),
+            .status map(.fg rgb(215, 230, 245), .bg rgb(20, 32, 47)),
+            .disabled map(.fg rgb(75, 92, 112), .bg rgb(9, 13, 20), .dim true),
+            .progress_fill map(.fg rgb(80, 215, 255), .bg rgb(9, 13, 20)),
+            .progress_empty map(.fg rgb(38, 52, 70), .bg rgb(9, 13, 20)),
+            .progress_label map(.fg rgb(190, 210, 230), .bg rgb(9, 13, 20)),
+            .bar_ok map(.fg rgb(70, 230, 150), .bg rgb(9, 13, 20)),
+            .bar_warn map(.fg rgb(250, 210, 90), .bg rgb(9, 13, 20)),
+            .bar_hot map(.fg rgb(255, 95, 115), .bg rgb(9, 13, 20)),
+            .bar_empty map(.fg rgb(36, 49, 66), .bg rgb(9, 13, 20)),
+            .net_rx map(.fg rgb(0, 220, 255), .bg rgb(9, 13, 20)),
+            .net_tx map(.fg rgb(255, 85, 210), .bg rgb(9, 13, 20)),
+            .chart_cpu map(.fg rgb(80, 225, 255), .bg rgb(9, 13, 20)),
+            .graph_bg map(.fg rgb(42, 58, 78), .bg rgb(9, 13, 20)),
+            .mem_total_role map(.fg rgb(80, 215, 255), .bg rgb(9, 13, 20)),
+            .mem_free_role map(.fg rgb(70, 230, 150), .bg rgb(9, 13, 20)),
+            .mem_avail_role map(.fg rgb(0, 220, 255), .bg rgb(9, 13, 20)),
+            .mem_cached_role map(.fg rgb(250, 210, 90), .bg rgb(9, 13, 20)),
+            .mem_active_role map(.fg rgb(255, 150, 80), .bg rgb(9, 13, 20)),
+            .swap_free_role map(.fg rgb(160, 140, 255), .bg rgb(9, 13, 20)),
+            .mon_use_role map(.fg rgb(255, 85, 210), .bg rgb(9, 13, 20)),
+            .cpu_act_1 map(.fg rgb(255, 90, 90), .bg rgb(9, 13, 20)),
+            .cpu_act_2 map(.fg rgb(255, 160, 80), .bg rgb(9, 13, 20)),
+            .cpu_act_3 map(.fg rgb(250, 220, 90), .bg rgb(9, 13, 20)),
+            .cpu_act_4 map(.fg rgb(110, 235, 140), .bg rgb(9, 13, 20)),
+            .cpu_act_5 map(.fg rgb(70, 210, 255), .bg rgb(9, 13, 20)),
+            .cpu_act_6 map(.fg rgb(140, 140, 255), .bg rgb(9, 13, 20)),
+            .cpu_act_7 map(.fg rgb(220, 120, 255), .bg rgb(9, 13, 20))
+        ),
+        .borders map(.panel "rounded", .modal "heavy", .default "rounded", .focused "heavy"),
+        .glyphs map(
+            .meter "■",
+            .progress_h map(.filled "■", .partial "■", .empty "■", .head ""),
+            .scrollbar_track "│",
+            .scrollbar_thumb "█"
+        ),
+        .formats map(
+            .progress_percent "{percent}%",
+            .progress_none ""
+        )
+    ))
+
+    rt::set(0, map(.layout "absolute", .padding 0, .spacing 0))
+
+    topbar = add_widget(0, "container", map(
+        .x 2, .y 1, .width 78, .height 1,
+        .layout "horizontal",
+        .spacing 1,
+        .expand false
+    ))
+    header_label = add_widget(topbar, "label", map(
+        .width 26,
+        .height 1,
+        .style_role "accent",
+        .text "◆ Za Monitor"
+    ))
+    menubar = add_widget(topbar, "menubar", map(
+        .height 1,
+        .expand true,
+        .selected 0,
+        .items main_menu_items()
+    ))
+
+    tabs = add_widget(0, "tabs", map(
+        .x 2, .y 2, .width 78, .height 27,
+        .items ["1 Overview", "2 CPU", "3 Mem", "4 Disks", "5 Net", "6 Procs", "7 System"],
+        .selected 0
+    ))
+
+    overview_page = add_widget(tabs, "container", map(
+        .layout "absolute",
+        .padding 0,
+        .spacing 0,
+        .expand false
+    ))
+
+    top_row = add_widget(overview_page, "container", map(
+        .x 1, .y 1, .width 78, .height 10,
+        .layout "horizontal",
+        .spacing 1,
+        .expand false
+    ))
+
+    cpu_panel = add_widget(top_row, "panel", map(
+        .title "CPU",
+        .layout "vertical",
+        .spacing 0,
+        .expand true
+    ))
+    cpu_chart = add_widget(cpu_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .expand true,
+        .min_height 2,
+        .min 0,
+        .max 100,
+        .series [map(.values cpu_hist, .style_role "chart_cpu", .gradient true)]
+    ))
+    cpu_core_grid = add_widget(cpu_panel, "grid", map(
+        .layout "grid",
+        .columns 2,
+        .spacing 0,
+        .height 4,
+        .expand false
+    ))
+
+    core_rows = []
+    core_charts = []
+    core_pct_labels = []
+    for i = 0 to core_count - 1
+        row = add_widget(cpu_core_grid, "container", map(
+            .layout "horizontal",
+            .spacing 0,
+            .height 1,
+            .expand false
+        ))
+        add_widget(row, "label", map(
+            .width 4,
+            .height 1,
+            .style_role "muted",
+            .text "C" + i.as_string
+        ))
+        core_chart = add_widget(row, "chart", map(
+            .chart "braille",
+            .resample "window",
+            .direction "up",
+            .graph_background true,
+            .empty_role "graph_bg",
+            .expand true,
+            .height 1,
+            .min_height 1,
+            .min 0,
+            .max 100,
+            .series [map(.values core_hists[i], .style_role "chart_cpu", .gradient true)]
+        ))
+        pct_label = add_widget(row, "label", map(
+            .width 5,
+            .height 1,
+            .align "right",
+            .style_role "muted",
+            .text "  0% "
+        ))
+        core_rows = core_rows.append(row)
+        core_charts = core_charts.append(core_chart)
+        core_pct_labels = core_pct_labels.append(pct_label)
+    endfor
+
+    side_stack = add_widget(top_row, "container", map(
+        .layout "vertical",
+        .spacing 1,
+        .width 30,
+        .expand false
+    ))
+
+    sys_panel = add_widget(side_stack, "panel", map(
+        .title "Memory / Disk",
+        .layout "vertical",
+        .spacing 0,
+        .height 5,
+        .expand false
+    ))
+    mem_bar = add_meter_row(sys_panel, "Mem", "bar_ok")
+    swap_bar = add_meter_row(sys_panel, "Swap", "bar_ok")
+    disk_bar = add_meter_row(sys_panel, "Disk", "bar_ok")
+
+    net_panel = add_widget(side_stack, "panel", map(
+        .title "Network",
+        .layout "vertical",
+        .spacing 0,
+        .expand true
+    ))
+    net_label = add_widget(net_panel, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "measuring network..."
+    ))
+    net_rx_chart = add_widget(net_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .direction "up",
+        .expand true,
+        .min_height 1,
+        .min 0,
+        .series [map(.values rx_hist, .style_role "net_rx", .gradient true)]
+    ))
+    net_overview_origin = add_widget(net_panel, "label", map(
+        .height 1,
+        .align "center",
+        .style_role "muted",
+        .text ""
+    ))
+    net_tx_chart = add_widget(net_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .direction "down",
+        .expand true,
+        .min_height 1,
+        .min 0,
+        .series [map(.values tx_hist, .style_role "net_tx", .gradient true)]
+    ))
+
+    overview_proc_panel = add_widget(overview_page, "panel", map(
+        .x 1, .y 12, .width 78, .height 10,
+        .title "Processes",
+        .layout "vertical",
+        .spacing 0
+    ))
+    overview_table = add_widget(overview_proc_panel, "table", map(
+        .headers ["PID", "NAME", "CPU%", "MEM", "COMMAND"],
+        .rows [],
+        .sortable true,
+        .sort_column 2,
+        .sort_desc true,
+        .expand true
+    ))
+
+    # --- CPU detail page ---
+    cpu_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    cpu_detail_panel = add_widget(cpu_page, "panel", map(
+        .x 1, .y 1, .width 78, .height 20,
+        .title "CPU Details",
+        .layout "vertical",
+        .spacing 0
+    ))
+    cpu_warmup_label = add_widget(cpu_detail_panel, "label", map(
+        .height 1,
+        .style_role "warning",
+        .text "Checking previous CPU values."
+    ))
+    cpu_legend = add_widget(cpu_detail_panel, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 1,
+        .expand false
+    ))
+    cpu_order = ["user", "system", "iowait", "irq", "softirq", "steal", "guest"]
+    for k = 0 to cpu_order.len - 1
+        add_widget(cpu_legend, "label", map(
+            .height 1,
+            .style_role act_role(k),
+            .text "■ " + act_abbrev(cpu_order[k])
+        ))
+    endfor
+    cpu_scroll = add_widget(cpu_detail_panel, "scroll_view", map(
+        .expand true
+    ))
+    cpu_detail_rows = []
+    cpu_detail_boxes = []
+    cpu_detail_act_labels = []
+    cpu_detail_bars = []
+    cpu_detail_segments = []
+    cpu_detail_totals = []
+    for i = 0 to core_count - 1
+        row = add_widget(cpu_scroll, "container", map(
+            .layout "horizontal",
+            .spacing 0,
+            .height 1,
+            .expand false
+        ))
+        add_widget(row, "label", map(
+            .width 5,
+            .height 1,
+            .style_role "muted",
+            .text "C" + i.as_string
+        ))
+        det_box = add_widget(row, "container", map(
+            .layout "horizontal",
+            .spacing 1,
+            .width 42,
+            .height 1,
+            .expand false
+        ))
+        act_labels = []
+        for k = 0 to cpu_order.len - 1
+            lbl = add_widget(det_box, "label", map(
+                .height 1,
+                .style_role act_role(k),
+                .text ""
+            ))
+            act_labels = act_labels.append(lbl)
+        endfor
+        bar_box = add_widget(row, "container", map(
+            .layout "horizontal",
+            .spacing 0,
+            .width 34,
+            .height 1,
+            .expand false
+        ))
+        segs = []
+        for k = 0 to 6
+            seg = add_widget(bar_box, "progress", map(
+                .hidden true,
+                .width 0,
+                .height 1,
+                .min 0,
+                .max 100,
+                .value 100,
+                .format "none",
+                .fill_role act_role(k),
+                .empty_role "bar_empty",
+                .label_role "muted"
+            ))
+            segs = segs.append(seg)
+        endfor
+        total_label = add_widget(row, "label", map(
+            .width 7,
+            .height 1,
+            .align "right",
+            .style_role "muted",
+            .text "0"
+        ))
+        cpu_detail_rows = cpu_detail_rows.append(row)
+        cpu_detail_boxes = cpu_detail_boxes.append(det_box)
+        cpu_detail_act_labels = cpu_detail_act_labels.append(act_labels)
+        cpu_detail_bars = cpu_detail_bars.append(bar_box)
+        cpu_detail_segments = cpu_detail_segments.append(segs)
+        cpu_detail_totals = cpu_detail_totals.append(total_label)
+    endfor
+
+    # --- Memory detail page ---
+    mem_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    memory_panel = add_widget(mem_page, "panel", map(
+        .x 1, .y 1, .width 78, .height 20,
+        .title "Memory Details",
+        .layout "vertical",
+        .spacing 0
+    ))
+    mem_row_total = add_stat_row(memory_panel, "Total", "mem_total_role", ["mem_total_role"])
+    mem_row_free = add_stat_row(memory_panel, "Free", "mem_free_role", ["mem_free_role"])
+    mem_row_avail = add_stat_row(memory_panel, "Avail", "mem_avail_role", ["mem_avail_role"])
+    mem_row_cached = add_stat_row(memory_panel, "Cached", "mem_cached_role", ["mem_cached_role"])
+    mem_row_active = add_stat_row(memory_panel, "Active", "mem_active_role", ["mem_active_role"])
+    mem_row_swap = add_stat_row(memory_panel, "Fr Swap", "swap_free_role", ["swap_free_role"])
+    mem_row_mon = add_stat_row(memory_panel, "Mon Use", "mon_use_role", ["mon_use_role"])
+    slab_panel = add_widget(memory_panel, "panel", map(
+        .title "Slab Top 5",
+        .layout "vertical",
+        .spacing 0,
+        .expand true
+    ))
+    slab_label = add_widget(slab_panel, "label", map(
+        .expand true,
+        .style_role "base",
+        .text "measuring..."
+    ))
+
+    # --- Disks page ---
+    disks_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    disks_panel = add_widget(disks_page, "panel", map(
+        .x 1, .y 1, .width 78, .height 20,
+        .title "Disks",
+        .layout "vertical",
+        .spacing 0
+    ))
+    disks_table = add_widget(disks_panel, "table", map(
+        .headers ["PATH", "SIZE", "AVAIL", "USE%", "MOUNT"],
+        .rows [],
+        .expand true
+    ))
+
+    # --- Network detail page ---
+    net_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    net_detail_panel = add_widget(net_page, "panel", map(
+        .x 1, .y 1, .width 78, .height 20,
+        .title "Network",
+        .layout "vertical",
+        .spacing 0
+    ))
+    net_detail_label = add_widget(net_detail_panel, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "measuring..."
+    ))
+    net_rx_log_chart = add_widget(net_detail_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .direction "up",
+        .expand true,
+        .min_height 2,
+        .min 0,
+        .max 100,
+        .series [map(.values rx_hist, .style_role "net_rx", .gradient true)]
+    ))
+    net_rx_lin_chart = add_widget(net_detail_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .direction "up",
+        .expand true,
+        .min_height 2,
+        .min 0,
+        .hidden true,
+        .series [map(.values rx_hist, .style_role "net_rx", .gradient true)]
+    ))
+    net_origin = add_widget(net_detail_panel, "label", map(
+        .height 1,
+        .align "center",
+        .style_role "muted",
+        .text ""
+    ))
+    net_tx_log_chart = add_widget(net_detail_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .direction "down",
+        .expand true,
+        .min_height 2,
+        .min 0,
+        .max 100,
+        .series [map(.values tx_hist, .style_role "net_tx", .gradient true)]
+    ))
+    net_tx_lin_chart = add_widget(net_detail_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .direction "down",
+        .expand true,
+        .min_height 2,
+        .min 0,
+        .hidden true,
+        .series [map(.values tx_hist, .style_role "net_tx", .gradient true)]
+    ))
+
+    # --- Process detail page ---
+    proc_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    proc_detail_panel = add_widget(proc_page, "panel", map(
+        .x 1, .y 1, .width 78, .height 20,
+        .title "Processes",
+        .layout "vertical",
+        .spacing 0
+    ))
+    proc_detail_table = add_widget(proc_detail_panel, "table", map(
+        .headers ["ST", "PPID", "PID", "USER", "SYS", "THR", "COMMAND"],
+        .rows [],
+        .sortable true,
+        .sort_column 3,
+        .sort_desc true,
+        .expand true
+    ))
+    proc_tree = add_widget(proc_detail_panel, "table", map(
+        .headers ["ST", "PPID", "PID", "USER", "SYS", "THR", "COMMAND"],
+        .rows [],
+        .sortable true,
+        .sort_column 3,
+        .sort_desc true,
+        .tree true,
+        .tree_column 6,
+        .tree_role "muted",
+        .hidden true,
+        .expand true
+    ))
+    filter_input = add_widget(proc_detail_panel, "input", map(
+        .height 1,
+        .placeholder "Regex filter on command (/ or f, Enter apply, Esc table)",
+        .style_role "input"
+    ))
+
+    # --- System page ---
+    system_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    system_panel = add_widget(system_page, "panel", map(
+        .x 1, .y 1, .width 78, .height 20,
+        .title "System",
+        .layout "vertical",
+        .spacing 0
+    ))
+    env_label = add_widget(system_panel, "label", map(
+        .height 8,
+        .expand false,
+        .text ""
+    ))
+    files_label = add_widget(system_panel, "label", map(
+        .expand true,
+        .text "measuring..."
+    ))
+
+    detail_panels = [
+        cpu_detail_panel, memory_panel, disks_panel,
+        net_detail_panel, proc_detail_panel, system_panel
+    ]
+
+    status = add_widget(0, "status_bar", map(
+        .x 2, .y 23, .width 78, .height 1,
+        .text "1-7 views  F10 menu  Alt+V/N/P/O/H  q quit  f filter  h help",
+        .detail "starting"
+    ))
+
+    latency_row = add_widget(0, "container", map(
+        .x 2, .y 22, .width 78, .height 1,
+        .layout "horizontal",
+        .spacing 1,
+        .expand false
+    ))
+    latency_label = add_widget(latency_row, "label", map(
+        .width 13,
+        .height 1,
+        .style_role "muted",
+        .text "frame   0ms"
+    ))
+    latency_chart = add_widget(latency_row, "chart", map(
+        .chart "blocks",
+        .resample "window",
+        .height 1,
+        .min_height 1,
+        .expand true,
+        .min 0,
+        .series [map(.values latency_hist, .style_role "accent", .gradient true)]
+    ))
+    latency_stats = add_widget(latency_row, "label", map(
+        .width 35,
+        .height 1,
+        .align "right",
+        .style_role "muted",
+        .text "avg   0ms  slip   0ms  max   0ms"
+    ))
+
+    help_modal = add_widget(0, "modal", map(
+        .x 12, .y 6, .width 68, .height 18,
+        .title "Help",
+        .layout "vertical",
+        .padding 1,
+        .spacing 0,
+        .hidden true
+    ))
+    add_widget(help_modal, "label", map(
+        .text "Key controls / menus\n" +
+              "  1-7 views  F10 opens/closes the menu bar\n" +
+              "  Alt+V View  Alt+N Network  Alt+P Processes\n" +
+              "  Alt+O Options  Alt+H Help  (or click menubar)\n" +
+              "  q quit  p pause  h help  r refresh  Ctrl-L redraw\n" +
+              "  t interval prompt  i interface prompt  I cycle iface\n" +
+              "  g network log/linear  R reset network peak/history\n" +
+              "  f or / filter  Enter apply  F clear  Esc table\n" +
+              "  s sort field  S reverse sort  F5 process tree  e details\n" +
+              "  tree: Left/Right or Enter/Space fold  + expand  - collapse\n" +
+              "  click headers to sort  mouse wheel scrolls tables\n" +
+              "  D / B / T CPU details / bars / totals\n" +
+              "  latency row: frame time, 30-frame avg, slip over period\n" +
+              "  L compact layout  Ctrl-C quit"
+    ))
+
+    prompt_modal = add_widget(0, "modal", map(
+        .x 12, .y 6, .width 54, .height 7,
+        .title "Set",
+        .layout "vertical",
+        .padding 1,
+        .spacing 0,
+        .hidden true
+    ))
+    prompt_label = add_widget(prompt_modal, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text ""
+    ))
+    prompt_input = add_widget(prompt_modal, "input", map(
+        .height 1,
+        .style_role "input"
+    ))
+
+    proc_detail_modal = add_widget(0, "modal", map(
+        .x 12, .y 6, .width 74, .height 14,
+        .title "Process Details",
+        .layout "vertical",
+        .padding 1,
+        .spacing 0,
+        .hidden true
+    ))
+    proc_detail_text = add_widget(proc_detail_modal, "label", map(
+        .expand true,
+        .text ""
+    ))
+    proc_detail_buttons = add_widget(proc_detail_modal, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 1,
+        .expand false
+    ))
+    btn_pd_int = add_widget(proc_detail_buttons, "button", map(.text "SIGINT", .width 8, .height 1))
+    btn_pd_term = add_widget(proc_detail_buttons, "button", map(.text "SIGTERM", .width 9, .height 1))
+    btn_pd_kill = add_widget(proc_detail_buttons, "button", map(.text "SIGKILL", .width 9, .height 1))
+    btn_pd_close = add_widget(proc_detail_buttons, "button", map(.text "Close", .width 8, .height 1))
+
+    confirm_modal = add_widget(0, "modal", map(
+        .x 12, .y 6, .width 54, .height 7,
+        .title "Confirm signal",
+        .layout "vertical",
+        .padding 1,
+        .spacing 0,
+        .hidden true
+    ))
+    confirm_label = add_widget(confirm_modal, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text ""
+    ))
+    confirm_buttons = add_widget(confirm_modal, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 1,
+        .expand false
+    ))
+    btn_confirm_yes = add_widget(confirm_buttons, "button", map(.text "Send", .width 8, .height 1))
+    btn_confirm_cancel = add_widget(confirm_buttons, "button", map(.text "Cancel", .width 10, .height 1))
+
+    env_text = "Hostname             : " + hostname() + "\n"
+    env_text = env_text + "User                 : " + user() + "\n"
+    env_text = env_text + "OS                   : " + os() + "\n"
+    env_text = env_text + "Locale               : " + lang() + "\n"
+    env_text = env_text + "Distribution         : " + release_name() + "\n"
+    env_text = env_text + "Distribution Version : " + release_version() + "\n"
+    if os() == "linux"
+        env_text = env_text + "Bash Version         : " + bash_version() + "\n"
+    endif
+    rt::set(env_label, map(.text env_text))
+
+    layout_ui()
+    focus_page(0)
+    update_status()
+
+    while not quit
+        if refresh
+            sample_ns = epoch_nano_time()
+            elapsed_ns = sample_ns - last_sample_ns
+            if elapsed_ns <= 0
+                elapsed_ns = 1000000
+            endif
+            elapsed = elapsed_ns.as_float / 1000000000.0
+
+            if cpu_warm > 0
+                cpu_warm = cpu_warm - 1
+                cpu_warming = true
+            else
+                cpu_warming = false
+            endif
+
+            # CPU deltas, activity details, and history
+            ci = cpu_info()
+            core_maps = map()
+            ordered = []
+            try
+                m = ci.Usage["cores"]
+                if m != nil
+                    core_maps = m
+                    ordered = core_maps.keys.sort(map(.alphanumeric true))
+                endif
+            catch err
+                core_maps = map()
+                ordered = []
+            endtry
+            sum_total = 0f
+            sum_idle = 0f
+            sum_user = 0f
+            sum_sys = 0f
+            for i = 0 to ordered.len - 1
+                core = ordered[i]
+                vals = core_maps[core]
+                ctot = 0f
+                cidle = 0f
+                cuser = 0f
+                csys = 0f
+                act = map()
+                foreach k in vals.keys
+                    v = vals[k].as_float
+                    ctot = ctot + v
+                    if k == "idle" or k == "iowait"
+                        cidle = cidle + v
+                    endif
+                    if k == "user" or k == "nice"
+                        cuser = cuser + v
+                    endif
+                    if k == "system" or k == "irq" or k == "softirq" or k == "steal"
+                        csys = csys + v
+                    endif
+                    if k != "idle" and k != "nice" and k != "guest_nice"
+                        act[k] = v
+                    endif
+                endfor
+                act_total = 0f
+                foreach k in act.keys
+                    act_total = act_total + act[k].as_float
+                endfor
+                pct = 0f
+                dact = map()
+                dact_total = 0f
+                if has_cpu_prev and key(ref prev_cpu, core)
+                    pv = prev_cpu[core]
+                    dtot = ctot - pv["total"]
+                    didle = cidle - pv["idle"]
+                    duser = cuser - pv["user"]
+                    dsys = csys - pv["sys"]
+                    if dtot > 0f
+                        active = dtot - didle
+                        if active < 0f
+                            active = 0f
+                        endif
+                        pct = clamp_pct(100f * active / dtot)
+                        sum_total = sum_total + dtot
+                        sum_idle = sum_idle + didle
+                        sum_user = sum_user + duser
+                        sum_sys = sum_sys + dsys
+                    endif
+                    pact = pv["act"]
+                    foreach k in act.keys
+                        pv_val = 0f
+                        if key(ref pact, k)
+                            pv_val = pact[k].as_float
+                        endif
+                        d = act[k].as_float - pv_val
+                        if d < 0f
+                            d = 0f
+                        endif
+                        dact[k] = d
+                        dact_total = dact_total + d
+                    endfor
+                else
+                    foreach k in act.keys
+                        dact[k] = 0f
+                    endfor
+                endif
+                prev_cpu[core] = map(.total ctot, .idle cidle, .user cuser, .sys csys, .act act)
+                if i < core_count
+                    core_pct_values[i] = pct
+                    core_hists[i] = append_history(core_hists[i], pct)
+                    if tab_index == 0
+                        rt::set(core_charts[i], map(
+                            .series [map(.values core_hists[i], .style_role load_role(pct), .gradient true)]
+                        ))
+                        rt::set(core_pct_labels[i], map(
+                            .text format("%3d%% ", pct.as_int),
+                            .style_role load_role(pct)
+                        ))
+                    endif
+                    order = ["user", "system", "iowait", "irq", "softirq", "steal", "guest"]
+                    pcts = []
+                    for n_idx = 0 to order.len - 1
+                        nm = order[n_idx]
+                        if key(ref dact, nm)
+                            dv = dact[nm].as_float
+                            pv_pct = 0f
+                            if dact_total > 0f
+                                pv_pct = 100f * dv / dact_total
+                            endif
+                            pcts = pcts.append(pv_pct)
+                            if tab_index == 1
+                                rt::set(cpu_detail_act_labels[i][n_idx], map(
+                                    .hidden false,
+                                    .text act_abbrev(nm) + format("%.0f", dv)
+                                ))
+                            endif
+                        else
+                            pcts = pcts.append(0f)
+                            if tab_index == 1
+                                rt::set(cpu_detail_act_labels[i][n_idx], map(.hidden true))
+                            endif
+                        endif
+                    endfor
+                    core_activity_pcts[i] = pcts
+                    if tab_index == 1
+                        rt::set(cpu_detail_totals[i], map(.text format("%6.0f", dact_total)))
+                    endif
+                endif
+            endfor
+            if has_cpu_prev and sum_total > 0f
+                active = sum_total - sum_idle
+                if active < 0f
+                    active = 0f
+                endif
+                total_pct = clamp_pct(100f * active / sum_total)
+                user_pct = clamp_pct(100f * sum_user / sum_total)
+                sys_pct = clamp_pct(100f * sum_sys / sum_total)
+                cpu_hist = append_history(cpu_hist, total_pct)
+            endif
+            has_cpu_prev = true
+            if tab_index == 1
+                if not cpu_warming
+                    apply_cpu_segment_widths()
+                endif
+                rt::set(cpu_warmup_label, map(.hidden not cpu_warming))
+                rt::set(cpu_scroll, map(.hidden cpu_warming))
+            endif
+
+            loads = sys_load()
+            l1 = 0f
+            l5 = 0f
+            l15 = 0f
+            if loads.key("load_1min")
+                l1 = loads["load_1min"].as_float
+            endif
+            if loads.key("load_5min")
+                l5 = loads["load_5min"].as_float
+            endif
+            if loads.key("load_15min")
+                l15 = loads["load_15min"].as_float
+            endif
+
+            cpu_title = "CPU " + format("%.1f%%", total_pct)
+            if show_details
+                cpu_title = cpu_title + " u" + format("%.1f", user_pct) + " s" + format("%.1f", sys_pct)
+            endif
+            if show_totals
+                cpu_title = cpu_title + " L " + format("%.2f", l1) + " " + format("%.2f", l5) + " " + format("%.2f", l15)
+            endif
+            if tab_index == 0
+                rt::set(cpu_panel, map(.title cpu_title))
+                rt::set(cpu_chart, map(
+                    .series [map(.values cpu_hist, .style_role "chart_cpu", .gradient true)]
+                ))
+            endif
+
+            # Memory, swap, slab, and disk details
+            res = sys_resources()
+            mem_detailed = mem_info()
+            mem_total = res.MemoryTotal.as_float
+            mem_used = res.MemoryUsed.as_float
+            mem_free = res.MemoryFree.as_float
+            mem_cached = res.MemoryCached.as_float
+            mem_avail = mem_detailed.Available.as_float
+            mem_active = mem_detailed.Used.as_float
+            if winterm()
+                mem_avail = mem_free
+            endif
+            mem_pct = 0f
+            if mem_total > 0f
+                mem_pct = clamp_pct(100f * mem_used / mem_total)
+            endif
+            swap_total = res.SwapTotal.as_float
+            swap_used = res.SwapUsed.as_float
+            swap_free = res.SwapFree.as_float
+            swap_pct = 0f
+            if swap_total > 0f
+                swap_pct = clamp_pct(100f * swap_used / swap_total)
+            endif
+
+            if tab_index == 2
+                gm = get_mem()
+                mon_alloc_mb = gm.Alloc.as_float
+                mon_alloc_bytes = mon_alloc_mb * 1048576.0
+                mon_pct = 0f
+                if mem_avail > 0f
+                    mon_pct = clamp_pct(100f * mon_alloc_bytes / mem_avail)
+                endif
+                total_pct_row = 100f
+                free_pct = 0f
+                avail_pct = 0f
+                cached_pct = 0f
+                active_pct = 0f
+                swap_free_pct = 0f
+                if mem_total > 0f
+                    free_pct = clamp_pct(100f * mem_free / mem_total)
+                    avail_pct = clamp_pct(100f * mem_avail / mem_total)
+                    cached_pct = clamp_pct(100f * mem_cached / mem_total)
+                    active_pct = clamp_pct(100f * mem_active / mem_total)
+                endif
+                if swap_total > 0f
+                    swap_free_pct = clamp_pct(100f * swap_free / swap_total)
+                endif
+                update_stat_row(mem_row_total, mem_total, total_pct_row)
+                update_stat_row(mem_row_free, mem_free, free_pct)
+                update_stat_row(mem_row_avail, mem_avail, avail_pct)
+                update_stat_row(mem_row_cached, mem_cached, cached_pct)
+                update_stat_row(mem_row_active, mem_active, active_pct)
+                update_stat_row(mem_row_swap, swap_free, swap_free_pct)
+                update_stat_row(mem_row_mon, mon_alloc_bytes, mon_pct)
+
+                if access
+                    slab_list = []
+                    foreach info in mem_detailed.Slab
+                        if info != nil
+                            size_mb = info.ActiveObjs.as_float * info.ObjSize.as_float / 1048576.0
+                            slab_list = slab_list.append(anon(.name key_info.as_string, .mb size_mb))
+                        endif
+                    endfor
+                    slab_list = ssort(slab_list, "mb", false)
+                    slab_text = format("%-20s %10s\n", "slab allocatee", "MB size")
+                    slab_count = 0
+                    foreach s in slab_list
+                        if slab_count >= 5
+                            break
+                        endif
+                        slab_text = slab_text + format("%-20s %10.2f\n", short_text(s.name, 20), s.mb)
+                        slab_count = slab_count + 1
+                    endfor
+                    if slab_count == 0
+                        slab_text = slab_text + "No slab data available.\n"
+                    endif
+                    rt::set(slab_label, map(.text slab_text))
+                else
+                    rt::set(slab_label, map(.text "Slab information requires root access.\n"))
+                endif
+            endif
+
+            if tab_index == 0 or tab_index == 3
+                disks_all = disk_usage()
+                disk_total = 0f
+                disk_used = 0f
+                disk_pct = 0f
+                disk_mount = ""
+                root_found = false
+                root_pct = 0f
+                best_pct = -1f
+                foreach d in disks_all
+                    size = d["size"].as_float
+                    if size <= 0f
+                        continue
+                    endif
+                    mp = d["mounted_path"].as_string
+                    p = d["usage_percent"].as_float
+                    if mp == "/"
+                        root_found = true
+                        root_pct = p
+                        disk_total = size
+                        disk_used = d["used"].as_float
+                        disk_mount = mp
+                        disk_pct = p
+                    endif
+                    if p > best_pct
+                        best_pct = p
+                        if not root_found
+                            disk_total = size
+                            disk_used = d["used"].as_float
+                            disk_mount = mp
+                            disk_pct = p
+                        endif
+                    endif
+                endfor
+                if root_found
+                    disk_pct = root_pct
+                endif
+                if tab_index == 0
+                    rt::set(mem_bar, map(.value mem_pct, .fill_role load_role(mem_pct)))
+                    rt::set(swap_bar, map(.value swap_pct, .fill_role load_role(swap_pct)))
+                    rt::set(disk_bar, map(.value disk_pct, .fill_role load_role(disk_pct)))
+                    sys_title = "Mem " + format("%.0f%%", mem_pct) + " "
+                    if ui_cols >= 95
+                        sys_title = sys_title + fmt_compact(mem_used) + "/" + fmt_compact(mem_total) + "  Disk " + format("%.0f%%", disk_pct)
+                    else
+                        sys_title = sys_title + fmt_pair(mem_used, mem_total) + " D" + format("%.0f%%", disk_pct)
+                    endif
+                    rt::set(sys_panel, map(.title sys_title))
+                endif
+
+                if tab_index == 3
+                    sorted_disks = []
+                    foreach d in disks_all
+                        device = d["path"].as_string
+                        skip = false
+                        case os()
+                        contains "windows"
+                            if device ~ `^([^A-Z]:)`
+                                skip = true
+                            endif
+                        or
+                            if device ~ `^([a-zA-Z]:|driver|/dev/loop|/dev/sr|tmpfs|run|snapfuse)`
+                                skip = true
+                            endif
+                        endcase
+                        if skip
+                            continue
+                        endif
+                        sorted_disks = sorted_disks.append(anon(
+                            .device device,
+                            .total d["size"].as_int,
+                            .available d["available"].as_int,
+                            .usage_pct d["usage_percent"],
+                            .mountpoint d["mounted_path"].as_string
+                        ))
+                    endfor
+                    sorted_disks = ssort(sorted_disks, "usage_pct", false)
+                    disk_rows = []
+                    disk_count = 0
+                    foreach disk in sorted_disks
+                        if disk_count >= 6
+                            break
+                        endif
+                        disk_rows = disk_rows.append([
+                            short_text(disk.device, 16),
+                            fmt_compact(disk.total),
+                            fmt_compact(disk.available),
+                            format("%.0f", disk.usage_pct),
+                            disk.mountpoint
+                        ])
+                        disk_count = disk_count + 1
+                    endfor
+                    rt::set(disks_table, map(.rows disk_rows))
+                endif
+            endif
+
+            # Network rates and history
+            if (tick % 10) == 0
+                iface_ip = interface_ip(iface)
+            endif
+            rx_now = 0f
+            tx_now = 0f
+            net_ok = false
+            foreach n in nio(iface)
+                rx_now = n.RxBytes.as_float
+                tx_now = n.TxBytes.as_float
+                net_ok = true
+                break
+            endfor
+            if not net_ok
+                foreach n in nio()
+                    if n.Interface == iface
+                        rx_now = n.RxBytes.as_float
+                        tx_now = n.TxBytes.as_float
+                        net_ok = true
+                        break
+                    endif
+                endfor
+            endif
+            rx_rate = 0f
+            tx_rate = 0f
+            if net_ok and prev_net["valid"]
+                rx_rate = (rx_now - prev_net["rx"].as_float) / elapsed
+                tx_rate = (tx_now - prev_net["tx"].as_float) / elapsed
+                if rx_rate < 0f
+                    rx_rate = 0f
+                endif
+                if tx_rate < 0f
+                    tx_rate = 0f
+                endif
+            endif
+            if net_ok
+                prev_net = map(.valid true, .rx rx_now, .tx tx_now)
+            else
+                prev_net = map(.valid false, .rx 0f, .tx 0f)
+            endif
+            rx_hist = append_history(rx_hist, rx_rate)
+            tx_hist = append_history(tx_hist, tx_rate)
+            rx_sum = 0f
+            tx_sum = 0f
+            foreach v in rx_hist
+                rx_sum = rx_sum + v
+            endfor
+            foreach v in tx_hist
+                tx_sum = tx_sum + v
+            endfor
+            rx_avg = rx_sum / history_len.as_float
+            tx_avg = tx_sum / history_len.as_float
+            peak_rate = 0f
+            foreach v in rx_hist
+                if v > peak_rate
+                    peak_rate = v
+                endif
+            endfor
+            foreach v in tx_hist
+                if v > peak_rate
+                    peak_rate = v
+                endif
+            endfor
+            rx_log_hist = []
+            tx_log_hist = []
+            foreach v in rx_hist
+                rx_log_hist = rx_log_hist.append(log_net(v))
+            endfor
+            foreach v in tx_hist
+                tx_log_hist = tx_log_hist.append(log_net(v))
+            endfor
+            if ui_cols >= 95
+                net_text = iface + "  ↓ " + fmt_rate(rx_rate) + "  ↑ " + fmt_rate(tx_rate)
+                net_title = "Network  peak " + fmt_rate(peak_rate)
+                net_detail_text = iface + " [" + iface_ip + "]  ↓ " + fmt_rate(rx_rate)
+                net_detail_text = net_detail_text + "  ↑ " + fmt_rate(tx_rate)
+                net_detail_text = net_detail_text + "  avg ↓ " + fmt_rate(rx_avg) + "  ↑ " + fmt_rate(tx_avg)
+            else
+                net_text = iface + " ↓" + fmt_rate_compact(rx_rate) + " ↑" + fmt_rate_compact(tx_rate)
+                net_title = "Net  peak " + fmt_rate_compact(peak_rate)
+                net_detail_text = iface + " [" + iface_ip + "] ↓" + fmt_rate_compact(rx_rate)
+                net_detail_text = net_detail_text + " ↑" + fmt_rate_compact(tx_rate)
+                net_detail_text = net_detail_text + " avg ↓" + fmt_rate_compact(rx_avg) + " ↑" + fmt_rate_compact(tx_avg)
+            endif
+            if tab_index == 0
+                rt::set(net_panel, map(.title net_title))
+                rt::set(net_label, map(.text net_text))
+                rt::set(net_rx_chart, map(
+                    .series [map(.values rx_hist, .style_role "net_rx", .gradient true)]
+                ))
+                rt::set(net_tx_chart, map(
+                    .series [map(.values tx_hist, .style_role "net_tx", .gradient true)]
+                ))
+            endif
+            if tab_index == 4
+                rt::set(net_detail_panel, map(.title "Network  scale " + scale_mode + "  (g)"))
+                rt::set(net_detail_label, map(.text net_detail_text))
+                rt::set(net_rx_log_chart, map(
+                    .series [map(.values rx_log_hist, .style_role "net_rx", .gradient true)]
+                ))
+                rt::set(net_tx_log_chart, map(
+                    .series [map(.values tx_log_hist, .style_role "net_tx", .gradient true)]
+                ))
+                rt::set(net_rx_lin_chart, map(
+                    .series [map(.values rx_hist, .style_role "net_rx", .gradient true)]
+                ))
+                rt::set(net_tx_lin_chart, map(
+                    .series [map(.values tx_hist, .style_role "net_tx", .gradient true)]
+                ))
+            endif
+
+            # Processes: overview instantaneous CPU and detailed lifetime view
+            if tab_index == 0 or tab_index == 5
+            uptime = res.Uptime.as_float
+            pid_self = pid()
+            proc_cpu_list = []
+            proc_detail_list = []
+            proc_all = []
+            new_all_pids = []
+            new_prev_proc = map()
+            foreach p in ps_list()
+                pid_str = p.PID.as_string
+                ticks = p.UserTime + p.SystemTime
+                cpu = 0f
+                if key(ref prev_proc, pid_str)
+                    delta_ticks = ticks - prev_proc[pid_str].as_float
+                    if delta_ticks > 0f
+                        cpu = 100f * (delta_ticks / clk.as_float) / elapsed
+                        if cpu < 0f
+                            cpu = 0f
+                        endif
+                    endif
+                endif
+                new_prev_proc[pid_str] = ticks
+                if p.PID == pid_self or p.StartTime == 0
+                    continue
+                endif
+                start_seconds = p.StartTime.as_float / clk.as_float
+                putime = uptime - start_seconds
+                if putime <= 0f
+                    continue
+                endif
+                user_avg = 100f * (p.UserTime.as_float / clk.as_float) / putime
+                sys_avg = 100f * (p.SystemTime.as_float / clk.as_float) / putime
+                mem_used_pct = 0f
+                if mem_total > 0f
+                    mem_used_pct = clamp_pct(100f * p.MemoryRSS.as_float / mem_total)
+                endif
+                rec = anon(
+                    .state p.State,
+                    .ppid p.PPID,
+                    .pid p.PID,
+                    .name p.Name,
+                    .user user_avg,
+                    .sys sys_avg,
+                    .cpu cpu,
+                    .mem mem_used_pct,
+                    .thr p.Threads,
+                    .cmd p.Command
+                )
+                proc_all = proc_all.append(rec)
+                new_all_pids = new_all_pids.append(p.PID)
+                if p.PPID == 0 or not filter_matches(p.Command)
+                    continue
+                endif
+                proc_cpu_list = proc_cpu_list.append(rec)
+                proc_detail_list = proc_detail_list.append(rec)
+            endfor
+            proc_all_pids = new_all_pids
+            prev_proc = new_prev_proc
+            proc_cpu_list = ssort(proc_cpu_list, overview_sort_field, not overview_sort_desc)
+            proc_detail_list = ssort(proc_detail_list, proc_sort_field, not proc_sort_desc)
+            sort_arrow = "↓"
+            if not proc_sort_desc
+                sort_arrow = "↑"
+            endif
+            if proc_tree_mode
+                rt::set(proc_detail_panel, map(.title "Processes  tree  sort " + proc_sort_field + " " + sort_arrow))
+            else
+                rt::set(proc_detail_panel, map(.title "Processes  sort " + proc_sort_field + " " + sort_arrow))
+            endif
+            ov_arrow = "↓"
+            if not overview_sort_desc
+                ov_arrow = "↑"
+            endif
+            rt::set(overview_proc_panel, map(.title "Processes  sort " + overview_sort_field + " " + ov_arrow))
+
+            ov_rows = []
+            ov_pids = []
+            foreach p in proc_cpu_list
+                ov_rows = ov_rows.append([
+                    p.pid.as_string,
+                    p.name,
+                    format("%.1f", p.cpu),
+                    format("%.1f", p.mem),
+                    p.cmd
+                ])
+                ov_pids = ov_pids.append(p.pid)
+            endfor
+            dt_rows = []
+            dt_pids = []
+            foreach p in proc_detail_list
+                dt_rows = dt_rows.append([
+                    p.state,
+                    p.ppid.as_string,
+                    p.pid.as_string,
+                    format("%.1f", p.user),
+                    format("%.1f", p.sys),
+                    p.thr.as_string,
+                    p.cmd
+                ])
+                dt_pids = dt_pids.append(p.pid)
+            endfor
+            overview_pids = ov_pids
+            detail_pids = dt_pids
+            if tab_index == 0
+                rt::set(overview_table, map(.rows ov_rows))
+            endif
+            if tab_index == 5 and not proc_tree_mode
+                rt::set(proc_detail_table, map(.rows dt_rows))
+            endif
+            if tab_index == 5 and proc_tree_mode
+                tree_result = build_proc_tree(proc_all, proc_sort_field, proc_sort_desc, tree_expanded)
+                tree_pids = tree_result["pids"]
+                rt::set(proc_tree, map(.rows tree_result["items"]))
+            endif
+            if selected_pid >= 0
+                found = false
+                if proc_tree_mode and tab_index == 5
+                    foreach p in tree_pids
+                        if p == selected_pid
+                            found = true
+                            break
+                        endif
+                    endfor
+                else
+                    foreach p in ov_pids
+                        if p == selected_pid
+                            found = true
+                            break
+                        endif
+                    endfor
+                endif
+                if not found
+                    selected_pid = -1
+                endif
+            endif
+            if selected_pid < 0
+                if ov_pids.len > 0
+                    selected_pid = ov_pids[0]
+                else if tree_pids.len > 0
+                    selected_pid = tree_pids[0]
+                endif
+            endif
+            chosen_ov = 0
+            chosen_dt = 0
+            if selected_pid >= 0
+                for i = 0 to ov_pids.len - 1
+                    if ov_pids[i] == selected_pid
+                        chosen_ov = i
+                        break
+                    endif
+                endfor
+                for i = 0 to dt_pids.len - 1
+                    if dt_pids[i] == selected_pid
+                        chosen_dt = i
+                        break
+                    endif
+                endfor
+            endif
+            if tab_index == 0 and ov_pids.len > 0
+                rt::set(overview_table, map(.selected chosen_ov))
+            endif
+            if tab_index == 5 and not proc_tree_mode and dt_pids.len > 0
+                rt::set(proc_detail_table, map(.selected chosen_dt))
+            endif
+            if tab_index == 5 and proc_tree_mode and tree_pids.len > 0
+                chosen_tree = 0
+                for i = 0 to tree_pids.len - 1
+                    if tree_pids[i] == selected_pid
+                        chosen_tree = i
+                        break
+                    endif
+                endfor
+                rt::set(proc_tree, map(.selected chosen_tree))
+            endif
+            endif
+
+            # System files/inodes diagnostics
+            if tab_index == 6
+            if not winterm()
+                if is_file("/proc/sys/fs/file-nr") and is_file("/proc/sys/fs/inode-nr")
+                    open_fd = $in "/proc/sys/fs/file-nr"
+                    open_inode = $in "/proc/sys/fs/inode-nr"
+                    ofd = field(open_fd, 1, "\t")
+                    mfd = field(open_fd, 3, "\t").as_float
+                    fin = field(open_inode, 2, "\t")
+                    tin = field(open_inode, 1, "\t").as_float
+                    max_text = "No Limit"
+                    if mfd <= 1e8
+                        max_text = format("%.7g", mfd)
+                    endif
+                    files_text = "Filesystem diagnostics (/proc/sys/fs)\n"
+                    files_text = files_text + "Open Descr. : " + ofd + "\n"
+                    files_text = files_text + "Max         : " + max_text + "\n"
+                    files_text = files_text + "Free Inodes : " + fin + "\n"
+                    files_text = files_text + "Total       : " + format("%.7g", tin) + "\n"
+                    rt::set(files_label, map(.text files_text))
+                else
+                    rt::set(files_label, map(.text "Filesystem diagnostics unavailable on this host.\n"))
+                endif
+            else
+                rt::set(files_label, map(.text "Filesystem diagnostics are not exposed on Windows.\n"))
+            endif
+            endif
+
+            tick = tick + 1
+            last_sample_ns = sample_ns
+            refresh = false
+
+            header_text = "◆ Za Monitor  ·  " + hostname()
+            if paused
+                header_text = header_text + "  PAUSED"
+            endif
+            rt::set(header_label, map(.text header_text))
+            update_status()
+            rt::render()
+
+            frame_end_ns = epoch_nano_time()
+            frame_ms = (frame_end_ns - sample_ns).as_float / 1000000.0
+            slip_ms = frame_ms - timeout_ms.as_float
+            if slip_ms < 0f
+                slip_ms = 0f
+            endif
+            latency_frame_ms = frame_ms
+            latency_slip_ms = slip_ms
+            latency_hist = append_history(latency_hist, slip_ms)
+            frame_time_hist = append_history(frame_time_hist, frame_ms)
+            if latency_samples < history_len
+                latency_samples = latency_samples + 1
+            endif
+            avg_n = latency_samples
+            if avg_n > latency_avg_window
+                avg_n = latency_avg_window
+            endif
+            if avg_n > 0
+                avg_sum = 0f
+                for ai = 0 to avg_n - 1
+                    avg_sum = avg_sum + frame_time_hist[frame_time_hist.len - 1 - ai].as_float
+                endfor
+                latency_avg_ms = avg_sum / avg_n.as_float
+            endif
+            max_slip = 0f
+            foreach lv in latency_hist
+                if lv.as_float > max_slip
+                    max_slip = lv.as_float
+                endif
+            endfor
+            latency_max_ms = max_slip
+            update_latency_ui()
+        endif
+
+        if paused
+            ev = rt::poll(-1)
+        else
+            remaining_ns = timeout_ms * 1000000 - (epoch_nano_time() - last_sample_ns)
+            wait_ms = (remaining_ns / 1000000).as_int
+            if wait_ms < 1
+                wait_ms = 1
+            endif
+            ev = rt::poll(wait_ms)
+        endif
+
+        if not paused and epoch_nano_time() - last_sample_ns >= timeout_ms * 1000000
+            refresh = true
+        endif
+
+        if ev != nil
+            kind = ev["type"]
+            if kind == "resize"
+                layout_ui()
+                rt::render()
+                continue
+            endif
+
+            if help_visible and kind != "resize"
+                help_visible = false
+                rt::set(help_modal, map(.hidden true))
+                focus_page(tab_index)
+                rt::render()
+                continue
+            endif
+
+            if proc_detail_visible or confirm_visible
+                if kind == "key"
+                    k = ev["key"]
+                    if k == "escape"
+                        close_overlay_modals()
+                        continue
+                    endif
+                    if k == "ctrl_c"
+                        quit = true
+                        continue
+                    endif
+                    continue
+                endif
+                if kind == "activate"
+                    w = ev["widget"]
+                    if w == btn_pd_close
+                        close_overlay_modals()
+                    else if w == btn_pd_int
+                        open_confirm_signal(selected_pid, "INT")
+                    else if w == btn_pd_term
+                        open_confirm_signal(selected_pid, "TERM")
+                    else if w == btn_pd_kill
+                        open_confirm_signal(selected_pid, "KILL")
+                    else if w == btn_confirm_yes
+                        sent = false
+                        try
+                            sent = send_signal(pending_signal_pid, pending_signal_name)
+                        catch err
+                            sent = false
+                        endtry
+                        msg = "SIG" + pending_signal_name + " sent to PID " + pending_signal_pid.as_string
+                        if not sent
+                            msg = "SIG" + pending_signal_name + " failed for PID " + pending_signal_pid.as_string
+                        endif
+                        confirm_visible = false
+                        rt::set(confirm_modal, map(.hidden true))
+                        focus_page(tab_index)
+                        refresh = true
+                        rt::set(status, map(.detail msg))
+                        update_status()
+                        rt::render()
+                    else if w == btn_confirm_cancel
+                        close_overlay_modals()
+                        rt::set(status, map(.detail "signal cancelled"))
+                    endif
+                endif
+                continue
+            endif
+
+            if prompt_visible
+                if kind == "submit" and ev["widget"] == prompt_input
+                    val = ev["value"].as_string
+                    if prompt_kind == "iface"
+                        if val == "" or not (val ~ "^[a-zA-Z0-9]+$")
+                            rt::set(prompt_label, map(.text "Invalid interface name (alphanumeric only):"))
+                            rt::render()
+                        else
+                            apply_interface(val)
+                            close_prompt()
+                            update_status()
+                        endif
+                    else if prompt_kind == "timeout"
+                        if val == "" or not (val ~ "^[0-9]+$") or val.as_int < 1
+                            rt::set(prompt_label, map(.text "Invalid timeout (positive milliseconds):"))
+                            rt::render()
+                        else
+                            timeout_ms = val.as_int
+                            update_status()
+                            close_prompt()
+                        endif
+                    endif
+                    continue
+                endif
+                if kind == "key"
+                    k = ev["key"]
+                    if k == "escape"
+                        close_prompt()
+                        continue
+                    endif
+                    if k == "ctrl_c"
+                        quit = true
+                        continue
+                    endif
+                endif
+                rt::focus(prompt_input)
+                continue
+            endif
+
+            if kind == "key"
+                key = ev["key"]
+                ch = ""
+                if key == "char"
+                    ch = ev["ch"]
+                endif
+                if key == "ctrl_c"
+                    quit = true
+                else if key == "char" and ch == "q"
+                    quit = true
+                else if key == "escape"
+                    if rt::focused() == filter_input
+                        if proc_tree_mode
+                            rt::focus(proc_tree)
+                        else
+                            rt::focus(proc_detail_table)
+                        endif
+                        rt::render()
+                    endif
+                else if key == "ctrl_l"
+                    rt::invalidate()
+                else if key == "char" and ch >= "1" and ch <= "7"
+                    switch_tab(ch.as_int - 1)
+                else if key == "char" and ch == "p"
+                    run_menu_command("pause")
+                else if key == "char" and ch == "r"
+                    refresh = true
+                else if key == "char" and ch == "t"
+                    open_prompt("timeout", "Timeout (ms)", timeout_ms.as_string)
+                else if key == "char" and ch == "i"
+                    open_prompt("iface", "Network interface", iface)
+                else if key == "char" and ch == "I"
+                    if ifaces.len > 0
+                        apply_interface(ifaces[(iface_index + 1) % ifaces.len])
+                        update_status()
+                        rt::render()
+                    endif
+                else if key == "char" and ch == "g"
+                    if scale_mode == "log"
+                        run_menu_command("scale_linear")
+                    else
+                        run_menu_command("scale_log")
+                    endif
+                else if key == "char" and (ch == "f" or ch == "/")
+                    if tab_index != 5
+                        switch_tab(5)
+                    endif
+                    rt::focus(filter_input)
+                    update_status()
+                    rt::render()
+                else if key == "char" and ch == "F"
+                    run_menu_command("proc_filter_clear")
+                else if key == "char" and ch == "s"
+                    cycle_proc_sort()
+                    update_status()
+                    rt::render()
+                else if key == "char" and ch == "S"
+                    reverse_proc_sort()
+                    update_status()
+                    rt::render()
+                else if key == "f5"
+                    run_menu_command("proc_tree_toggle")
+                else if proc_tree_mode and key == "char" and ch == "+"
+                    set_all_tree_expanded(true)
+                else if proc_tree_mode and key == "char" and ch == "-"
+                    set_all_tree_expanded(false)
+                else if key == "char" and ch == "e"
+                    open_proc_detail()
+                else if key == "char" and ch == "R"
+                    run_menu_command("net_reset")
+                else if key == "char" and ch == "L"
+                    run_menu_command("density")
+                else if key == "char" and ch == "D"
+                    run_menu_command("cpu_details")
+                else if key == "char" and ch == "B"
+                    run_menu_command("cpu_bars")
+                else if key == "char" and ch == "T"
+                    run_menu_command("cpu_totals")
+                else if key == "char" and ch == "h"
+                    help_visible = true
+                    rt::set(help_modal, map(.hidden false))
+                    rt::render()
+                endif
+            else if kind == "change" and ev["widget"] == filter_input
+                filter_text = ev["value"].as_string
+                refresh = true
+            else if kind == "submit" and ev["widget"] == filter_input
+                fv = ev["value"].as_string
+                filter_text = fv
+                if fv != ""
+                    already = false
+                    foreach old_filter in filter_history
+                        if old_filter == fv
+                            already = true
+                        endif
+                    endfor
+                    if not already
+                        filter_history = filter_history.append(fv)
+                        if filter_history.len > 5
+                            filter_history = filter_history[1:]
+                        endif
+                    endif
+                endif
+                if proc_tree_mode
+                    rt::focus(proc_tree)
+                else
+                    rt::focus(proc_detail_table)
+                endif
+                refresh = true
+                update_status()
+            else if kind == "activate" and ev["widget"] == menubar
+                if ev.key("command")
+                    run_menu_command(ev["command"].as_string)
+                endif
+            else if kind == "select" and ev["widget"] == tabs
+                tab_index = ev["index"].as_int
+                refresh = true
+                focus_page(tab_index)
+                update_status()
+                rt::render()
+            else if kind == "select" and ev["widget"] == proc_tree
+                if ev.key("id")
+                    selected_pid = ev["id"].as_int
+                else
+                    idx = ev["index"].as_int
+                    if idx >= 0 and idx < tree_pids.len
+                        selected_pid = tree_pids[idx]
+                    endif
+                endif
+                update_status()
+            else if kind == "toggle" and ev["widget"] == proc_tree
+                pid_key = ""
+                if ev.key("id")
+                    pid_key = ev["id"].as_string
+                    selected_pid = ev["id"].as_int
+                else
+                    idx = ev["index"].as_int
+                    if idx >= 0 and idx < tree_pids.len
+                        pid_key = tree_pids[idx].as_string
+                        selected_pid = tree_pids[idx]
+                    endif
+                endif
+                if pid_key != ""
+                    tree_expanded[pid_key] = ev["expanded"]
+                endif
+                refresh = true
+                update_status()
+                rt::render()
+            else if kind == "activate" and ev["widget"] == proc_tree
+                if ev.key("id")
+                    selected_pid = ev["id"].as_int
+                endif
+                open_proc_detail()
+            else if kind == "select" and (ev["widget"] == overview_table or ev["widget"] == proc_detail_table)
+                idx = ev["index"].as_int
+                if ev["widget"] == overview_table
+                    if idx >= 0 and idx < overview_pids.len
+                        selected_pid = overview_pids[idx]
+                        update_status()
+                    endif
+                else
+                    if idx >= 0 and idx < detail_pids.len
+                        selected_pid = detail_pids[idx]
+                        update_status()
+                    endif
+                endif
+            else if kind == "sort"
+                col = ev["column"].as_int
+                desc = ev["descending"]
+                if ev["widget"] == overview_table
+                    if col >= 0 and col < overview_sort_fields.len
+                        overview_sort_field = overview_sort_fields[col]
+                        overview_sort_desc = desc
+                    endif
+                else if ev["widget"] == proc_detail_table or ev["widget"] == proc_tree
+                    if col >= 0 and col < proc_table_fields.len
+                        proc_sort_field = proc_table_fields[col]
+                        proc_sort_desc = desc
+                    endif
+                endif
+                refresh = true
+                sync_sort_indicators()
+                update_status()
+                rt::render()
+            endif
+        endif
+    endwhile
+    rt::close()
+catch err
+    rt::close()
+    println "mon error: ", err
+    throw err
+endtry

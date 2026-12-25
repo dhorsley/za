@@ -20,6 +20,12 @@ type rtuiPadding struct {
 	top, right, bottom, left int
 }
 
+type rtuiChartSeries struct {
+	values         []float64
+	gradient       bool
+	styleOverrides map[string]any
+}
+
 type rtuiWidget struct {
 	id       int
 	kind     string
@@ -27,62 +33,75 @@ type rtuiWidget struct {
 	children []*rtuiWidget
 
 	// Requested/configured state.
-	x, y          int
-	width, height int
-	minWidth      int
-	minHeight     int
-	layout        string
-	padding       rtuiPadding
-	spacing       int
-	align         string
-	valign        string
-	expand        bool
-	expandSet     bool
-	hidden        bool
-	enabled       bool
-	focusable     bool
-	border        string
-	title         string
-	text          string
-	value         float64
-	min           float64
-	max           float64
-	orientation   string
-	direction     string
-	format        string
-	checked       bool
-	items         []any
-	selected      int
-	placeholder   string
-	detail        string
-	maxLength     int
-	inputCursor   int
-	inputSelect   int
-	scroll        int
-	scrollX       int
-	scrollMax     int
-	open          bool
-	menuPath      []int
-	follow        bool
-	followSet     bool
-	headers       []any
-	rows          []any
-	ratio         float64
-	columns       int
-	dock          string
-	path          string
-	series        []float64
-	chartMode     string
-	styleRole     string
-	borderRole    string
-	titleRole     string
-	fillRole      string
-	emptyRole     string
-	labelRole     string
-	fg, bg        uint32
-	fgSet, bgSet  bool
-	attr          uint16
-	attrMask      uint16
+	x, y            int
+	width, height   int
+	minWidth        int
+	minHeight       int
+	layout          string
+	padding         rtuiPadding
+	spacing         int
+	align           string
+	valign          string
+	expand          bool
+	expandSet       bool
+	hidden          bool
+	enabled         bool
+	focusable       bool
+	border          string
+	title           string
+	text            string
+	value           float64
+	min             float64
+	max             float64
+	minSet          bool
+	maxSet          bool
+	orientation     string
+	direction       string
+	format          string
+	checked         bool
+	items           []any
+	selected        int
+	placeholder     string
+	detail          string
+	maxLength       int
+	inputCursor     int
+	inputSelect     int
+	scroll          int
+	scrollX         int
+	scrollMax       int
+	open            bool
+	menuPath        []int
+	follow          bool
+	followSet       bool
+	headers         []any
+	rows            []any
+	sortable        bool
+	sortColumn      int
+	sortDesc        bool
+	tree            bool
+	treeColumn      int
+	treeRole        string
+	ratio           float64
+	columns         int
+	dock            string
+	path            string
+	series          []float64
+	chartSeries     []rtuiChartSeries
+	chartMode       string
+	chartResample   string
+	graphBackground bool
+	gradient        bool
+	gradientRoles   []string
+	styleRole       string
+	borderRole      string
+	titleRole       string
+	fillRole        string
+	emptyRole       string
+	labelRole       string
+	fg, bg          uint32
+	fgSet, bgSet    bool
+	attr            uint16
+	attrMask        uint16
 
 	// Computed render geometry (0-based cells).
 	rect rtuiRect
@@ -92,25 +111,29 @@ func newRTUIWidget(id int, kind string) *rtuiWidget {
 	w := &rtuiWidget{
 		id: id, kind: kind,
 		x: 1, y: 1,
-		layout:      "vertical",
-		align:       "left",
-		valign:      "top",
-		enabled:     true,
-		border:      "none",
-		orientation: "horizontal",
-		format:      "percent",
-		styleRole:   "base",
-		borderRole:  "panel_border",
-		titleRole:   "panel_title",
-		fillRole:    "progress_fill",
-		emptyRole:   "progress_empty",
-		labelRole:   "progress_label",
-		value:       0,
-		min:         0,
-		max:         100,
-		inputSelect: -1,
-		ratio:       0.5,
-		chartMode:   "bar",
+		layout:        "vertical",
+		align:         "left",
+		valign:        "top",
+		enabled:       true,
+		border:        "none",
+		orientation:   "horizontal",
+		format:        "percent",
+		styleRole:     "base",
+		borderRole:    "panel_border",
+		titleRole:     "panel_title",
+		fillRole:      "progress_fill",
+		emptyRole:     "progress_empty",
+		labelRole:     "progress_label",
+		value:         0,
+		min:           0,
+		max:           100,
+		inputSelect:   -1,
+		ratio:         0.5,
+		chartMode:     "bar",
+		chartResample: "peak",
+		sortColumn:    -1,
+		treeColumn:    -1,
+		treeRole:      "muted",
 	}
 	switch kind {
 	case "root":
@@ -460,15 +483,80 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			series = append(series, f)
 		}
 		w.series = series
+		w.chartSeries = nil
+	case "series":
+		arr, err := rtuiParseAnyArray(value, "series")
+		if err != nil {
+			return err
+		}
+		chartSeries := make([]rtuiChartSeries, 0, len(arr))
+		for i, raw := range arr {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("option \"series[%d]\" must be a map", i)
+			}
+			valuesRaw, ok := m["values"]
+			if !ok {
+				return fmt.Errorf("option \"series[%d].values\" is required", i)
+			}
+			valuesArr, err := rtuiParseAnyArray(valuesRaw, fmt.Sprintf("series[%d].values", i))
+			if err != nil {
+				return err
+			}
+			values := make([]float64, 0, len(valuesArr))
+			for _, rawValue := range valuesArr {
+				f, ok := rtuiFloatFromAny(rawValue)
+				if !ok {
+					return fmt.Errorf("option \"series[%d].values\" must contain numbers", i)
+				}
+				values = append(values, f)
+			}
+			gradient := false
+			if rawGradient, exists := m["gradient"]; exists {
+				b, ok := rtuiBoolFromAny(rawGradient)
+				if !ok {
+					return fmt.Errorf("option \"series[%d].gradient\" must be boolean", i)
+				}
+				gradient = b
+			}
+			overrides := make(map[string]any)
+			for k, v := range m {
+				if k == "values" || k == "gradient" {
+					continue
+				}
+				overrides[k] = v
+			}
+			if _, err := rtuiStyleFromMap(overrides, rtuiStyle{}, theme); err != nil {
+				return fmt.Errorf("option \"series[%d]\": %w", i, err)
+			}
+			chartSeries = append(chartSeries, rtuiChartSeries{values: values, gradient: gradient, styleOverrides: overrides})
+		}
+		w.series = nil
+		w.chartSeries = chartSeries
 	case "chart":
 		s, err := needString()
 		if err != nil {
 			return err
 		}
-		if s != "bar" && s != "sparkline" && s != "line" {
+		switch s {
+		case "bar", "sparkline", "line", "braille", "blocks":
+		default:
 			return fmt.Errorf("unknown chart type %q", s)
 		}
 		w.chartMode = s
+	case "resample":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		switch s {
+		case "peak":
+			w.chartResample = "peak"
+		case "window", "latest":
+			w.chartResample = "window"
+		default:
+			return fmt.Errorf("unknown chart resample mode %q", s)
+		}
 	case "placeholder", "detail":
 		s, err := needString()
 		if err != nil {
@@ -534,6 +622,51 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			return err
 		}
 		w.headers = arr
+	case "sortable":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.sortable = b
+	case "sort_column":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < -1 {
+			return errors.New("option \"sort_column\" must be >= -1")
+		}
+		w.sortColumn = n
+	case "sort_desc":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.sortDesc = b
+	case "tree":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.tree = b
+		if b && w.treeColumn < 0 {
+			w.treeColumn = 0
+		}
+	case "tree_column":
+		n, err := needInt()
+		if err != nil {
+			return err
+		}
+		if n < -1 {
+			return errors.New("option \"tree_column\" must be >= -1")
+		}
+		w.treeColumn = n
+	case "graph_background":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.graphBackground = b
 	case "rows":
 		arr, err := rtuiParseAnyArray(value, "rows")
 		if err != nil {
@@ -541,17 +674,21 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		}
 		rows := make([]any, 0, len(arr))
 		for i, raw := range arr {
-			row, err := rtuiParseAnyArray(raw, fmt.Sprintf("rows[%d]", i))
+			row, err := rtuiNormalizeTableRow(raw, fmt.Sprintf("rows[%d]", i))
 			if err != nil {
 				return err
 			}
 			rows = append(rows, row)
 		}
 		w.rows = rows
-		if len(rows) == 0 {
+		limit := len(rows)
+		if w.tree {
+			limit = len(rtuiTableFlattenRows(rows, true, true))
+		}
+		if limit == 0 {
 			w.selected = 0
-		} else if w.selected >= len(rows) {
-			w.selected = len(rows) - 1
+		} else if w.selected >= limit {
+			w.selected = limit - 1
 		}
 	case "ratio":
 		f, ok := rtuiFloatFromAny(value)
@@ -594,8 +731,14 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		if n < 0 {
 			return errors.New("option \"selected\" cannot be negative")
 		}
-		if w.kind == "table" && len(w.rows) > 0 && n >= len(w.rows) {
-			return fmt.Errorf("option \"selected\" out of range for %d rows", len(w.rows))
+		if w.kind == "table" && len(w.rows) > 0 {
+			limit := len(w.rows)
+			if w.tree {
+				limit = len(rtuiTableFlattenRows(w.rows, true, true))
+			}
+			if n >= limit {
+				return fmt.Errorf("option \"selected\" out of range for %d rows", limit)
+			}
 		}
 		if w.kind != "table" && w.kind != "tree" && len(w.items) > 0 && n >= len(w.items) {
 			return fmt.Errorf("option \"selected\" out of range for %d items", len(w.items))
@@ -611,8 +754,10 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.value = f
 		case "min":
 			w.min = f
+			w.minSet = true
 		case "max":
 			w.max = f
+			w.maxSet = true
 		}
 	case "orientation":
 		s, err := needString()
@@ -631,9 +776,33 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		switch s {
 		case "ltr", "rtl", "btt", "ttb":
 			w.direction = s
+		case "up":
+			w.direction = "btt"
+		case "down":
+			w.direction = "ttb"
 		default:
 			return fmt.Errorf("unknown direction %q", s)
 		}
+	case "gradient":
+		b, err := needBool()
+		if err != nil {
+			return err
+		}
+		w.gradient = b
+	case "gradient_roles":
+		arr, err := rtuiParseAnyArray(value, "gradient_roles")
+		if err != nil {
+			return err
+		}
+		roles := make([]string, 0, len(arr))
+		for _, raw := range arr {
+			s, ok := raw.(string)
+			if !ok || s == "" || !theme.hasStyleRole(s) {
+				return fmt.Errorf("option \"gradient_roles\" contains unknown theme style role %v", raw)
+			}
+			roles = append(roles, s)
+		}
+		w.gradientRoles = roles
 	case "format":
 		s, err := needString()
 		if err != nil {
@@ -647,7 +816,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			}
 		}
 		w.format = s
-	case "style_role", "border_role", "title_role", "fill_role", "empty_role", "label_role":
+	case "style_role", "border_role", "title_role", "fill_role", "empty_role", "label_role", "tree_role":
 		s, err := needString()
 		if err != nil {
 			return err
@@ -668,6 +837,8 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.emptyRole = s
 		case "label_role":
 			w.labelRole = s
+		case "tree_role":
+			w.treeRole = s
 		}
 	case "fg", "bg":
 		c, err := rtuiColorFromAny(value)
@@ -722,7 +893,19 @@ func (w *rtuiWidget) applyOptions(opts map[string]any, theme *rtuiTheme) error {
 		return nil
 	}
 	copyW := *w
+	// Apply tree-shape options first so rows and selected validation see the
+	// final tree mode regardless of Go map iteration order.
+	for _, key := range []string{"tree", "tree_column"} {
+		if v, ok := opts[key]; ok {
+			if err := rtuiApplyWidgetOption(&copyW, key, v, theme); err != nil {
+				return err
+			}
+		}
+	}
 	for k, v := range opts {
+		if k == "tree" || k == "tree_column" {
+			continue
+		}
 		if err := rtuiApplyWidgetOption(&copyW, k, v, theme); err != nil {
 			return err
 		}
@@ -1528,6 +1711,70 @@ func (r *rtuiRenderer) drawProgressWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 	if direction != "rtl" {
 		direction = "ltr"
 	}
+	if w.gradient {
+		stops := make([]uint32, 0, len(w.gradientRoles))
+		for _, role := range w.gradientRoles {
+			if st, ok := theme.styles[role]; ok {
+				if c := rtuiQuantizeColor(st.fg, theme.colorMode); c != 0 {
+					stops = append(stops, c)
+				}
+			}
+		}
+		if len(stops) == 0 {
+			stops = append(stops, fillStyle.fg)
+		}
+		bg := fillStyle.bg
+		if bg == 0 {
+			bg = emptyStyle.bg
+		}
+		meterGlyph := theme.glyphs["meter"]
+		if meterGlyph == "" {
+			meterGlyph = "■"
+		}
+		emptyGlyph := meterGlyph
+		if theme.colorMode == "mono" {
+			emptyGlyph = "·"
+		}
+		colorAt := func(pos int) uint32 {
+			t := 0.0
+			if barWidth > 1 {
+				t = float64(pos) / float64(barWidth-1)
+			}
+			if len(stops) == 1 {
+				return rtuiChartGradientColor(stops[0], bg, 0.35+0.65*t, theme.colorMode)
+			}
+			seg := t * float64(len(stops)-1)
+			idx := int(math.Floor(seg))
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= len(stops)-1 {
+				idx = len(stops) - 2
+			}
+			part := seg - float64(idx)
+			return rtuiChartGradientColor(stops[idx+1], stops[idx], part, theme.colorMode)
+		}
+		percent := ratio * 100.0
+		for i := 0; i < barWidth; i++ {
+			logical := i
+			if direction == "rtl" {
+				logical = barWidth - 1 - i
+			}
+			threshold := math.Round(float64(logical+1) * 100.0 / float64(barWidth))
+			glyph := emptyGlyph
+			style := emptyStyle
+			if percent >= threshold {
+				glyph = meterGlyph
+				style = fillStyle
+				style.fg = colorAt(logical)
+			}
+			r.putStyledTextClip(rowY, content.x+i, glyph, style, content.x, rowY, barWidth, 1)
+		}
+		if label != "" && barWidth < content.w {
+			r.putStyledTextClip(rowY, content.x+barWidth, label, labelStyle, content.x+barWidth, rowY, content.w-barWidth, 1)
+		}
+		return
+	}
 	filled := int(ratio * float64(barWidth))
 	if filled > barWidth {
 		filled = barWidth
@@ -1610,45 +1857,55 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 			}
 			return -1
 		}(),
-		"x":           w.x,
-		"y":           w.y,
-		"width":       w.width,
-		"height":      w.height,
-		"min_width":   w.minWidth,
-		"min_height":  w.minHeight,
-		"layout":      w.layout,
-		"spacing":     w.spacing,
-		"padding":     map[string]any{"top": w.padding.top, "right": w.padding.right, "bottom": w.padding.bottom, "left": w.padding.left},
-		"align":       w.align,
-		"valign":      w.valign,
-		"expand":      w.expand,
-		"hidden":      w.hidden,
-		"enabled":     w.enabled,
-		"focusable":   w.focusable,
-		"border":      w.border,
-		"title":       w.title,
-		"text":        w.text,
-		"value":       w.value,
-		"min":         w.min,
-		"max":         w.max,
-		"orientation": w.orientation,
-		"direction":   w.direction,
-		"format":      w.format,
-		"checked":     w.checked,
-		"selected":    w.selected,
-		"placeholder": w.placeholder,
-		"detail":      w.detail,
-		"max_length":  w.maxLength,
-		"cursor":      w.inputCursor,
-		"scroll":      w.scroll,
-		"scroll_x":    w.scrollX,
-		"open":        w.open,
-		"follow":      w.follow,
-		"ratio":       w.ratio,
-		"columns":     w.columns,
-		"dock":        w.dock,
-		"path":        w.path,
-		"chart":       w.chartMode,
+		"x":                w.x,
+		"y":                w.y,
+		"width":            w.width,
+		"height":           w.height,
+		"min_width":        w.minWidth,
+		"min_height":       w.minHeight,
+		"layout":           w.layout,
+		"spacing":          w.spacing,
+		"padding":          map[string]any{"top": w.padding.top, "right": w.padding.right, "bottom": w.padding.bottom, "left": w.padding.left},
+		"align":            w.align,
+		"valign":           w.valign,
+		"expand":           w.expand,
+		"hidden":           w.hidden,
+		"enabled":          w.enabled,
+		"focusable":        w.focusable,
+		"border":           w.border,
+		"title":            w.title,
+		"text":             w.text,
+		"value":            w.value,
+		"min":              w.min,
+		"max":              w.max,
+		"orientation":      w.orientation,
+		"direction":        w.direction,
+		"format":           w.format,
+		"checked":          w.checked,
+		"selected":         w.selected,
+		"placeholder":      w.placeholder,
+		"detail":           w.detail,
+		"max_length":       w.maxLength,
+		"cursor":           w.inputCursor,
+		"scroll":           w.scroll,
+		"scroll_x":         w.scrollX,
+		"open":             w.open,
+		"follow":           w.follow,
+		"ratio":            w.ratio,
+		"columns":          w.columns,
+		"dock":             w.dock,
+		"path":             w.path,
+		"chart":            w.chartMode,
+		"resample":         w.chartResample,
+		"graph_background": w.graphBackground,
+		"gradient":         w.gradient,
+		"gradient_roles": func() []any {
+			out := make([]any, len(w.gradientRoles))
+			for i, r := range w.gradientRoles {
+				out[i] = r
+			}
+			return out
+		}(),
 		"style_role":  w.styleRole,
 		"border_role": w.borderRole,
 		"title_role":  w.titleRole,
@@ -1679,6 +1936,12 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 	headers := make([]any, len(w.headers))
 	copy(headers, w.headers)
 	out["headers"] = headers
+	out["sortable"] = w.sortable
+	out["sort_column"] = w.sortColumn
+	out["sort_desc"] = w.sortDesc
+	out["tree"] = w.tree
+	out["tree_column"] = w.treeColumn
+	out["tree_role"] = w.treeRole
 	rows := make([]any, len(w.rows))
 	for i, row := range w.rows {
 		if vals, ok := row.([]any); ok {
@@ -1695,6 +1958,21 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 		values[i] = f
 	}
 	out["values"] = values
+	series := make([]any, 0, len(w.chartSeries))
+	for _, s := range w.chartSeries {
+		item := make(map[string]any, len(s.styleOverrides)+2)
+		itemValues := make([]any, len(s.values))
+		for i, v := range s.values {
+			itemValues[i] = v
+		}
+		item["values"] = itemValues
+		item["gradient"] = s.gradient
+		for k, v := range s.styleOverrides {
+			item[k] = v
+		}
+		series = append(series, item)
+	}
+	out["series"] = series
 	out["allocated_x"] = w.rect.x + 1
 	out["allocated_y"] = w.rect.y + 1
 	out["allocated_width"] = w.rect.w
@@ -1892,13 +2170,222 @@ func rtuiRowValues(row any) []any {
 	}
 }
 
+type rtuiTableTreeRow struct {
+	row       any
+	cells     []any
+	depth     int
+	ancestors []bool
+	hasMore   bool
+	branch    bool
+	expanded  bool
+	prefix    string
+}
+
+func rtuiNormalizeTableRow(raw any, name string) (any, error) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return rtuiParseAnyArray(raw, name)
+	}
+	rawCells, ok := m["cells"]
+	if !ok {
+		return nil, fmt.Errorf("%s map row requires \"cells\"", name)
+	}
+	cells, err := rtuiParseAnyArray(rawCells, name+".cells")
+	if err != nil {
+		return nil, err
+	}
+	cp := make(map[string]any, len(m))
+	for k, v := range m {
+		cp[k] = v
+	}
+	cp["cells"] = cells
+	if rawChildren, ok := m["children"]; ok {
+		children, err := rtuiParseAnyArray(rawChildren, name+".children")
+		if err != nil {
+			return nil, err
+		}
+		kids := make([]any, 0, len(children))
+		for i, child := range children {
+			normalized, err := rtuiNormalizeTableRow(child, fmt.Sprintf("%s.children[%d]", name, i))
+			if err != nil {
+				return nil, err
+			}
+			kids = append(kids, normalized)
+		}
+		cp["children"] = kids
+	}
+	if rawStyles, ok := m["cell_styles"]; ok {
+		styles, err := rtuiParseAnyArray(rawStyles, name+".cell_styles")
+		if err != nil {
+			return nil, err
+		}
+		cp["cell_styles"] = styles
+	}
+	return cp, nil
+}
+
+func rtuiTableRowCells(row any) []any {
+	if m, ok := row.(map[string]any); ok {
+		if raw, ok := m["cells"]; ok {
+			if cells, err := rtuiParseAnyArray(raw, ""); err == nil {
+				return cells
+			}
+		}
+		return nil
+	}
+	return rtuiRowValues(row)
+}
+
+func rtuiTableRowChildren(row any) []any {
+	m, ok := row.(map[string]any)
+	if !ok {
+		return nil
+	}
+	raw, ok := m["children"]
+	if !ok {
+		return nil
+	}
+	return rtuiParseAnyArrayOrNil(raw)
+}
+
+func rtuiTableRowExpanded(row any) bool {
+	if m, ok := row.(map[string]any); ok {
+		if raw, ok := m["expanded"]; ok {
+			if b, ok := raw.(bool); ok {
+				return b
+			}
+		}
+	}
+	return true
+}
+
+func rtuiTableRowStyleRole(row any) string {
+	if m, ok := row.(map[string]any); ok {
+		if s, ok := m["style_role"].(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+func rtuiTableRowCellStyles(row any) []any {
+	if m, ok := row.(map[string]any); ok {
+		if raw, ok := m["cell_styles"]; ok {
+			return rtuiParseAnyArrayOrNil(raw)
+		}
+	}
+	return nil
+}
+
+func rtuiTableRowID(row any) (any, bool) {
+	if m, ok := row.(map[string]any); ok {
+		if id, ok := m["id"]; ok {
+			return id, true
+		}
+	}
+	return nil, false
+}
+
+func rtuiTableTreePrefix(depth int, ancestors []bool, hasMore, branch, expanded bool) string {
+	var b strings.Builder
+	if depth == 0 {
+		if branch {
+			if expanded {
+				b.WriteString("▾ ")
+			} else {
+				b.WriteString("▸ ")
+			}
+		} else {
+			b.WriteString("• ")
+		}
+		return b.String()
+	}
+	for i := 1; i < depth && i < len(ancestors); i++ {
+		if ancestors[i] {
+			b.WriteString("│ ")
+		} else {
+			b.WriteString("  ")
+		}
+	}
+	if hasMore {
+		b.WriteString("├─")
+	} else {
+		b.WriteString("└─")
+	}
+	if branch {
+		if expanded {
+			b.WriteString("▾ ")
+		} else {
+			b.WriteString("▸ ")
+		}
+	} else {
+		b.WriteString("  ")
+	}
+	return b.String()
+}
+
+func rtuiTableFlattenRows(rows []any, tree bool, visibleOnly bool) []rtuiTableTreeRow {
+	var out []rtuiTableTreeRow
+	var walk func(items []any, depth int, ancestors []bool)
+	walk = func(items []any, depth int, ancestors []bool) {
+		for i, row := range items {
+			cells := rtuiTableRowCells(row)
+			children := rtuiTableRowChildren(row)
+			branch := tree && len(children) > 0
+			expanded := true
+			if tree && branch {
+				expanded = rtuiTableRowExpanded(row)
+			}
+			hasMore := i < len(items)-1
+			anc := make([]bool, len(ancestors))
+			copy(anc, ancestors)
+			prefix := ""
+			if tree {
+				prefix = rtuiTableTreePrefix(depth, anc, hasMore, branch, expanded)
+			}
+			out = append(out, rtuiTableTreeRow{
+				row: row, cells: cells, depth: depth, ancestors: anc,
+				hasMore: hasMore, branch: branch, expanded: expanded, prefix: prefix,
+			})
+			if branch && (!visibleOnly || expanded) {
+				next := append(append([]bool(nil), anc...), hasMore)
+				walk(children, depth+1, next)
+			}
+		}
+	}
+	walk(rows, 0, nil)
+	return out
+}
+
+func rtuiTableVisibleRowCount(w *rtuiWidget) int {
+	if !w.tree {
+		return len(w.rows)
+	}
+	return len(rtuiTableFlattenRows(w.rows, true, true))
+}
+
+func rtuiTableVisibleRows(w *rtuiWidget) []rtuiTableTreeRow {
+	return rtuiTableFlattenRows(w.rows, w.tree, true)
+}
+
+func rtuiTableToggleRow(row any) (bool, bool) {
+	m, ok := row.(map[string]any)
+	if !ok || len(rtuiTableRowChildren(row)) == 0 {
+		return false, false
+	}
+	expanded := !rtuiTableRowExpanded(row)
+	m["expanded"] = expanded
+	return expanded, true
+}
+
 func rtuiTableColumnWidths(w *rtuiWidget) []int {
 	cols := 0
 	if len(w.headers) > cols {
 		cols = len(w.headers)
 	}
-	for _, row := range w.rows {
-		if n := len(rtuiRowValues(row)); n > cols {
+	rows := rtuiTableFlattenRows(w.rows, w.tree, false)
+	for _, tr := range rows {
+		if n := len(tr.cells); n > cols {
 			cols = n
 		}
 	}
@@ -1908,11 +2395,20 @@ func rtuiTableColumnWidths(w *rtuiWidget) []int {
 			widths[i] = lw
 		}
 	}
-	for _, row := range w.rows {
-		for i, cell := range rtuiRowValues(row) {
-			if lw := rtuiLineDisplayWidth(fmt.Sprint(cell)); lw > widths[i] {
+	for _, tr := range rows {
+		for i, cell := range tr.cells {
+			text := fmt.Sprint(cell)
+			if w.tree && i == w.treeColumn {
+				text = tr.prefix + text
+			}
+			if lw := rtuiLineDisplayWidth(text); lw > widths[i] {
 				widths[i] = lw
 			}
+		}
+	}
+	if w.sortable {
+		for i := range widths {
+			widths[i]++
 		}
 	}
 	return widths
@@ -1964,7 +2460,7 @@ func rtuiTableVisible(w *rtuiWidget, height int) (offset, visibleRows, visibleHe
 	if available < 1 {
 		available = 1
 	}
-	n := len(w.rows)
+	n := rtuiTableVisibleRowCount(w)
 	if n <= available {
 		return 0, n, available
 	}
@@ -1995,10 +2491,25 @@ func rtuiTableRowAt(w *rtuiWidget, content rtuiRect, y int) int {
 	}
 	offset, _, _ := rtuiTableVisible(w, content.h)
 	idx := offset + row
-	if idx < 0 || idx >= len(w.rows) {
+	if idx < 0 || idx >= rtuiTableVisibleRowCount(w) {
 		return -1
 	}
 	return idx
+}
+
+func rtuiTableColumnAt(w *rtuiWidget, content rtuiRect, x int) int {
+	if x < content.x {
+		return -1
+	}
+	widths := rtuiTableColumnWidths(w)
+	colX := content.x
+	for i, width := range widths {
+		if x >= colX && x < colX+width {
+			return i
+		}
+		colX += width + 3
+	}
+	return -1
 }
 
 func rtuiParseAnyArrayOrNil(value any) []any {
@@ -3426,10 +3937,10 @@ func (r *rtuiRenderer) drawAdvancedContainerWidget(w *rtuiWidget, theme *rtuiThe
 				style = selStyle
 			}
 			width := rtuiLineDisplayWidth(label)
-			r.putStyledTextClip(content.y, x, label, style, content.x, content.y, content.w-(x-content.x), 1)
+			r.putStyledTextClip(content.y, x, label, style, content.x, content.y, content.w, 1)
 			x += width
 			if i < len(labels)-1 {
-				r.putStyledTextClip(content.y, x, " │ ", baseStyle, content.x, content.y, content.w-(x-content.x), 1)
+				r.putStyledTextClip(content.y, x, " │ ", baseStyle, content.x, content.y, content.w, 1)
 				x += 3
 			}
 		}
@@ -3600,6 +4111,66 @@ func (r *rtuiRenderer) drawInputWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 	}
 }
 
+func (r *rtuiRenderer) drawTableRowWidget(w *rtuiWidget, theme *rtuiTheme, content rtuiRect, y int, tr rtuiTableTreeRow, widths []int, lineW int, baseRole string, selected bool) {
+	rowRole := baseRole
+	if selected {
+		rowRole = "selected"
+	}
+	rowStyle := theme.widgetStyle(w, rowRole)
+	if role := rtuiTableRowStyleRole(tr.row); role != "" && !selected && theme.hasStyleRole(role) {
+		rowStyle = theme.widgetStyle(w, role)
+	}
+	if lineW > 0 {
+		r.putStyledTextClip(y, content.x, strings.Repeat(" ", lineW), rowStyle, content.x, y, lineW, 1)
+	}
+	cellStyles := rtuiTableRowCellStyles(tr.row)
+	right := content.x + lineW
+	x := content.x
+	for i, width := range widths {
+		if x >= right {
+			break
+		}
+		cellWidth := width
+		if x+cellWidth > right {
+			cellWidth = right - x
+		}
+		if cellWidth <= 0 {
+			break
+		}
+		cellText := ""
+		if i < len(tr.cells) {
+			cellText = fmt.Sprint(tr.cells[i])
+		}
+		cellStyle := rowStyle
+		if !selected && i < len(cellStyles) {
+			if role, ok := cellStyles[i].(string); ok && role != "" && theme.hasStyleRole(role) {
+				cellStyle = theme.widgetStyle(w, role)
+			}
+		}
+		if w.tree && i == w.treeColumn {
+			prefix := tr.prefix
+			prefixStyle := cellStyle
+			if !selected && w.treeRole != "" && theme.hasStyleRole(w.treeRole) {
+				prefixStyle = theme.widgetStyle(w, w.treeRole)
+			}
+			r.putStyledTextClip(y, x, prefix, prefixStyle, x, y, cellWidth, 1)
+			prefixW := rtuiLineDisplayWidth(prefix)
+			if prefixW < cellWidth {
+				r.putStyledTextClip(y, x+prefixW, cellText, cellStyle, x+prefixW, y, cellWidth-prefixW, 1)
+			}
+		} else {
+			r.putStyledTextClip(y, x, cellText, cellStyle, x, y, cellWidth, 1)
+		}
+		x += width
+		if i < len(widths)-1 {
+			if x+3 <= right {
+				r.putStyledTextClip(y, x, " │ ", rowStyle, content.x, y, lineW, 1)
+			}
+			x += 3
+		}
+	}
+}
+
 func (r *rtuiRenderer) drawTableWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
 	content := rtuiIntersectRect(w.contentRect(theme), clip)
 	if content.w <= 0 || content.h <= 0 {
@@ -3609,30 +4180,80 @@ func (r *rtuiRenderer) drawTableWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 	if len(widths) == 0 {
 		return
 	}
+	visibleRows := rtuiTableVisibleRows(w)
+	offset, _, available := rtuiTableVisible(w, content.h)
+	scrollable := len(visibleRows) > available
+	lineW := content.w
+	if scrollable && content.w > 1 {
+		lineW = content.w - 1
+	}
 	y := content.y
 	if len(w.headers) > 0 {
-		line := rtuiTableLine(w.headers, widths)
+		headerCells := make([]any, len(w.headers))
+		copy(headerCells, w.headers)
+		if w.sortable && w.sortColumn >= 0 && w.sortColumn < len(headerCells) {
+			arrow := "▲"
+			if w.sortDesc {
+				arrow = "▼"
+			}
+			headerCells[w.sortColumn] = fmt.Sprint(headerCells[w.sortColumn]) + arrow
+		}
+		line := rtuiTableLine(headerCells, widths)
 		style := theme.widgetStyle(w, "panel_title")
 		if !w.enabled {
 			style = theme.widgetStyle(w, "disabled")
 		}
-		r.putStyledTextClip(y, content.x, line, style, content.x, y, content.w, 1)
+		r.putStyledTextClip(y, content.x, line, style, content.x, y, lineW, 1)
 		y++
 	}
-	offset, _, _ := rtuiTableVisible(w, content.h)
 	baseRole := w.styleRole
 	if !w.enabled {
 		baseRole = "disabled"
 	}
-	for row := 0; y+row < content.y+content.h && offset+row < len(w.rows); row++ {
+	for row := 0; y+row < content.y+content.h && offset+row < len(visibleRows); row++ {
 		idx := offset + row
-		line := rtuiTableLine(rtuiRowValues(w.rows[idx]), widths)
-		role := baseRole
-		if idx == w.selected && w.enabled {
-			role = "selected"
+		tr := visibleRows[idx]
+		selected := idx == w.selected && w.enabled
+		r.drawTableRowWidget(w, theme, content, y+row, tr, widths, lineW, baseRole, selected)
+	}
+	if scrollable && content.w > 1 {
+		bodyRows := content.h - rtuiTableHeaderRows(w)
+		if bodyRows > 0 {
+			track := theme.glyphs["scrollbar_track"]
+			if track == "" {
+				track = "░"
+			}
+			thumbGlyph := theme.glyphs["scrollbar_thumb"]
+			if thumbGlyph == "" {
+				thumbGlyph = "█"
+			}
+			style := theme.widgetStyle(w, "panel_border")
+			totalRows := len(visibleRows)
+			if totalRows < 1 {
+				totalRows = 1
+			}
+			thumbH := bodyRows * bodyRows / totalRows
+			if thumbH < 1 {
+				thumbH = 1
+			}
+			if thumbH > bodyRows {
+				thumbH = bodyRows
+			}
+			maxOffset := totalRows - bodyRows
+			thumbStart := 0
+			if maxOffset > 0 && bodyRows > thumbH {
+				thumbStart = offset * (bodyRows - thumbH) / maxOffset
+			}
+			x := content.x + content.w - 1
+			for row := 0; row < bodyRows; row++ {
+				glyph := track
+				if row >= thumbStart && row < thumbStart+thumbH {
+					glyph = thumbGlyph
+				}
+				rowY := content.y + rtuiTableHeaderRows(w) + row
+				r.putStyledTextClip(rowY, x, glyph, style, x, rowY, 1, 1)
+			}
 		}
-		style := theme.widgetStyle(w, role)
-		r.putStyledTextClip(y+row, content.x, line, style, content.x, y+row, content.w, 1)
 	}
 }
 
@@ -4647,29 +5268,389 @@ func (r *rtuiRenderer) drawFuzzyWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 	}
 }
 
-func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
-	content := rtuiIntersectRect(w.contentRect(theme), clip)
-	if content.w <= 0 || content.h <= 0 || len(w.series) == 0 {
-		return
+type rtuiChartDrawSeries struct {
+	values   []float64
+	style    rtuiStyle
+	gradient bool
+}
+
+func (w *rtuiWidget) chartDrawSeries(theme *rtuiTheme) []rtuiChartDrawSeries {
+	baseStyle := theme.widgetStyle(w, w.fillRole)
+	if !w.enabled {
+		baseStyle = theme.widgetStyle(w, "disabled")
 	}
-	maxVal := 0.0
-	for _, v := range w.series {
-		if v > maxVal {
-			maxVal = v
+	if len(w.chartSeries) == 0 {
+		if len(w.series) == 0 {
+			return nil
+		}
+		return []rtuiChartDrawSeries{{values: w.series, style: baseStyle}}
+	}
+	out := make([]rtuiChartDrawSeries, 0, len(w.chartSeries))
+	for _, s := range w.chartSeries {
+		st := baseStyle
+		if len(s.styleOverrides) > 0 {
+			if parsed, err := rtuiStyleFromMap(s.styleOverrides, baseStyle, theme); err == nil {
+				st = parsed
+			}
+		}
+		st = rtuiQuantizeStyle(st, theme.colorMode)
+		out = append(out, rtuiChartDrawSeries{values: s.values, style: st, gradient: s.gradient})
+	}
+	return out
+}
+
+func rtuiChartBounds(w *rtuiWidget, sets []rtuiChartDrawSeries) (float64, float64) {
+	min := 0.0
+	if w.minSet {
+		min = w.min
+	}
+	if w.maxSet {
+		max := w.max
+		if max <= min {
+			max = min + 1
+		}
+		return min, max
+	}
+	max := min
+	for _, s := range sets {
+		for _, v := range s.values {
+			if v > max {
+				max = v
+			}
 		}
 	}
-	if maxVal <= 0 {
-		maxVal = 1
+	if max <= min {
+		max = min + 1
 	}
-	style := theme.widgetStyle(w, w.fillRole)
-	if !w.enabled {
-		style = theme.widgetStyle(w, "disabled")
+	return min, max
+}
+
+func rtuiChartRatio(v, min, max float64) float64 {
+	if max <= min {
+		return 0
 	}
+	ratio := (v - min) / (max - min)
+	if ratio < 0 {
+		return 0
+	}
+	if ratio > 1 {
+		return 1
+	}
+	return ratio
+}
+
+func rtuiChartColumns(values []float64, count int) []float64 {
+	cols := make([]float64, count)
+	if count <= 0 || len(values) == 0 {
+		return cols
+	}
+	if len(values) >= count {
+		for i := 0; i < count; i++ {
+			start := i * len(values) / count
+			end := (i + 1) * len(values) / count
+			if end <= start {
+				end = start + 1
+			}
+			if end > len(values) {
+				end = len(values)
+			}
+			peak := values[start]
+			for j := start + 1; j < end; j++ {
+				if values[j] > peak {
+					peak = values[j]
+				}
+			}
+			cols[i] = peak
+		}
+		return cols
+	}
+	copy(cols[count-len(values):], values)
+	return cols
+}
+
+func rtuiChartWindowColumns(values []float64, count int) []float64 {
+	cols := make([]float64, count)
+	if count <= 0 || len(values) == 0 {
+		return cols
+	}
+	if len(values) >= count {
+		copy(cols, values[len(values)-count:])
+		return cols
+	}
+	copy(cols[count-len(values):], values)
+	return cols
+}
+
+func rtuiChartColumnsMode(values []float64, count int, mode string) []float64 {
+	if mode == "window" {
+		return rtuiChartWindowColumns(values, count)
+	}
+	return rtuiChartColumns(values, count)
+}
+
+func rtuiChartGradientColor(fg, bg uint32, amount float64, mode string) uint32 {
+	if fg == 0 {
+		return 0
+	}
+	fr, fgPart, fb, ok := rtuiColorRGBParts(fg)
+	if !ok {
+		return fg
+	}
+	br, bgPart, bb := 0, 0, 0
+	if bg != 0 {
+		if r, g, b, ok := rtuiColorRGBParts(bg); ok {
+			br, bgPart, bb = r, g, b
+		}
+	}
+	if amount < 0 {
+		amount = 0
+	}
+	if amount > 1 {
+		amount = 1
+	}
+	r := int(math.Round(float64(br)*(1-amount) + float64(fr)*amount))
+	g := int(math.Round(float64(bgPart)*(1-amount) + float64(fgPart)*amount))
+	b := int(math.Round(float64(bb)*(1-amount) + float64(fb)*amount))
+	if r < 0 {
+		r = 0
+	} else if r > 255 {
+		r = 255
+	}
+	if g < 0 {
+		g = 0
+	} else if g > 255 {
+		g = 255
+	}
+	if b < 0 {
+		b = 0
+	} else if b > 255 {
+		b = 255
+	}
+	return rtuiQuantizeColor(rtuiColorRGB(uint8(r), uint8(g), uint8(b)), mode)
+}
+
+func rtuiChartGradientStyle(ds rtuiChartDrawSeries, rowFromTop, height int, mode string, down bool) rtuiStyle {
+	st := ds.style
+	if !ds.gradient || st.fg == 0 {
+		return st
+	}
+	amount := 0.75
+	if height > 1 {
+		if down {
+			amount = 0.35 + 0.65*float64(rowFromTop)/float64(height-1)
+		} else {
+			amount = 0.35 + 0.65*float64(height-1-rowFromTop)/float64(height-1)
+		}
+	}
+	st.fg = rtuiChartGradientColor(st.fg, st.bg, amount, mode)
+	return st
+}
+
+func rtuiBrailleBit(col, row int) uint8 {
+	if col == 0 {
+		switch row {
+		case 0:
+			return 0x01
+		case 1:
+			return 0x02
+		case 2:
+			return 0x04
+		case 3:
+			return 0x40
+		}
+		return 0
+	}
+	switch row {
+	case 0:
+		return 0x08
+	case 1:
+		return 0x10
+	case 2:
+		return 0x20
+	case 3:
+		return 0x80
+	}
+	return 0
+}
+
+func (r *rtuiRenderer) drawBrailleChart(theme *rtuiTheme, content rtuiRect, sets []rtuiChartDrawSeries, min, max float64, down, placeholder bool, placeholderStyle rtuiStyle, resample string) {
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	pixelW := content.w * 2
+	pixelH := content.h * 4
+	masks := make([]uint8, content.w*content.h)
+	owners := make([]int, content.w*content.h)
+	for i := range owners {
+		owners[i] = -1
+	}
+	for si, ds := range sets {
+		if resample == "window" {
+			// Window mode maps one sample per character cell and fills both
+			// braille columns symmetrically, so history scrolls cell-by-cell
+			// without alternating left/right half-cell peak shapes.
+			cols := rtuiChartWindowColumns(ds.values, content.w)
+			for x := 0; x < content.w; x++ {
+				ratio := rtuiChartRatio(cols[x], min, max)
+				filled := int(math.Round(ratio * float64(pixelH)))
+				if filled < 0 {
+					filled = 0
+				}
+				if filled > pixelH {
+					filled = pixelH
+				}
+				for y := 0; y < filled; y++ {
+					cellY := content.h - 1 - y/4
+					localRow := 3 - (y % 4)
+					if down {
+						cellY = y / 4
+						localRow = y % 4
+					}
+					if cellY < 0 || cellY >= content.h {
+						continue
+					}
+					idx := cellY*content.w + x
+					masks[idx] |= rtuiBrailleBit(0, localRow) | rtuiBrailleBit(1, localRow)
+					owners[idx] = si
+				}
+			}
+			continue
+		}
+		cols := rtuiChartColumnsMode(ds.values, pixelW, resample)
+		for x := 0; x < pixelW; x++ {
+			ratio := rtuiChartRatio(cols[x], min, max)
+			filled := int(math.Round(ratio * float64(pixelH)))
+			if filled < 0 {
+				filled = 0
+			}
+			if filled > pixelH {
+				filled = pixelH
+			}
+			for y := 0; y < filled; y++ {
+				cellX := x / 2
+				cellY := content.h - 1 - y/4
+				localRow := 3 - (y % 4)
+				if down {
+					cellY = y / 4
+					localRow = y % 4
+				}
+				if cellX < 0 || cellX >= content.w || cellY < 0 || cellY >= content.h {
+					continue
+				}
+				idx := cellY*content.w + cellX
+				masks[idx] |= rtuiBrailleBit(x%2, localRow)
+				owners[idx] = si
+			}
+		}
+	}
+	baselineMask := uint8(0xC0)
+	baselineRow := content.h - 1
+	if down {
+		baselineMask = 0x09
+		baselineRow = 0
+	}
+	for row := 0; row < content.h; row++ {
+		for col := 0; col < content.w; col++ {
+			idx := row*content.w + col
+			if masks[idx] == 0 {
+				if placeholder && row == baselineRow {
+					r.putStyledTextClip(content.y+row, content.x+col, string(rune(0x2800+int(baselineMask))), placeholderStyle, content.x, content.y, content.w, content.h)
+				}
+				continue
+			}
+			mask := masks[idx]
+			if placeholder && row == baselineRow {
+				mask |= baselineMask
+			}
+			style := placeholderStyle
+			if owners[idx] >= 0 {
+				style = rtuiChartGradientStyle(sets[owners[idx]], row, content.h, theme.colorMode, down)
+			}
+			r.putStyledTextClip(content.y+row, content.x+col, string(rune(0x2800+int(mask))), style, content.x, content.y, content.w, content.h)
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawBlocksChart(theme *rtuiTheme, content rtuiRect, sets []rtuiChartDrawSeries, min, max float64, down bool, resample string) {
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	blocks := []string{"", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"}
+	maxEighths := content.h * 8
+	for _, ds := range sets {
+		cols := rtuiChartColumnsMode(ds.values, content.w, resample)
+		for x := 0; x < content.w; x++ {
+			ratio := rtuiChartRatio(cols[x], min, max)
+			eighths := int(math.Round(ratio * float64(maxEighths)))
+			if eighths < 0 {
+				eighths = 0
+			}
+			if eighths > maxEighths {
+				eighths = maxEighths
+			}
+			if eighths == 0 {
+				continue
+			}
+			full := eighths / 8
+			rem := eighths % 8
+			if full > content.h {
+				full = content.h
+				rem = 0
+			}
+			if down {
+				for j := 0; j < full; j++ {
+					style := rtuiChartGradientStyle(ds, j, content.h, theme.colorMode, true)
+					r.putStyledTextClip(content.y+j, content.x+x, "█", style, content.x, content.y, content.w, content.h)
+				}
+				if rem > 0 && full < content.h {
+					glyph := "▔"
+					if rem >= 4 {
+						glyph = "▀"
+					}
+					style := rtuiChartGradientStyle(ds, full, content.h, theme.colorMode, true)
+					r.putStyledTextClip(content.y+full, content.x+x, glyph, style, content.x, content.y, content.w, content.h)
+				}
+				continue
+			}
+			for j := 0; j < full; j++ {
+				row := content.h - 1 - j
+				style := rtuiChartGradientStyle(ds, row, content.h, theme.colorMode, false)
+				r.putStyledTextClip(content.y+row, content.x+x, "█", style, content.x, content.y, content.w, content.h)
+			}
+			if rem > 0 && full < content.h {
+				row := content.h - 1 - full
+				style := rtuiChartGradientStyle(ds, row, content.h, theme.colorMode, false)
+				r.putStyledTextClip(content.y+row, content.x+x, blocks[rem], style, content.x, content.y, content.w, content.h)
+			}
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	sets := w.chartDrawSeries(theme)
+	if content.w <= 0 || content.h <= 0 || len(sets) == 0 {
+		return
+	}
+	min, max := rtuiChartBounds(w, sets)
+	down := w.direction == "ttb" || w.direction == "down"
+	switch w.chartMode {
+	case "braille":
+		placeholderStyle := theme.widgetStyle(w, w.emptyRole)
+		r.drawBrailleChart(theme, content, sets, min, max, down, w.graphBackground, placeholderStyle, w.chartResample)
+		return
+	case "blocks":
+		r.drawBlocksChart(theme, content, sets, min, max, down, w.chartResample)
+		return
+	}
+	ds := sets[0]
+	values := ds.values
+	style := ds.style
 	switch w.chartMode {
 	case "sparkline":
 		blocks := []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
-		for i := 0; i < len(w.series) && i < content.w; i++ {
-			level := int(math.Round(w.series[i] / maxVal * 7))
+		for i := 0; i < len(values) && i < content.w; i++ {
+			level := int(math.Round(rtuiChartRatio(values[i], min, max) * 7))
 			if level < 0 {
 				level = 0
 			}
@@ -4679,7 +5660,7 @@ func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 			r.putStyledTextClip(content.y, content.x+i, string(blocks[level]), style, content.x, content.y, content.w, content.h)
 		}
 	case "line":
-		n := len(w.series)
+		n := len(values)
 		if n > content.w {
 			n = content.w
 		}
@@ -4687,14 +5668,11 @@ func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 			return
 		}
 		for i := 0; i < n; i++ {
-			level := w.series[i] / maxVal
-			if level < 0 {
-				level = 0
+			level := rtuiChartRatio(values[i], min, max)
+			row := content.y + content.h - 1
+			if content.h > 1 {
+				row -= int(math.Round(level * float64(content.h-1)))
 			}
-			if level > 1 {
-				level = 1
-			}
-			row := content.y + content.h - 1 - int(math.Round(level*float64(content.h-1)))
 			col := content.x
 			if n > 1 {
 				col = content.x + i*(content.w-1)/(n-1)
@@ -4702,7 +5680,7 @@ func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 			r.putStyledTextClip(row, col, "•", style, content.x, content.y, content.w, content.h)
 		}
 	default:
-		n := len(w.series)
+		n := len(values)
 		if n > content.w {
 			n = content.w
 		}
@@ -4714,11 +5692,11 @@ func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 			barW = 1
 		}
 		for i := 0; i < n; i++ {
-			v := w.series[i]
-			if v < 0 {
-				v = 0
+			v := values[i]
+			if v < min {
+				v = min
 			}
-			filled := int(math.Round(v / maxVal * float64(content.h)))
+			filled := int(math.Round(rtuiChartRatio(v, min, max) * float64(content.h)))
 			if filled < 0 {
 				filled = 0
 			}
@@ -4727,8 +5705,14 @@ func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 			}
 			x := content.x + i*barW
 			for k := 0; k < barW && x+k < content.x+content.w; k++ {
-				for row := content.h - filled; row < content.h; row++ {
-					r.putStyledTextClip(content.y+row, x+k, "█", style, x+k, content.y+row, 1, 1)
+				if down {
+					for row := 0; row < filled; row++ {
+						r.putStyledTextClip(content.y+row, x+k, "█", style, x+k, content.y+row, 1, 1)
+					}
+				} else {
+					for row := content.h - filled; row < content.h; row++ {
+						r.putStyledTextClip(content.y+row, x+k, "█", style, x+k, content.y+row, 1, 1)
+					}
 				}
 			}
 		}

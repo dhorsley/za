@@ -180,6 +180,40 @@ language changes
       delivery remain silenced as stale. `rt::poll()` now enforces a
       single-consumer model and rejects concurrent polling immediately with an
       error, keeping timeout semantics predictable.
+    - Extended `rt::create("chart")` widgets with `braille` (filled 2×4
+      dot-matrix history graphs) and `blocks` (eighth-block filled columns)
+      chart modes, multi-series overlays through the `series` option,
+      per-series styling and vertical color gradients, and auto or fixed
+      `min`/`max` scaling. Existing `bar`, `sparkline`, and `line` modes remain
+      available.
+    - Added btop-style gradient meter rendering to `progress` widgets
+      (`gradient`, `gradient_roles`) using the theme `meter` glyph (default
+      `■`) with uniform cells, rounded percentage thresholds, and per-cell
+      gradient colours, plus chart `direction` `up`/`down` support for
+      separate upward and downward plot areas.
+    - Added braille chart `graph_background` placeholder baselines and table
+      enhancements: mouse-wheel scrolling, scrollbar rendering, sortable
+      header clicks emitting `sort` events, and `sort_column`/`sort_desc`
+      header indicators.
+    - Extended `table` widgets with hierarchical tree rows via `tree`,
+      `tree_column`, and `tree_role` options: row maps accept `cells`,
+      `children`, `expanded` (default expanded), `id`, `style_role`, and
+      `cell_styles`; rendering draws `│`/`├─`/`└─` connectors with aligned
+      columns, and keyboard/mouse collapse-expand emits `toggle` events while
+      tree-aware selection, sorting, wheel scrolling, and scrollbars follow the
+      visible rows.
+    - Clipped table cells and tree prefixes to the remaining table width so
+      long cell contents cannot draw over the right border or beyond the table
+      box.
+    - Added chart `resample` modes `peak` (default) and `window`/`latest`:
+      window mode maps the newest samples directly to plot columns for smooth,
+      stable scrolling instead of regrouping older history on every redraw;
+      braille charts in window mode render one symmetric sample per character
+      cell so peaks scroll cell-by-cell without left/right half-cell glyph
+      swapping.
+    - Extended menubar mnemonics with `F10` open/close handling and xterm
+      modifyOtherKeys (`CSI 27;modifier;codepoint~`) Alt encodings in addition
+      to ESC+key and kitty keyboard sequences.
     - Fixed Windows console input handling so queued non-key records (resize,
       focus, mouse, key releases, and modifier-only presses) no longer leave
       `rt::poll()` blocked in `ReadFile` until a keypress; startup, redraw, and

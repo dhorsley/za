@@ -3360,18 +3360,24 @@ or theme border style name), <code>title</code>, <code>text</code>,
 <code>open</code>, <code>follow</code>, <code>headers</code>,
 <code>rows</code>, <code>ratio</code>, <code>columns</code>,
 <code>dock</code>, <code>path</code>, <code>values</code>,
-<code>chart</code>, <code>orientation</code>
+<code>series</code>, <code>gradient</code>, <code>gradient_roles</code>,
+<code>chart</code>, <code>resample</code>,
+<code>graph_background</code>, <code>sortable</code>,
+<code>sort_column</code>, <code>sort_desc</code>, <code>tree</code>,
+<code>tree_column</code>, <code>tree_role</code>,
+<code>orientation</code>
 (<code>horizontal</code>/<code>vertical</code>), <code>direction</code>
-(<code>ltr</code>/<code>rtl</code>/<code>btt</code>/<code>ttb</code>),
-<code>format</code> (<code>percent</code>, <code>count</code>,
-<code>both</code>, <code>none</code>, or a validated template), and
-style selectors <code>style_role</code>, <code>border_role</code>,
+(<code>ltr</code>/<code>rtl</code>/<code>btt</code>/<code>ttb</code>,
+with <code>up</code>/<code>down</code> aliases), <code>format</code>
+(<code>percent</code>, <code>count</code>, <code>both</code>,
+<code>none</code>, or a validated template), and style selectors
+<code>style_role</code>, <code>border_role</code>,
 <code>title_role</code>, <code>fill_role</code>,
-<code>empty_role</code>, <code>label_role</code>, plus direct
-<code>fg</code>/<code>bg</code> and attribute overrides
-(<code>hidden_attr</code> selects the hidden text attribute). Containers
-and panels default to vertical layout, the root defaults to absolute
-layout, and panels draw a border by default.</p>
+<code>empty_role</code>, <code>label_role</code>,
+<code>tree_role</code>, plus direct <code>fg</code>/<code>bg</code> and
+attribute overrides (<code>hidden_attr</code> selects the hidden text
+attribute). Containers and panels default to vertical layout, the root
+defaults to absolute layout, and panels draw a border by default.</p>
 <p>Interactive widget kinds are <code>button</code>,
 <code>checkbox</code>, <code>radio_group</code> (alias
 <code>radio</code>), <code>select_list</code> (aliases
@@ -3424,8 +3430,28 @@ cursor-only moves emit <code>cursor</code> (including
 <ul>
 <li><code>table</code>: <code>headers</code> and <code>rows</code>
 arrays, column-aligned rendering, <code>selected</code> row navigation
-with Up/Down/Home/End/PageUp/PageDown, Enter activation, and mouse row
-selection.</li>
+with Up/Down/Home/End/PageUp/PageDown, Enter activation, mouse row
+selection, mouse-wheel scrolling, and a scrollbar when rows exceed the
+visible height. Setting <code>sortable</code> makes header clicks emit
+<code>sort</code> events (<code>widget</code>, <code>column</code>,
+<code>descending</code>, <code>label</code>);
+<code>sort_column</code>/<code>sort_desc</code> select the displayed
+sort indicator (<code>▲</code>/<code>▼</code>). Setting
+<code>tree</code> enables hierarchical rows: a row map accepts
+<code>cells</code>, optional <code>children</code>,
+<code>expanded</code> (default <code>true</code>), <code>id</code>,
+<code>style_role</code>, and <code>cell_styles</code> (per-cell theme
+role names), while array rows remain leaves. <code>tree_column</code>
+chooses the cell that receives connector prefixes (default
+<code>0</code>) and <code>tree_role</code> styles them. Tree rendering
+draws <code>│</code>, <code>├─</code>, and <code>└─</code> connectors
+while keeping fixed columns aligned; nodes start expanded, Left/Right
+and Enter/Space (or clicking the prefix) collapse/expand branches and
+emit <code>toggle</code> events with <code>widget</code>,
+<code>index</code>, <code>expanded</code>, and optional <code>id</code>,
+and selection events include <code>id</code> when present. Tree-aware
+wheel scrolling, scrollbar sizing, and sort-header clicks follow the
+visible row count.</li>
 <li><code>menu</code>: vertical selectable menu with arrow/Home/End/Page
 navigation, Enter activation, and mouse selection. <code>dropdown</code>
 displays the selected item with an arrow; Enter/Space or click opens it,
@@ -3447,26 +3473,29 @@ displays a literal <code>&amp;</code>; an explicit
 case-insensitive and works for UTF-8 labels. Alt+key activates the
 matching top-level menu globally (even while an input or another widget
 is focused, unless blocked by a modal), moves focus to the menubar, and
-opens/switches/toggles that menu. Focused menubar uses Left/Right to
-choose a top-level menu and Down/Enter/Space to open it. While open:
-Up/Down/Home/End/Page keys navigate (skipping disabled entries and
-separators), Enter/Space activates or opens submenus, Right opens
-submenus or moves to the next top-level menu, Left closes a submenu or
-moves to the previous top-level menu, item mnemonic characters
-activate/open their item immediately, other typed letters select
-matching items by prefix, Escape closes one level at a time, and Tab
-closes the popup. Mouse clicks open/switch top-level menus, activate
-items, or dismiss on an outside click. Popups are clipped/positioned
-within the terminal, drawn after normal widgets, and scroll when long.
-Events: <code>open</code> (<code>widget</code>, <code>index</code>,
-<code>label</code>, <code>path</code>, <code>indices</code>),
-<code>select</code> (<code>widget</code>, <code>index</code>,
-<code>selected</code>, <code>value</code>, <code>path</code>,
-<code>indices</code>), <code>close</code> (<code>widget</code>,
-<code>reason</code>, <code>path</code>, <code>indices</code>), and
-<code>activate</code> (<code>widget</code>, <code>label</code>,
-<code>command</code>/<code>value</code>, optional <code>shortcut</code>,
-<code>checked</code>, <code>path</code>, <code>indices</code>).</li>
+opens/switches/toggles that menu; ESC+key, xterm modifyOtherKeys, and
+kitty keyboard Alt encodings are accepted. F10 opens the
+focused/selected top-level menu from anywhere and closes it when
+toggled. Focused menubar uses Left/Right to choose a top-level menu and
+Down/Enter/Space to open it. While open: Up/Down/Home/End/Page keys
+navigate (skipping disabled entries and separators), Enter/Space
+activates or opens submenus, Right opens submenus or moves to the next
+top-level menu, Left closes a submenu or moves to the previous top-level
+menu, item mnemonic characters activate/open their item immediately,
+other typed letters select matching items by prefix, Escape closes one
+level at a time, and Tab closes the popup. Mouse clicks open/switch
+top-level menus, activate items, or dismiss on an outside click. Popups
+are clipped/positioned within the terminal, drawn after normal widgets,
+and scroll when long. Events: <code>open</code> (<code>widget</code>,
+<code>index</code>, <code>label</code>, <code>path</code>,
+<code>indices</code>), <code>select</code> (<code>widget</code>,
+<code>index</code>, <code>selected</code>, <code>value</code>,
+<code>path</code>, <code>indices</code>), <code>close</code>
+(<code>widget</code>, <code>reason</code>, <code>path</code>,
+<code>indices</code>), and <code>activate</code> (<code>widget</code>,
+<code>label</code>, <code>command</code>/<code>value</code>, optional
+<code>shortcut</code>, <code>checked</code>, <code>path</code>,
+<code>indices</code>).</li>
 <li><code>log_view</code>: <code>items</code> rendered as log lines;
 follows the tail by default (<code>follow</code> true), with
 Up/Down/PageUp/PageDown/Home/End and wheel scrolling.</li>
@@ -3677,10 +3706,40 @@ selector whose items may be maps with <code>label</code> and
 <code>command</code> (or <code>text</code>/<code>value</code>);
 activation includes <code>command</code>/<code>label</code> when
 present.</li>
-<li><code>chart</code>: plots numeric <code>values</code> using
-<code>chart</code> = <code>bar</code> (vertical blocks),
-<code>sparkline</code> (one-row block ramp), or <code>line</code> (dot
-plot), using <code>fill_role</code>.</li>
+<li><code>progress</code>: displays <code>value</code> between
+<code>min</code> and <code>max</code> horizontally or vertically.
+Setting <code>gradient</code> enables btop-style meter rendering using
+the theme <code>meter</code> glyph (default <code>■</code>): every cell
+is <code>■</code>, filled cells are selected by rounded percentage
+thresholds, and <code>gradient_roles</code> selects theme style roles
+for colour stops across the meter.</li>
+<li><code>chart</code>: plots numeric data using <code>chart</code> =
+<code>bar</code> (vertical blocks), <code>sparkline</code> (one-row
+block ramp), <code>line</code> (dot plot), <code>braille</code> (filled
+2×4 dot-matrix history graph), or <code>blocks</code> (eighth-block
+filled columns). Single-series plots accept <code>values</code>;
+<code>braille</code> and <code>blocks</code> also accept
+<code>series</code>, an array of maps with <code>values</code> plus
+optional <code>gradient</code> and style fields
+(<code>style_role</code>, <code>fg</code>, <code>bg</code>, and text
+attributes). Multiple series overlay in order. <code>direction</code>
+accepts <code>up</code>/<code>down</code> (or
+<code>btt</code>/<code>ttb</code>) to plot upward or downward from the
+top/bottom edge for separate graph areas. <code>graph_background</code>
+fills braille charts with a dim baseline glyph (<code>⣀</code> up,
+<code>⠉</code> down) using <code>empty_role</code>, keeping empty graph
+rows visible. Charts auto-scale to their data unless explicit
+<code>min</code> and <code>max</code> options fix the range. For
+<code>braille</code> and <code>blocks</code> histories wider than the
+plot, <code>resample</code> selects how samples map to columns:
+<code>peak</code> (default) takes the peak of each index bucket, while
+<code>window</code> (alias <code>latest</code>) renders the newest
+samples one-to-one so history scrolls smoothly without regrouping older
+columns; braille charts in window mode use one symmetric sample per
+character cell (both braille columns) so peaks move cell-by-cell without
+alternating left/right half-cell glyphs. With <code>gradient</code>
+enabled, higher rows brighten toward the series foreground color and
+respect the active theme color mode.</li>
 <li>Controlled suspension: <code>rt::suspend()</code> restores the
 terminal for external interactive commands and marks the RTUI session
 suspended (render/poll report a suspended-session error);

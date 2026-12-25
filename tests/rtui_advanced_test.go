@@ -1264,3 +1264,79 @@ func TestRTUIMenuBarMnemonicShortcuts(t *testing.T) {
 		t.Fatalf("explicit mnemonic activate = %#v", ev)
 	}
 }
+
+func TestRTUIMenubarAltEncodingsAndF10(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	items := []any{
+		map[string]any{
+			"label": "&File",
+			"items": []any{
+				map[string]any{"label": "&New", "command": "new"},
+			},
+		},
+		map[string]any{
+			"label": "&View",
+			"items": []any{
+				map[string]any{"label": "&Overview", "command": "overview"},
+			},
+		},
+	}
+	in, _ := rtuiSessionCreateWidget("input")
+	if err := rtuiSessionSetWidget(in, map[string]any{"x": 1, "y": 3, "width": 20, "height": 1, "text": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, in)
+	mb, _ := rtuiSessionCreateWidget("menubar")
+	if err := rtuiSessionSetWidget(mb, map[string]any{"x": 1, "y": 1, "width": 30, "height": 1, "items": items}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, mb)
+	if ok, err := rtuiSessionFocus(in); err != nil || !ok {
+		t.Fatalf("focus input: %v %v", ok, err)
+	}
+	_, _ = rtuiSessionPoll(0)
+
+	for _, tc := range []struct {
+		name string
+		seq  string
+	}{
+		{"esc", "\x1bf"},
+		{"xterm-modifyOtherKeys", "\x1b[27;3;102~"},
+		{"kitty-keyboard", "\x1b[102;3u"},
+	} {
+		fake.feedInput(tc.seq)
+		ev, err := rtuiSessionPoll(100)
+		if err != nil || ev == nil || ev["type"] != "open" || ev["widget"] != mb || ev["label"] != "File" {
+			t.Fatalf("%s open = %#v, %v", tc.name, ev, err)
+		}
+		_, _ = rtuiSessionPoll(0) // drain queued focus event
+		fake.feedInput(tc.seq)
+		ev, err = rtuiSessionPoll(100)
+		if err != nil || ev == nil || ev["type"] != "close" || ev["reason"] != "mnemonic" {
+			t.Fatalf("%s toggle close = %#v, %v", tc.name, ev, err)
+		}
+	}
+
+	if ok, err := rtuiSessionFocus(in); err != nil || !ok {
+		t.Fatalf("refocus input: %v %v", ok, err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[21~")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "open" || ev["label"] != "File" {
+		t.Fatalf("F10 open = %#v, %v", ev, err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[21~")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "close" || ev["reason"] != "f10" {
+		t.Fatalf("F10 close = %#v, %v", ev, err)
+	}
+}

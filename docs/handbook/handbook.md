@@ -3384,11 +3384,13 @@ minimum sizes (`min_width`, `min_height`), layout (`absolute`, `vertical`,
 (boolean, `default`, `none`, or theme border style name), `title`, `text`,
 `value`/`min`/`max`, `checked`, `items`, `selected`, `placeholder`,
 `detail`, `max_length`, `cursor`, `scroll`, `scroll_x`, `open`, `follow`, `headers`,
-`rows`, `ratio`, `columns`, `dock`, `path`, `values`, `chart`, `orientation`
+`rows`, `ratio`, `columns`, `dock`, `path`, `values`, `series`, `gradient`,
+`gradient_roles`, `chart`, `resample`, `graph_background`, `sortable`, `sort_column`,
+`sort_desc`, `tree`, `tree_column`, `tree_role`, `orientation`
 (`horizontal`/`vertical`), `direction`
-(`ltr`/`rtl`/`btt`/`ttb`), `format` (`percent`, `count`, `both`, `none`, or a
+(`ltr`/`rtl`/`btt`/`ttb`, with `up`/`down` aliases), `format` (`percent`, `count`, `both`, `none`, or a
 validated template), and style selectors `style_role`, `border_role`,
-`title_role`, `fill_role`, `empty_role`, `label_role`, plus direct `fg`/`bg`
+`title_role`, `fill_role`, `empty_role`, `label_role`, `tree_role`, plus direct `fg`/`bg`
 and attribute overrides (`hidden_attr` selects the hidden text attribute).
 Containers and panels default to vertical layout, the root defaults to
 absolute layout, and panels draw a border by default.
@@ -3431,8 +3433,21 @@ options. `rt::get()` includes these values plus `focused`, `allocated_x`,
 #### Advanced widgets
 
 - `table`: `headers` and `rows` arrays, column-aligned rendering, `selected`
-  row navigation with Up/Down/Home/End/PageUp/PageDown, Enter activation, and
-  mouse row selection.
+  row navigation with Up/Down/Home/End/PageUp/PageDown, Enter activation, mouse
+  row selection, mouse-wheel scrolling, and a scrollbar when rows exceed the
+  visible height. Setting `sortable` makes header clicks emit `sort` events
+  (`widget`, `column`, `descending`, `label`); `sort_column`/`sort_desc`
+  select the displayed sort indicator (`▲`/`▼`). Setting `tree` enables
+  hierarchical rows: a row map accepts `cells`, optional `children`, `expanded`
+  (default `true`), `id`, `style_role`, and `cell_styles` (per-cell theme role
+  names), while array rows remain leaves. `tree_column` chooses the cell that
+  receives connector prefixes (default `0`) and `tree_role` styles them. Tree
+  rendering draws `│`, `├─`, and `└─` connectors while keeping fixed columns
+  aligned; nodes start expanded, Left/Right and Enter/Space (or clicking the
+  prefix) collapse/expand branches and emit `toggle` events with `widget`,
+  `index`, `expanded`, and optional `id`, and selection events include `id`
+  when present. Tree-aware wheel scrolling, scrollbar sizing, and sort-header
+  clicks follow the visible row count.
 - `menu`: vertical selectable menu with arrow/Home/End/Page navigation, Enter
   activation, and mouse selection. `dropdown` displays the selected item with
   an arrow; Enter/Space or click opens it, arrows change selection, and
@@ -3448,7 +3463,10 @@ options. `rt::get()` includes these values plus `focused`, `allocated_x`,
   marker. Matching is case-insensitive and works for UTF-8 labels. Alt+key
   activates the matching top-level menu globally (even while an input or
   another widget is focused, unless blocked by a modal), moves focus to the
-  menubar, and opens/switches/toggles that menu. Focused menubar uses
+  menubar, and opens/switches/toggles that menu; ESC+key, xterm
+  modifyOtherKeys, and kitty keyboard Alt encodings are accepted. F10 opens
+  the focused/selected top-level menu from anywhere and closes it when
+  toggled. Focused menubar uses
   Left/Right to choose a top-level menu and Down/Enter/Space to open it. While
   open: Up/Down/Home/End/Page keys navigate (skipping disabled entries and
   separators), Enter/Space activates or opens submenus, Right opens submenus
@@ -3581,8 +3599,32 @@ failure recovery.
 - `command_palette` (alias `palette`): fuzzy selector whose items may be maps
   with `label` and `command` (or `text`/`value`); activation includes
   `command`/`label` when present.
-- `chart`: plots numeric `values` using `chart` = `bar` (vertical blocks),
-  `sparkline` (one-row block ramp), or `line` (dot plot), using `fill_role`.
+- `progress`: displays `value` between `min` and `max` horizontally or vertically.
+  Setting `gradient` enables btop-style meter rendering using the theme `meter`
+  glyph (default `■`): every cell is `■`, filled cells are selected by rounded
+  percentage thresholds, and `gradient_roles` selects theme style roles for
+  colour stops across the meter.
+- `chart`: plots numeric data using `chart` = `bar` (vertical blocks),
+  `sparkline` (one-row block ramp), `line` (dot plot), `braille` (filled 2×4
+  dot-matrix history graph), or `blocks` (eighth-block filled columns).
+  Single-series plots accept `values`; `braille` and `blocks` also accept
+  `series`, an array of maps with `values` plus optional `gradient` and style
+  fields (`style_role`, `fg`, `bg`, and text attributes). Multiple series
+  overlay in order. `direction` accepts `up`/`down` (or `btt`/`ttb`) to plot
+  upward or downward from the top/bottom edge for separate graph areas.
+  `graph_background` fills braille charts with a dim baseline glyph (`⣀` up,
+  `⠉` down) using `empty_role`, keeping empty graph rows visible. Charts
+  auto-scale to their data unless explicit `min` and `max` options fix the
+  range. For `braille` and `blocks` histories wider than the plot, `resample`
+  selects how samples map to columns: `peak` (default) takes the peak of each
+  index bucket, while `window` (alias `latest`) renders the newest samples
+  one-to-one so history scrolls smoothly without regrouping older columns;
+  braille charts in window mode use one symmetric sample per character cell
+  (both braille columns) so peaks move cell-by-cell without alternating
+  left/right half-cell glyphs.
+  With `gradient` enabled, higher
+  rows brighten toward the series foreground color and respect the active
+  theme color mode.
 - Controlled suspension: `rt::suspend()` restores the terminal for external
   interactive commands and marks the RTUI session suspended (render/poll
   report a suspended-session error); `rt::resume()` re-enters raw/alternate/

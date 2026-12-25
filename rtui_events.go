@@ -487,6 +487,20 @@ func (s *rtuiSession) handleKeyEventLocked(ev map[string]any) map[string]any {
 			}
 		}
 	}
+	if key, _ := ev["key"].(string); key == "f10" {
+		if active := s.activeMenubarLocked(); active != nil {
+			if closed := s.closeMenubarLocked(active, "f10", true); closed != nil {
+				return closed
+			}
+			return ev
+		}
+		if mb, idx := s.menubarFocusTargetLocked(); mb != nil {
+			if opened := s.activateMenubarMnemonicLocked(mb, idx); opened != nil {
+				return opened
+			}
+		}
+		return ev
+	}
 	if active := s.activeMenubarLocked(); active != nil {
 		return s.handleMenubarKeyLocked(active, ev)
 	}
@@ -1260,18 +1274,55 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 
 func rtuiTableSelectEvent(w *rtuiWidget) map[string]any {
 	var values []any
-	if w.selected >= 0 && w.selected < len(w.rows) {
-		values = rtuiRowValues(w.rows[w.selected])
+	var row any
+	depth := 0
+	expanded := true
+	treeRow := false
+	if w.tree {
+		rows := rtuiTableVisibleRows(w)
+		if w.selected >= 0 && w.selected < len(rows) {
+			tr := rows[w.selected]
+			values = tr.cells
+			row = tr.row
+			depth = tr.depth
+			expanded = tr.expanded
+			treeRow = true
+		}
+	} else if w.selected >= 0 && w.selected < len(w.rows) {
+		row = w.rows[w.selected]
+		values = rtuiRowValues(row)
 	}
 	cp := make([]any, len(values))
 	copy(cp, values)
-	return map[string]any{
+	ev := map[string]any{
 		"type": "select", "widget": w.id, "index": w.selected, "selected": w.selected, "row": w.selected, "values": cp, "value": cp,
 	}
+	if treeRow {
+		ev["depth"] = depth
+		ev["expanded"] = expanded
+	}
+	if id, ok := rtuiTableRowID(row); ok {
+		ev["id"] = id
+	}
+	return ev
+}
+
+func rtuiTableToggleEvent(w *rtuiWidget, index int, tr rtuiTableTreeRow, expanded bool) map[string]any {
+	cp := make([]any, len(tr.cells))
+	copy(cp, tr.cells)
+	ev := map[string]any{
+		"type": "toggle", "widget": w.id, "index": index, "selected": index,
+		"expanded": expanded, "depth": tr.depth, "values": cp, "value": cp,
+	}
+	if id, ok := rtuiTableRowID(tr.row); ok {
+		ev["id"] = id
+	}
+	return ev
 }
 
 func (s *rtuiSession) handleTableKeyLocked(w *rtuiWidget, ev map[string]any, key string) (map[string]any, bool) {
-	n := len(w.rows)
+	rows := rtuiTableVisibleRows(w)
+	n := len(rows)
 	if n == 0 {
 		return ev, false
 	}
@@ -1313,9 +1364,73 @@ func (s *rtuiSession) handleTableKeyLocked(w *rtuiWidget, ev map[string]any, key
 		if idx >= n {
 			idx = n - 1
 		}
-	case "enter":
+	case "left":
+		if !w.tree {
+			return ev, false
+		}
+		tr := rows[idx]
+		if tr.branch && tr.expanded {
+			expanded, ok := rtuiTableToggleRow(tr.row)
+			if ok {
+				w.selected = idx
+				s.renderDirty = true
+				return rtuiTableToggleEvent(w, idx, tr, expanded), true
+			}
+			return ev, true
+		}
+		parent := -1
+		for i := idx - 1; i >= 0; i-- {
+			if rows[i].depth < tr.depth {
+				parent = i
+				break
+			}
+		}
+		if parent < 0 {
+			return ev, true
+		}
+		idx = parent
+	case "right":
+		if !w.tree {
+			return ev, false
+		}
+		tr := rows[idx]
+		if tr.branch {
+			if !tr.expanded {
+				expanded, ok := rtuiTableToggleRow(tr.row)
+				if ok {
+					w.selected = idx
+					s.renderDirty = true
+					return rtuiTableToggleEvent(w, idx, tr, expanded), true
+				}
+				return ev, true
+			}
+			if idx+1 < n && rows[idx+1].depth > tr.depth {
+				idx++
+			}
+		}
+		if idx == old {
+			return ev, true
+		}
+	case "enter", "space":
+		if key == "space" && !w.tree {
+			return ev, false
+		}
+		if w.tree {
+			tr := rows[idx]
+			if tr.branch {
+				expanded, ok := rtuiTableToggleRow(tr.row)
+				if ok {
+					w.selected = idx
+					s.renderDirty = true
+					return rtuiTableToggleEvent(w, idx, tr, expanded), true
+				}
+			}
+		}
+		w.selected = idx
 		s.renderDirty = true
-		return map[string]any{"type": "activate", "widget": w.id, "index": w.selected, "selected": w.selected}, true
+		out := rtuiTableSelectEvent(w)
+		out["type"] = "activate"
+		return out, true
 	default:
 		return ev, false
 	}
@@ -1724,6 +1839,31 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if hit.kind == "log_view" {
 			return s.handleLogScrollLocked(hit, delta, false)
 		}
+		if hit.kind == "table" {
+			n := rtuiTableVisibleRowCount(hit)
+			if n > 0 {
+				idx := hit.selected
+				if idx < 0 {
+					idx = 0
+				}
+				if idx >= n {
+					idx = n - 1
+				}
+				next := idx + delta
+				if next < 0 {
+					next = 0
+				}
+				if next >= n {
+					next = n - 1
+				}
+				if next != idx {
+					hit.selected = next
+					s.renderDirty = true
+					return rtuiTableSelectEvent(hit), true
+				}
+				return ev, true
+			}
+		}
 		if sv := s.scrollAncestorLocked(hit); sv != nil {
 			if s.adjustScrollViewLocked(sv, delta) {
 				return map[string]any{"type": "scroll", "widget": sv.id, "scroll": sv.scroll}, true
@@ -1770,7 +1910,47 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		return rtuiInputCursorEvent(hit), true
 	case "table":
 		content := hit.contentRect(s.theme)
+		if hit.sortable && len(hit.headers) > 0 && y == content.y {
+			if col := rtuiTableColumnAt(hit, content, x); col >= 0 && col < len(hit.headers) {
+				if hit.sortColumn == col {
+					hit.sortDesc = !hit.sortDesc
+				} else {
+					hit.sortColumn = col
+					hit.sortDesc = true
+				}
+				s.renderDirty = true
+				return map[string]any{
+					"type":       "sort",
+					"widget":     hit.id,
+					"column":     col,
+					"descending": hit.sortDesc,
+					"label":      fmt.Sprint(hit.headers[col]),
+				}, true
+			}
+		}
 		if idx := rtuiTableRowAt(hit, content, y); idx >= 0 {
+			if hit.tree {
+				rows := rtuiTableVisibleRows(hit)
+				if idx < len(rows) {
+					tr := rows[idx]
+					col := rtuiTableColumnAt(hit, content, x)
+					if tr.branch && col >= 0 && col == hit.treeColumn {
+						widths := rtuiTableColumnWidths(hit)
+						colX := content.x
+						for i := 0; i < col && i < len(widths); i++ {
+							colX += widths[i] + 3
+						}
+						prefixW := rtuiLineDisplayWidth(tr.prefix)
+						if x >= colX && x < colX+prefixW {
+							hit.selected = idx
+							if expanded, ok := rtuiTableToggleRow(tr.row); ok {
+								s.renderDirty = true
+								return rtuiTableToggleEvent(hit, idx, tr, expanded), true
+							}
+						}
+					}
+				}
+			}
 			hit.selected = idx
 			s.renderDirty = true
 			return rtuiTableSelectEvent(hit), true
@@ -1979,6 +2159,23 @@ func (s *rtuiSession) menubarMnemonicTargetLocked(ch rune) (*rtuiWidget, int) {
 			if ok && unicode.ToLower(mnemonic) == target {
 				return w, i
 			}
+		}
+	}
+	return nil, -1
+}
+
+func (s *rtuiSession) menubarFocusTargetLocked() (*rtuiWidget, int) {
+	for _, w := range s.widgets {
+		if w.kind != "menubar" || !s.widgetFocusableLocked(w) {
+			continue
+		}
+		rtuiMenuEnsureState(w)
+		idx := w.selected
+		if idx < 0 || idx >= len(w.items) || !rtuiMenuTopOpenable(w.items[idx]) {
+			idx = rtuiMenuMoveTop(w, idx, 1)
+		}
+		if idx >= 0 && idx < len(w.items) {
+			return w, idx
 		}
 	}
 	return nil, -1
@@ -2260,15 +2457,22 @@ func rtuiSessionAppend(handle int, value any) error {
 		}
 		switch w.kind {
 		case "table":
-			var row []any
+			var row any
 			switch v := value.(type) {
 			case []any:
 				row = append([]any(nil), v...)
 			case []string:
-				row = make([]any, len(v))
+				cells := make([]any, len(v))
 				for i, cell := range v {
-					row[i] = cell
+					cells[i] = cell
 				}
+				row = cells
+			case map[string]any:
+				normalized, err := rtuiNormalizeTableRow(v, "row")
+				if err != nil {
+					return err
+				}
+				row = normalized
 			default:
 				row = []any{value}
 			}
@@ -2466,6 +2670,15 @@ func rtuiParseEscapeEvent(seq []byte) map[string]any {
 			return rtuiKeyEvent(key, code, "", false, false, false)
 		case '~':
 			if len(nums) == 0 {
+				return rtuiKeyEvent("unknown", 0, "", false, false, false)
+			}
+			if nums[0] == 27 && len(nums) >= 3 {
+				// xterm modifyOtherKeys: CSI 27 ; modifier ; codepoint ~
+				code := nums[2]
+				if code > 0 && code < 0x110000 && code >= 0x20 && code != 0x7f {
+					shift, alt, ctrl := rtuiModifierBits(nums[1])
+					return rtuiKeyEvent("char", code, string(rune(code)), shift, alt, ctrl)
+				}
 				return rtuiKeyEvent("unknown", 0, "", false, false, false)
 			}
 			key, code := "", 0
