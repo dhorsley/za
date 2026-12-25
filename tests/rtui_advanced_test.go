@@ -1340,3 +1340,133 @@ func TestRTUIMenubarAltEncodingsAndF10(t *testing.T) {
 		t.Fatalf("F10 close = %#v, %v", ev, err)
 	}
 }
+func TestRTUIFocusedCursorVsSelectedHighlightStyles(t *testing.T) {
+	def := defaultRTUITheme()
+	if def.styles["focused"] == def.styles["selected"] {
+		t.Fatalf("default focused and selected styles are identical: %#v", def.styles["focused"])
+	}
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 16)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	if err := rtuiSessionThemeSet(map[string]any{
+		"color_mode": "truecolor",
+		"styles": map[string]any{
+			"base":     map[string]any{"fg": int(rtuiColorRGB(200, 200, 200)), "bg": int(rtuiColorRGB(0, 0, 0))},
+			"focused":  map[string]any{"fg": int(rtuiColorRGB(1, 2, 3)), "bg": int(rtuiColorRGB(4, 5, 6)), "bold": true},
+			"selected": map[string]any{"fg": int(rtuiColorRGB(7, 8, 9)), "bg": int(rtuiColorRGB(10, 11, 12))},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	table, _ := rtuiSessionCreateWidget("table")
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 4,
+		"headers":  []any{"COL"},
+		"rows":     []any{[]any{"row0"}, []any{"row1"}},
+		"selected": 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, table)
+	other, _ := rtuiSessionCreateWidget("button")
+	if err := rtuiSessionSetWidget(other, map[string]any{"x": 1, "y": 8, "width": 10, "height": 1, "text": "Other"}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, other)
+
+	if ok, err := rtuiSessionFocus(table); err != nil || !ok {
+		t.Fatalf("focus table: %v %v", ok, err)
+	}
+	fake.writes = nil
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	focusedOut := strings.Join(fake.writes, "")
+	if !strings.Contains(focusedOut, "38;2;1;2;3;48;2;4;5;6") {
+		t.Fatalf("focused table row did not use focused style: %q", focusedOut)
+	}
+
+	if ok, err := rtuiSessionFocus(other); err != nil || !ok {
+		t.Fatalf("focus other: %v %v", ok, err)
+	}
+	fake.writes = nil
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	selectedOut := strings.Join(fake.writes, "")
+	if !strings.Contains(selectedOut, "38;2;7;8;9;48;2;10;11;12") {
+		t.Fatalf("unfocused table row did not use selected style: %q", selectedOut)
+	}
+}
+
+func TestRTUIMenuBarPathHighlightVsCurrentCursorStyles(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 14)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	if err := rtuiSessionThemeSet(map[string]any{
+		"color_mode": "truecolor",
+		"styles": map[string]any{
+			"base":     map[string]any{"fg": int(rtuiColorRGB(200, 200, 200)), "bg": int(rtuiColorRGB(0, 0, 0))},
+			"focused":  map[string]any{"fg": int(rtuiColorRGB(1, 2, 3)), "bg": int(rtuiColorRGB(4, 5, 6)), "bold": true},
+			"selected": map[string]any{"fg": int(rtuiColorRGB(7, 8, 9)), "bg": int(rtuiColorRGB(10, 11, 12))},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items := []any{
+		map[string]any{
+			"label": "File",
+			"items": []any{
+				map[string]any{"label": "New", "command": "new"},
+				map[string]any{
+					"label": "Recent",
+					"items": []any{
+						map[string]any{"label": "notes.txt", "command": "notes"},
+					},
+				},
+			},
+		},
+	}
+	mb, _ := rtuiSessionCreateWidget("menubar")
+	if err := rtuiSessionSetWidget(mb, map[string]any{"x": 1, "y": 1, "width": 30, "height": 1, "items": items}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, mb)
+	if ok, err := rtuiSessionFocus(mb); err != nil || !ok {
+		t.Fatalf("focus menubar: %v %v", ok, err)
+	}
+	_, _ = rtuiSessionPoll(0)
+
+	fake.feedInput("\x1b[B")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "open" {
+		t.Fatalf("menubar open = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[B")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "select" || ev["value"] != "Recent" {
+		t.Fatalf("menubar select Recent = %#v, %v", ev, err)
+	}
+	fake.writes = nil
+	fake.feedInput("\x1b[C")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "select" || ev["value"] != "notes.txt" {
+		t.Fatalf("menubar select notes = %#v, %v", ev, err)
+	}
+	out := strings.Join(fake.writes, "")
+	if !strings.Contains(out, "38;2;7;8;9;48;2;10;11;12") {
+		t.Fatalf("highlighted parent menu row did not use selected style: %q", out)
+	}
+	if !strings.Contains(out, "38;2;1;2;3;48;2;4;5;6") {
+		t.Fatalf("current menu cursor row did not use focused style: %q", out)
+	}
+}

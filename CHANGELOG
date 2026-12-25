@@ -152,6 +152,12 @@ language changes
       Supports focus traversal, mouse input, bracketed paste, resize events,
       menubar accelerators and type-ahead, multiline editing, and
       grapheme-cluster-aware cursor movement and selection.
+    - Distinguished the focused current cursor from persistent selection:
+      focused tables, trees, lists/radio groups, selectors/palettes, and the
+      deepest menubar popup row use `focused`; unfocused selected rows, tabs,
+      and highlighted menubar ancestor path rows use `selected`. The default
+      theme uses distinct colors for `focused`, `selected`, and the text
+      `cursor`, and theme role maps that omit `fg`/`bg` inherit the base colors.
     - Added asynchronous widget updates with coalescing and optional
       backpressure (`rt::submit`), application events (`rt::post`), event
       polling (`rt::poll`), focus control, and controlled terminal suspension

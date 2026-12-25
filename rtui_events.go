@@ -340,7 +340,6 @@ func (r *rtuiRenderer) drawListChoiceWidget(w *rtuiWidget, theme *rtuiTheme, cli
 	if content.w <= 0 || content.h <= 0 || len(w.items) == 0 {
 		return
 	}
-	focused := w.id == r.focusID
 	offset := rtuiListOffset(w, content.h)
 	selectionGlyph := theme.glyphs["selection"]
 	if selectionGlyph == "" {
@@ -377,9 +376,7 @@ func (r *rtuiRenderer) drawListChoiceWidget(w *rtuiWidget, theme *rtuiTheme, cli
 		if !w.enabled {
 			role = "disabled"
 		} else if selected {
-			role = "selected"
-		} else if focused && w.kind == "select_list" {
-			role = w.styleRole
+			role = r.selectionStyleRole(w)
 		}
 		style := theme.widgetStyle(w, role)
 		r.putStyledTextClip(content.y+row, content.x, line, style, content.x, content.y, content.w, content.h)

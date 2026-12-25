@@ -3568,6 +3568,7 @@ func (r *rtuiRenderer) drawMenubarOverlay(w *rtuiWidget, theme *rtuiTheme, clip 
 	panelStyle := theme.widgetStyle(w, "panel")
 	panelBg := panelStyle.bg
 	selectedStyle := theme.widgetStyle(w, "selected")
+	focusedStyle := theme.widgetStyle(w, "focused")
 	disabledStyle := theme.widgetStyle(w, "disabled")
 	mutedStyle := theme.widgetStyle(w, "muted")
 	borderStyle := theme.widgetStyle(w, "panel_border")
@@ -3577,7 +3578,7 @@ func (r *rtuiRenderer) drawMenubarOverlay(w *rtuiWidget, theme *rtuiTheme, clip 
 		borderStyle.bg = panelBg
 	}
 	chars := theme.borderStyle("panel")
-	for _, p := range popups {
+	for pi, p := range popups {
 		rect := p.rect
 		if rect.x < 0 {
 			rect.x = 0
@@ -3626,7 +3627,11 @@ func (r *rtuiRenderer) drawMenubarOverlay(w *rtuiWidget, theme *rtuiTheme, clip 
 			highlighted := idx == p.pathIndex
 			rowStyle := panelStyle
 			if highlighted {
-				rowStyle = selectedStyle
+				if pi == len(popups)-1 && w.id == r.focusID {
+					rowStyle = focusedStyle
+				} else {
+					rowStyle = selectedStyle
+				}
 			}
 			r.fillRect(p.content.x, y, p.content.w, 1, rowStyle)
 			textStyle := rowStyle
@@ -4111,10 +4116,20 @@ func (r *rtuiRenderer) drawInputWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 	}
 }
 
+func (r *rtuiRenderer) selectionStyleRole(w *rtuiWidget) string {
+	if w == nil || !w.enabled {
+		return "disabled"
+	}
+	if r != nil && w.id == r.focusID {
+		return "focused"
+	}
+	return "selected"
+}
+
 func (r *rtuiRenderer) drawTableRowWidget(w *rtuiWidget, theme *rtuiTheme, content rtuiRect, y int, tr rtuiTableTreeRow, widths []int, lineW int, baseRole string, selected bool) {
 	rowRole := baseRole
 	if selected {
-		rowRole = "selected"
+		rowRole = r.selectionStyleRole(w)
 	}
 	rowStyle := theme.widgetStyle(w, rowRole)
 	if role := rtuiTableRowStyleRole(tr.row); role != "" && !selected && theme.hasStyleRole(role) {
@@ -4357,7 +4372,7 @@ func (r *rtuiRenderer) drawTreeWidget(w *rtuiWidget, theme *rtuiTheme, clip rtui
 		}
 		role := baseRole
 		if idx == selected && w.enabled {
-			role = "selected"
+			role = r.selectionStyleRole(w)
 		}
 		style := theme.widgetStyle(w, role)
 		r.putStyledTextClip(content.y+row, content.x, prefix+n.text, style, content.x, content.y+row, content.w, 1)
@@ -5208,7 +5223,7 @@ func (r *rtuiRenderer) drawFileSelectorWidget(w *rtuiWidget, theme *rtuiTheme, c
 		if !w.enabled {
 			role = "disabled"
 		} else if idx == w.selected {
-			role = "selected"
+			role = r.selectionStyleRole(w)
 		}
 		style := theme.widgetStyle(w, role)
 		r.putStyledTextClip(content.y+row, content.x, prefix+" "+fmt.Sprint(w.items[idx]), style, content.x, content.y+row, content.w, 1)
@@ -5261,7 +5276,7 @@ func (r *rtuiRenderer) drawFuzzyWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 		if !w.enabled {
 			role = "disabled"
 		} else if idx == w.selected {
-			role = "selected"
+			role = r.selectionStyleRole(w)
 		}
 		style := theme.widgetStyle(w, role)
 		r.putStyledTextClip(content.y+1+row, content.x, prefix+" "+rtuiStage7ItemLabel(filtered[idx]), style, content.x, content.y+1+row, content.w, 1)
@@ -5783,8 +5798,7 @@ func rtuiThemeMapFromTUI(styleMap, baseMap map[string]any) (map[string]any, erro
 		theme.styles["base"] = st
 	}
 	if s.hi_bg != "" || s.hi_fg != "" {
-		st := theme.styles["focused"]
-		st.attr &^= rtuiAttrReverse
+		st := rtuiStyle{}
 		if s.hi_bg != "" {
 			c, ok := rtuiTuiColorCode(s.hi_bg)
 			if !ok {
@@ -5803,8 +5817,7 @@ func rtuiThemeMapFromTUI(styleMap, baseMap map[string]any) (map[string]any, erro
 		theme.styles["button_focus"] = st
 	}
 	if s.select_bg != "" || s.select_fg != "" {
-		st := theme.styles["selected"]
-		st.attr &^= rtuiAttrReverse
+		st := rtuiStyle{}
 		if s.select_bg != "" {
 			c, ok := rtuiTuiColorCode(s.select_bg)
 			if !ok {

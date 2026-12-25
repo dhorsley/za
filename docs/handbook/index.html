@@ -3253,7 +3253,16 @@ role style clears any inherited <code>reverse</code> attribute unless
 <code>reverse</code> is also specified (so colored
 cursors/selection/focus bars do not silently invert), and
 <code>rt::theme_from_tui</code> clears the default reverse attributes
-when converting explicit TUI highlight/selection colors.</li>
+when converting explicit TUI highlight/selection colors.
+<code>focused</code> styles the current keyboard cursor row/item when a
+table, tree, list/radio group, dropdown, file/fuzzy selector, command
+palette, or deepest open menubar row has focus; <code>selected</code>
+styles persistent highlighted rows/items when the widget does not have
+focus, selected tabs, and highlighted parent rows in an open menubar
+path. <code>cursor</code> styles the text insertion caret separately
+from text selections, which use <code>selected</code>. The default theme
+gives <code>focused</code>, <code>selected</code>, and
+<code>cursor</code> distinct colors.</li>
 <li><code>border_styles</code>: named border glyph sets using keys
 <code>tl</code>, <code>tr</code>, <code>bl</code>, <code>br</code>,
 <code>tm</code>, <code>bm</code>, <code>lm</code>, <code>rm</code>,

@@ -7487,6 +7487,11 @@ tco_reentry:
 
 			carton := wc[wccount]
 
+			var isValues [][]Token
+			if statement == C_Is {
+				isValues = parser.splitCommaArray(inbound.Tokens[1:])
+			}
+
 			// For C_Or with exhaustive mode: error
 			if statement == C_Or && carton.isExhaustive {
 				parser.report(inbound.SourceLine, "CASE 'full' modifier cannot be used with OR clause")
@@ -7497,54 +7502,62 @@ tco_reentry:
 			// Track enum members for exhaustive checking FIRST (before performed check)
 			// This ensures we track all IS clauses in source code, not just executed ones
 			if statement == C_Is && carton.isExhaustive {
-				memberName := ""
-				detectedEnum := ""
+				enumTrackFailed := false
+				for _, valueTokens := range isValues {
+					memberName := ""
+					detectedEnum := ""
 
-				if parser.inside_with_enum {
-					// Inside WITH ENUM: IS clause has just member name
-					if inbound.TokenCount == 2 {
-						memberName = inbound.Tokens[1].tokText
-						detectedEnum = parser.namespace + "::" + parser.with_enum_name
-					}
-				} else {
-					// Outside WITH: IS clause has EnumName.member or std::EnumName.member pattern
-					if inbound.TokenCount >= 6 && inbound.Tokens[2].tokType == SYM_DoubleColon && inbound.Tokens[4].tokType == SYM_DOT {
-						detectedEnum = inbound.Tokens[1].tokText + "::" + inbound.Tokens[3].tokText
-						memberName = inbound.Tokens[5].tokText
-					} else if inbound.TokenCount >= 4 && inbound.Tokens[2].tokType == SYM_DOT {
-						detectedEnum = parser.namespace + "::" + inbound.Tokens[1].tokText
-						memberName = inbound.Tokens[3].tokText
-					}
-				}
-
-				if memberName != "" {
-					// Set or validate enum name
-					if carton.enumName == "" {
-						carton.enumName = detectedEnum
-					} else if carton.enumName != detectedEnum {
-						parser.report(inbound.SourceLine,
-							sf("Mixed enums in exhaustive CASE: expected '%s', got '%s'",
-								carton.enumName, detectedEnum))
-						finish(false, ERR_SYNTAX)
-						break
-					}
-
-					// Validate member exists and track coverage
-					globlock.RLock()
-					if enumDef, exists := enum[carton.enumName]; exists {
-						if _, memberExists := enumDef.members[memberName]; memberExists {
-							carton.coveredMembers = append(carton.coveredMembers, memberName)
-							wc[wccount] = carton
-						} else {
-							globlock.RUnlock()
-							parser.report(inbound.SourceLine,
-								sf("'%s' is not a member of enum '%s'", memberName, carton.enumName))
-							finish(false, ERR_SYNTAX)
-							break
+					if parser.inside_with_enum {
+						// Inside WITH ENUM: IS clause has just member name
+						if len(valueTokens) == 1 {
+							memberName = valueTokens[0].tokText
+							detectedEnum = parser.namespace + "::" + parser.with_enum_name
+						}
+					} else {
+						// Outside WITH: IS clause has EnumName.member or std::EnumName.member pattern
+						if len(valueTokens) >= 5 && valueTokens[1].tokType == SYM_DoubleColon && valueTokens[3].tokType == SYM_DOT {
+							detectedEnum = valueTokens[0].tokText + "::" + valueTokens[2].tokText
+							memberName = valueTokens[4].tokText
+						} else if len(valueTokens) >= 3 && valueTokens[1].tokType == SYM_DOT {
+							detectedEnum = parser.namespace + "::" + valueTokens[0].tokText
+							memberName = valueTokens[2].tokText
 						}
 					}
-					globlock.RUnlock()
+
+					if memberName != "" {
+						// Set or validate enum name
+						if carton.enumName == "" {
+							carton.enumName = detectedEnum
+						} else if carton.enumName != detectedEnum {
+							parser.report(inbound.SourceLine,
+								sf("Mixed enums in exhaustive CASE: expected '%s', got '%s'",
+									carton.enumName, detectedEnum))
+							finish(false, ERR_SYNTAX)
+							enumTrackFailed = true
+							break
+						}
+
+						// Validate member exists and track coverage
+						globlock.RLock()
+						if enumDef, exists := enum[carton.enumName]; exists {
+							if _, memberExists := enumDef.members[memberName]; memberExists {
+								carton.coveredMembers = append(carton.coveredMembers, memberName)
+							} else {
+								globlock.RUnlock()
+								parser.report(inbound.SourceLine,
+									sf("'%s' is not a member of enum '%s'", memberName, carton.enumName))
+								finish(false, ERR_SYNTAX)
+								enumTrackFailed = true
+								break
+							}
+						}
+						globlock.RUnlock()
+					}
 				}
+				if enumTrackFailed {
+					break
+				}
+				wc[wccount] = carton
 			}
 
 			if carton.performed {
@@ -7553,7 +7566,7 @@ tco_reentry:
 				break
 			}
 
-			if inbound.TokenCount > 1 { // inbound.TokenCount==1 for C_Or
+			if statement != C_Is && inbound.TokenCount > 1 { // C_Is evaluates each comma-separated value below
 				we = parser.wrappedEval(ifs, ident, ifs, ident, inbound.Tokens[1:])
 				if we.evalError {
 					parser.report(inbound.SourceLine, sf("could not evaluate expression in CASE condition\n%+v", we.errVal))
@@ -7584,10 +7597,29 @@ tco_reentry:
 				}
 
 			case C_Is:
-				if we.result == carton.value { // matched IS value
-					wc[wccount].performed = true
-					wc[wccount].dodefault = false
-					ramble_on = true
+				if len(isValues) == 0 {
+					parser.report(inbound.SourceLine, "could not evaluate expression in CASE condition\nmissing IS value")
+					finish(false, ERR_EVAL)
+					break
+				}
+				for _, valueTokens := range isValues {
+					if len(valueTokens) == 0 {
+						parser.report(inbound.SourceLine, "could not evaluate expression in CASE condition\nmissing IS value")
+						finish(false, ERR_EVAL)
+						break
+					}
+					we = parser.wrappedEval(ifs, ident, ifs, ident, valueTokens)
+					if we.evalError {
+						parser.report(inbound.SourceLine, sf("could not evaluate expression in CASE condition\n%+v", we.errVal))
+						finish(false, ERR_EVAL)
+						break
+					}
+					if we.result == carton.value { // matched any IS value
+						wc[wccount].performed = true
+						wc[wccount].dodefault = false
+						ramble_on = true
+						break
+					}
 				}
 
 			case C_Contains:
@@ -10453,11 +10485,13 @@ func (parser *leparser) splitCommaArray(tokens []Token) (resu [][]Token) {
 
 	for term := range tokens {
 		nt := tokens[term]
-		if nt.tokType == LParen {
+		if nt.tokType == LParen || nt.tokType == LeftSBrace || nt.tokType == LeftCBrace {
 			evnest += 1
 		}
-		if nt.tokType == RParen {
-			evnest -= 1
+		if nt.tokType == RParen || nt.tokType == RightSBrace || nt.tokType == RightCBrace {
+			if evnest > 0 {
+				evnest -= 1
+			}
 		}
 		if evnest == 0 {
 			if nt.tokType == O_Comma {
@@ -10489,11 +10523,13 @@ func (parser *leparser) evalCommaArray(ifs uint32, tokens []Token) (resu []any, 
 
 	for term := range tokens {
 		nt := tokens[term]
-		if nt.tokType == LParen {
+		if nt.tokType == LParen || nt.tokType == LeftSBrace || nt.tokType == LeftCBrace {
 			evnest += 1
 		}
-		if nt.tokType == RParen {
-			evnest -= 1
+		if nt.tokType == RParen || nt.tokType == RightSBrace || nt.tokType == RightCBrace {
+			if evnest > 0 {
+				evnest -= 1
+			}
 		}
 		if evnest == 0 {
 			if term == lt-1 {

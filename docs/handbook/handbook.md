@@ -3342,7 +3342,14 @@ Theme maps accept these optional sections:
   clears any inherited `reverse` attribute unless `reverse` is also specified
   (so colored cursors/selection/focus bars do not silently invert), and
   `rt::theme_from_tui` clears the default reverse attributes when converting
-  explicit TUI highlight/selection colors.
+  explicit TUI highlight/selection colors. `focused` styles the current
+  keyboard cursor row/item when a table, tree, list/radio group, dropdown,
+  file/fuzzy selector, command palette, or deepest open menubar row has focus;
+  `selected` styles persistent highlighted rows/items when the widget does not
+  have focus, selected tabs, and highlighted parent rows in an open menubar
+  path. `cursor` styles the text insertion caret separately from text
+  selections, which use `selected`. The default theme gives `focused`,
+  `selected`, and `cursor` distinct colors.
 - `border_styles`: named border glyph sets using keys `tl`, `tr`, `bl`, `br`,
   `tm`, `bm`, `lm`, `rm`, `iv`, and `ih`; a value can also be an existing style
   name alias. Every glyph must be one printable single-cell glyph.

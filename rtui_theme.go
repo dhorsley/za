@@ -70,12 +70,15 @@ func defaultRTUITheme() *rtuiTheme {
 	t.styles["panel"] = rtuiStyle{}
 	t.styles["panel_border"] = rtuiStyle{fg: rtuiColorIndexed(8)}
 	t.styles["panel_title"] = rtuiStyle{fg: rtuiColorIndexed(6), attr: rtuiAttrBold}
-	t.styles["focused"] = rtuiStyle{attr: rtuiAttrReverse}
-	t.styles["selected"] = rtuiStyle{attr: rtuiAttrReverse}
+	// Focused/current-cursor and persistent selection are deliberately distinct.
+	// focused/button_focus: bright current cursor; selected: quieter persistent
+	// highlight; cursor: text insertion caret distinct from text selections.
+	t.styles["focused"] = rtuiStyle{fg: rtuiColorIndexed(0), bg: rtuiColorIndexed(6), attr: rtuiAttrBold}
+	t.styles["selected"] = rtuiStyle{fg: rtuiColorIndexed(15), bg: rtuiColorIndexed(4)}
 	t.styles["input"] = rtuiStyle{}
-	t.styles["cursor"] = rtuiStyle{attr: rtuiAttrReverse}
+	t.styles["cursor"] = rtuiStyle{fg: rtuiColorIndexed(0), bg: rtuiColorIndexed(3), attr: rtuiAttrBold}
 	t.styles["button"] = rtuiStyle{}
-	t.styles["button_focus"] = rtuiStyle{attr: rtuiAttrReverse | rtuiAttrBold}
+	t.styles["button_focus"] = rtuiStyle{fg: rtuiColorIndexed(0), bg: rtuiColorIndexed(6), attr: rtuiAttrBold}
 	t.styles["status"] = rtuiStyle{attr: rtuiAttrReverse}
 	t.styles["disabled"] = rtuiStyle{fg: rtuiColorIndexed(8), attr: rtuiAttrDim}
 	t.styles["progress_fill"] = rtuiStyle{fg: rtuiColorIndexed(2)}
@@ -349,6 +352,12 @@ func (t *rtuiTheme) applyStyleMap(role string, raw any) error {
 		return fmt.Errorf("style %q must be a map", role)
 	}
 	st := t.styles[role]
+	if _, ok := values["fg"]; !ok {
+		st.fg = 0
+	}
+	if _, ok := values["bg"]; !ok {
+		st.bg = 0
+	}
 	colorSet := false
 	reverseSet := false
 	for k, v := range values {
