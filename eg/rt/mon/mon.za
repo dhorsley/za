@@ -3,11 +3,12 @@
 # Run: ./za eg/rt/mon/mon.za
 #
 # Controls:
-#   1-7 views (Overview, CPU, Mem, Disks, Net, Procs, System)
+#   1-8 views (Overview, CPU, Mem, Disks, Net, Procs, System, I/O)
 #   q / Ctrl-C quit             p pause/resume
 #   t set sample interval (ms)  i set network interface / I cycle
 #   g toggle network log/linear graph scale
 #   f or / edit process regex filter; Enter applies; Escape returns to table
+#   u filter by UID/username, U clear user, ! invert, F clear filters
 #   D / B / T CPU details / bars / totals
 #   h help                      r force refresh
 #   Ctrl-L invalidate/redraw
@@ -49,6 +50,1859 @@ def fmt_compact(v)
         i++
     endwhile
     return format("%.1f%s", x, units[i])
+end
+
+def pal(arr)
+    return rt::color_rgb(arr[0].as_int, arr[1].as_int, arr[2].as_int)
+end
+
+def mon_theme_map(name)
+    bg = [9, 13, 20]
+    fg = [210, 225, 240]
+    muted = [105, 125, 150]
+    accent = [80, 215, 255]
+    ok = [70, 230, 150]
+    warn = [250, 210, 90]
+    err = [255, 95, 115]
+    sel = [120, 230, 255]
+    border = [45, 65, 90]
+    inputbg = [18, 27, 40]
+    buttonbg = [24, 36, 52]
+    statusbg = [20, 32, 47]
+    tx = [255, 85, 210]
+    violet = [160, 140, 255]
+    orange = [255, 150, 80]
+    on_accent = [9, 13, 20]
+    bar_style = "square"
+    if name == "Amber"
+        bg = [20, 13, 7]
+        fg = [245, 225, 190]
+        muted = [165, 135, 95]
+        accent = [255, 180, 70]
+        ok = [170, 230, 120]
+        warn = [255, 210, 100]
+        err = [255, 100, 90]
+        sel = [255, 200, 110]
+        border = [95, 68, 35]
+        inputbg = [38, 25, 12]
+        buttonbg = [50, 34, 16]
+        statusbg = [42, 29, 14]
+        tx = [255, 130, 80]
+        violet = [210, 150, 255]
+        orange = [255, 150, 80]
+        on_accent = [20, 13, 7]
+        bar_style = "circle"
+    else if name == "Nord"
+        bg = [21, 27, 40]
+        fg = [216, 222, 233]
+        muted = [125, 142, 170]
+        accent = [112, 190, 215]
+        ok = [150, 195, 155]
+        warn = [235, 203, 139]
+        err = [205, 110, 120]
+        sel = [112, 190, 215]
+        border = [66, 82, 105]
+        inputbg = [30, 39, 56]
+        buttonbg = [43, 55, 75]
+        statusbg = [34, 45, 64]
+        tx = [190, 150, 200]
+        violet = [160, 155, 225]
+        orange = [220, 145, 115]
+        on_accent = [21, 27, 40]
+        bar_style = "line"
+    else if name == "Forest"
+        bg = [8, 18, 14]
+        fg = [215, 235, 220]
+        muted = [105, 145, 125]
+        accent = [80, 225, 160]
+        ok = [90, 235, 140]
+        warn = [240, 215, 100]
+        err = [255, 105, 105]
+        sel = [90, 235, 170]
+        border = [40, 85, 65]
+        inputbg = [14, 32, 25]
+        buttonbg = [22, 48, 36]
+        statusbg = [16, 38, 29]
+        tx = [180, 120, 255]
+        violet = [150, 180, 255]
+        orange = [255, 160, 90]
+        on_accent = [6, 15, 10]
+        bar_style = "solid"
+    else if name == "Dracula"
+        bg = [30, 31, 41]
+        fg = [248, 248, 242]
+        muted = [130, 135, 165]
+        accent = [189, 147, 249]
+        ok = [80, 250, 123]
+        warn = [241, 250, 140]
+        err = [255, 85, 85]
+        sel = [189, 147, 249]
+        border = [68, 71, 90]
+        inputbg = [40, 42, 54]
+        buttonbg = [52, 55, 70]
+        statusbg = [35, 37, 48]
+        tx = [255, 121, 198]
+        violet = [189, 147, 249]
+        orange = [255, 184, 108]
+        on_accent = [22, 22, 30]
+        bar_style = "braille"
+    else if name == "Gruvbox Dark"
+        bg = [40, 40, 40]
+        fg = [235, 219, 178]
+        muted = [146, 131, 116]
+        accent = [250, 189, 47]
+        ok = [184, 187, 38]
+        warn = [250, 189, 47]
+        err = [251, 73, 52]
+        sel = [215, 153, 33]
+        border = [80, 73, 69]
+        inputbg = [50, 48, 47]
+        buttonbg = [60, 56, 54]
+        statusbg = [48, 45, 44]
+        tx = [211, 134, 155]
+        violet = [177, 98, 134]
+        orange = [254, 128, 25]
+        on_accent = [24, 24, 24]
+        bar_style = "solid"
+    else if name == "Mono"
+        bg = [8, 8, 8]
+        fg = [230, 230, 230]
+        muted = [140, 140, 140]
+        accent = [255, 255, 255]
+        ok = [200, 200, 200]
+        warn = [180, 180, 180]
+        err = [255, 255, 255]
+        sel = [230, 230, 230]
+        border = [85, 85, 85]
+        inputbg = [24, 24, 24]
+        buttonbg = [36, 36, 36]
+        statusbg = [28, 28, 28]
+        tx = [200, 200, 200]
+        violet = [170, 170, 170]
+        orange = [190, 190, 190]
+        on_accent = [8, 8, 8]
+        bar_style = "diamond"
+    else if name == "Catppuccin Latte"
+        bg = [239, 241, 245]
+        fg = [76, 79, 105]
+        muted = [140, 143, 161]
+        accent = [30, 102, 245]
+        ok = [64, 160, 43]
+        warn = [223, 142, 29]
+        err = [210, 15, 57]
+        sel = [30, 102, 245]
+        border = [188, 192, 204]
+        inputbg = [230, 233, 239]
+        buttonbg = [220, 224, 232]
+        statusbg = [204, 208, 218]
+        tx = [234, 118, 203]
+        violet = [136, 57, 239]
+        orange = [254, 100, 11]
+        on_accent = [255, 255, 255]
+        bar_style = "circle"
+    else if name == "Solarized Light"
+        bg = [253, 246, 227]
+        fg = [88, 110, 117]
+        muted = [131, 148, 150]
+        accent = [38, 139, 210]
+        ok = [133, 153, 0]
+        warn = [181, 137, 0]
+        err = [220, 50, 47]
+        sel = [38, 139, 210]
+        border = [167, 170, 150]
+        inputbg = [238, 232, 213]
+        buttonbg = [224, 218, 198]
+        statusbg = [238, 232, 213]
+        tx = [211, 54, 130]
+        violet = [108, 113, 196]
+        orange = [203, 75, 22]
+        on_accent = [255, 255, 255]
+        bar_style = "line"
+    else if name == "Gruvbox Light"
+        bg = [251, 241, 199]
+        fg = [60, 56, 54]
+        muted = [146, 131, 116]
+        accent = [7, 102, 120]
+        ok = [121, 116, 14]
+        warn = [181, 118, 20]
+        err = [157, 0, 6]
+        sel = [7, 102, 120]
+        border = [189, 174, 145]
+        inputbg = [235, 225, 185]
+        buttonbg = [220, 210, 170]
+        statusbg = [230, 220, 180]
+        tx = [143, 63, 113]
+        violet = [143, 63, 113]
+        orange = [175, 58, 3]
+        on_accent = [255, 255, 255]
+        bar_style = "square"
+    else if name == "Paper"
+        bg = [245, 245, 242]
+        fg = [35, 35, 35]
+        muted = [110, 110, 110]
+        accent = [0, 90, 160]
+        ok = [0, 120, 70]
+        warn = [160, 100, 0]
+        err = [180, 30, 30]
+        sel = [0, 90, 160]
+        border = [190, 190, 185]
+        inputbg = [232, 232, 228]
+        buttonbg = [220, 220, 215]
+        statusbg = [225, 225, 220]
+        tx = [120, 50, 140]
+        violet = [80, 70, 160]
+        orange = [170, 80, 20]
+        on_accent = [255, 255, 255]
+        bar_style = "solid"
+    endif
+    meter = "■"
+    pf = "■"
+    pp = "■"
+    pe = "■"
+    phead = ""
+    sbtrack = "│"
+    sbthumb = "█"
+    if bar_style == "solid"
+        meter = "█"
+        pf = "█"
+        pp = "▓"
+        pe = "░"
+        phead = "█"
+    else if bar_style == "circle"
+        meter = "●"
+        pf = "●"
+        pp = "◐"
+        pe = "○"
+        phead = "●"
+    else if bar_style == "line"
+        meter = "━"
+        pf = "━"
+        pp = "╸"
+        pe = "─"
+        phead = "╸"
+        sbtrack = "┆"
+        sbthumb = "┃"
+    else if bar_style == "braille"
+        meter = "⣿"
+        pf = "⣿"
+        pp = "⣾"
+        pe = "⣀"
+        phead = "⣿"
+    else if bar_style == "diamond"
+        meter = "◆"
+        pf = "◆"
+        pp = "◈"
+        pe = "◇"
+        phead = "◆"
+    endif
+    return map(
+        .styles map(
+            .base map(.fg pal(fg), .bg pal(bg)),
+            .muted map(.fg pal(muted), .bg pal(bg)),
+            .accent map(.fg pal(accent), .bg pal(bg), .bold true),
+            .success map(.fg pal(ok), .bg pal(bg), .bold true),
+            .warning map(.fg pal(warn), .bg pal(bg), .bold true),
+            .error map(.fg pal(err), .bg pal(bg), .bold true),
+            .panel map(.fg pal(fg), .bg pal(bg)),
+            .panel_border map(.fg pal(border), .bg pal(bg)),
+            .panel_title map(.fg pal(accent), .bg pal(bg), .bold true),
+            .focused map(.fg pal(on_accent), .bg pal(accent), .bold true),
+            .selected map(.fg pal(on_accent), .bg pal(sel), .bold true),
+            .input map(.fg pal(fg), .bg pal(inputbg)),
+            .cursor map(.fg pal(on_accent), .bg pal(accent)),
+            .button map(.fg pal(fg), .bg pal(buttonbg)),
+            .button_focus map(.fg pal(on_accent), .bg pal(accent), .bold true),
+            .status map(.fg pal(fg), .bg pal(statusbg)),
+            .disabled map(.fg pal(border), .bg pal(bg), .dim true),
+            .progress_fill map(.fg pal(accent), .bg pal(bg)),
+            .progress_empty map(.fg pal(border), .bg pal(bg)),
+            .progress_label map(.fg pal(fg), .bg pal(bg)),
+            .bar_ok map(.fg pal(ok), .bg pal(bg)),
+            .bar_warn map(.fg pal(warn), .bg pal(bg)),
+            .bar_hot map(.fg pal(err), .bg pal(bg)),
+            .bar_empty map(.fg pal(border), .bg pal(bg)),
+            .net_rx map(.fg pal(accent), .bg pal(bg)),
+            .net_tx map(.fg pal(tx), .bg pal(bg)),
+            .dio_read map(.fg pal(accent), .bg pal(bg)),
+            .dio_write map(.fg pal(warn), .bg pal(bg)),
+            .load1 map(.fg pal(err), .bg pal(bg)),
+            .load5 map(.fg pal(warn), .bg pal(bg)),
+            .load15 map(.fg pal(ok), .bg pal(bg)),
+            .chart_cpu map(.fg pal(accent), .bg pal(bg)),
+            .graph_bg map(.fg pal(border), .bg pal(bg)),
+            .mem_total_role map(.fg pal(accent), .bg pal(bg)),
+            .mem_free_role map(.fg pal(ok), .bg pal(bg)),
+            .mem_avail_role map(.fg pal(accent), .bg pal(bg)),
+            .mem_cached_role map(.fg pal(warn), .bg pal(bg)),
+            .mem_active_role map(.fg pal(orange), .bg pal(bg)),
+            .swap_free_role map(.fg pal(violet), .bg pal(bg)),
+            .mon_use_role map(.fg pal(tx), .bg pal(bg)),
+            .cpu_act_1 map(.fg pal(err), .bg pal(bg)),
+            .cpu_act_2 map(.fg pal(orange), .bg pal(bg)),
+            .cpu_act_3 map(.fg pal(warn), .bg pal(bg)),
+            .cpu_act_4 map(.fg pal(ok), .bg pal(bg)),
+            .cpu_act_5 map(.fg pal(accent), .bg pal(bg)),
+            .cpu_act_6 map(.fg pal(violet), .bg pal(bg)),
+            .cpu_act_7 map(.fg pal(tx), .bg pal(bg))
+        ),
+        .borders map(.panel "rounded", .modal "heavy", .default "rounded", .focused "heavy"),
+        .glyphs map(
+            .meter meter,
+            .progress_h map(.filled pf, .partial pp, .empty pe, .head phead),
+            .scrollbar_track sbtrack,
+            .scrollbar_thumb sbthumb
+        ),
+        .formats map(
+            .progress_percent "{percent}%",
+            .progress_none ""
+        )
+    )
+end
+
+def apply_theme(name)
+    @theme_name = name
+    @status_note = "theme " + name
+    rt::theme_set(mon_theme_map(name))
+    @refresh = true
+    update_status()
+    rt::render()
+end
+
+def bit_text(b)
+    if b
+        return "1"
+    endif
+    return "0"
+end
+
+def parse_bool_text(s)
+    v = trim(s, 0, " \t\r\n").lower
+    return v == "1" or v == "true" or v == "yes"
+end
+
+def settings_path()
+    p = get_env("ZA_MON_CONFIG")
+    if p != ""
+        return p
+    endif
+    home = get_env("HOME")
+    if home == ""
+        home = get_env("USERPROFILE")
+    endif
+    if home == ""
+        return ""
+    endif
+    return home + "/.config/za-monitor.conf"
+end
+
+def read_settings_map(path)
+    data = map()
+    try
+        content = path.read_file
+        foreach line in content.split("\n")
+            l = trim(line, 0, " \t\r\n")
+            if l == "" or l[0] == "#"
+                continue
+            endif
+            parts = l.split("=")
+            if parts.len >= 2
+                k = trim(parts[0], 0, " \t\r\n")
+                if l.len > k.len
+                    v = trim(l[k.len + 1:], 0, " \t\r\n")
+                    data[k] = v
+                endif
+            endif
+        endfor
+        return data
+    catch err
+        return nil
+    endtry
+end
+
+def load_startup_config()
+    path = settings_path()
+    if path == "" or not is_file(path)
+        return
+    endif
+    data = read_settings_map(path)
+    if data == nil
+        return
+    endif
+    if key(ref data, "timeout_ms")
+        try
+            nv = data["timeout_ms"].as_int
+            if nv > 0
+                @timeout_ms = nv
+            endif
+        catch terr
+        endtry
+    endif
+    if key(ref data, "compact_mode")
+        @compact_mode = parse_bool_text(data["compact_mode"])
+    endif
+    if key(ref data, "theme")
+        tname = data["theme"]
+        foreach tn in theme_names
+            if tn == tname
+                @theme_name = tn
+            endif
+        endfor
+    endif
+    if key(ref data, "proc_sort_field")
+        sf = data["proc_sort_field"]
+        foreach fn in proc_sort_fields
+            if fn == sf
+                @proc_sort_field = fn
+            endif
+        endfor
+    endif
+    if key(ref data, "proc_sort_desc")
+        @proc_sort_desc = parse_bool_text(data["proc_sort_desc"])
+    endif
+    if key(ref data, "proc_tree_mode")
+        @proc_tree_mode = parse_bool_text(data["proc_tree_mode"])
+    endif
+    if key(ref data, "thread_mode")
+        @thread_mode = parse_bool_text(data["thread_mode"])
+    endif
+    if key(ref data, "show_details")
+        @show_details = parse_bool_text(data["show_details"])
+    endif
+    if key(ref data, "show_bars")
+        @show_bars = parse_bool_text(data["show_bars"])
+    endif
+    if key(ref data, "show_totals")
+        @show_totals = parse_bool_text(data["show_totals"])
+    endif
+    if key(ref data, "scale_mode")
+        sm = data["scale_mode"]
+        if sm == "log" or sm == "linear"
+            @scale_mode = sm
+        endif
+    endif
+    if key(ref data, "iface")
+        inm = data["iface"]
+        for ii = 0 to ifaces.len - 1
+            if ifaces[ii] == inm
+                @iface = inm
+                @iface_index = ii
+                @iface_ip = interface_ip(inm)
+            endif
+        endfor
+    endif
+    if key(ref data, "filter_text")
+        @filter_text = data["filter_text"]
+    endif
+    if key(ref data, "filter_user")
+        @filter_user = data["filter_user"]
+    endif
+    if key(ref data, "filter_invert")
+        @filter_invert = parse_bool_text(data["filter_invert"])
+    endif
+    @status_note = "settings loaded"
+end
+
+def save_settings()
+    path = settings_path()
+    if path == ""
+        @status_note = "save: no config path"
+        update_status()
+        rt::render()
+        return
+    endif
+    txt = "version=1\n"
+    txt = txt + "timeout_ms=" + timeout_ms.as_string + "\n"
+    txt = txt + "compact_mode=" + bit_text(compact_mode) + "\n"
+    txt = txt + "theme=" + theme_name + "\n"
+    txt = txt + "proc_tree_mode=" + bit_text(proc_tree_mode) + "\n"
+    txt = txt + "thread_mode=" + bit_text(thread_mode) + "\n"
+    txt = txt + "proc_sort_field=" + proc_sort_field + "\n"
+    txt = txt + "proc_sort_desc=" + bit_text(proc_sort_desc) + "\n"
+    txt = txt + "show_details=" + bit_text(show_details) + "\n"
+    txt = txt + "show_bars=" + bit_text(show_bars) + "\n"
+    txt = txt + "show_totals=" + bit_text(show_totals) + "\n"
+    txt = txt + "scale_mode=" + scale_mode + "\n"
+    txt = txt + "iface=" + iface + "\n"
+    txt = txt + "filter_text=" + filter_text + "\n"
+    txt = txt + "filter_user=" + filter_user + "\n"
+    txt = txt + "filter_invert=" + bit_text(filter_invert) + "\n"
+    try
+        pdir = parent(path)
+        if pdir != "" and not is_dir(pdir)
+            mkdir_p(pdir)
+        endif
+        ok = txt $out path
+        if ok
+            @status_note = "settings saved"
+        else
+            @status_note = "settings save failed"
+        endif
+    catch err
+        @status_note = "settings save failed"
+    endtry
+    update_status()
+    rt::render()
+end
+
+def load_settings()
+    path = settings_path()
+    if path == "" or not is_file(path)
+        @status_note = "settings not found"
+        update_status()
+        rt::render()
+        return
+    endif
+    data = map()
+    try
+        content = path.read_file
+        foreach line in content.split("\n")
+            l = trim(line, 0, " \t\r\n")
+            if l == "" or l[0] == "#"
+                continue
+            endif
+            parts = l.split("=")
+            if parts.len >= 2
+                k = trim(parts[0], 0, " \t\r\n")
+                if l.len > k.len
+                    v = trim(l[k.len + 1:], 0, " \t\r\n")
+                    data[k] = v
+                endif
+            endif
+        endfor
+    catch err
+        @status_note = "settings load failed"
+        update_status()
+        rt::render()
+        return
+    endtry
+    if key(ref data, "timeout_ms")
+        try
+            nv = data["timeout_ms"].as_int
+            if nv > 0
+                @timeout_ms = nv
+            endif
+        catch terr
+        endtry
+    endif
+    if key(ref data, "compact_mode")
+        @compact_mode = parse_bool_text(data["compact_mode"])
+    endif
+    if key(ref data, "theme")
+        tname = data["theme"]
+        foreach tn in theme_names
+            if tn == tname
+                @theme_name = tn
+            endif
+        endfor
+    endif
+    if key(ref data, "proc_sort_field")
+        sf = data["proc_sort_field"]
+        foreach fn in proc_sort_fields
+            if fn == sf
+                @proc_sort_field = fn
+            endif
+        endfor
+    endif
+    if key(ref data, "proc_sort_desc")
+        @proc_sort_desc = parse_bool_text(data["proc_sort_desc"])
+    endif
+    if key(ref data, "proc_tree_mode")
+        @proc_tree_mode = parse_bool_text(data["proc_tree_mode"])
+        rt::set(proc_detail_table, map(.hidden proc_tree_mode))
+        rt::set(proc_tree, map(.hidden not proc_tree_mode))
+    endif
+    if key(ref data, "thread_mode")
+        @thread_mode = parse_bool_text(data["thread_mode"])
+    endif
+    if key(ref data, "show_details")
+        @show_details = parse_bool_text(data["show_details"])
+    endif
+    if key(ref data, "show_bars")
+        @show_bars = parse_bool_text(data["show_bars"])
+    endif
+    if key(ref data, "show_totals")
+        @show_totals = parse_bool_text(data["show_totals"])
+    endif
+    if key(ref data, "scale_mode")
+        sm = data["scale_mode"]
+        if sm == "log" or sm == "linear"
+            @scale_mode = sm
+            rt::set(net_detail_panel, map(.title "Network  scale " + scale_mode + "  (g)"))
+        endif
+    endif
+    if key(ref data, "iface")
+        inm = data["iface"]
+        for ii = 0 to ifaces.len - 1
+            if ifaces[ii] == inm
+                @iface = inm
+                @iface_index = ii
+                @iface_ip = interface_ip(inm)
+                @prev_net = map(.valid false, .rx 0f, .tx 0f)
+                @rx_hist = zero_history(history_len)
+                @tx_hist = zero_history(history_len)
+            endif
+        endfor
+    endif
+    if key(ref data, "filter_text")
+        @filter_text = data["filter_text"]
+        rt::set(filter_input, map(.text filter_text))
+    endif
+    if key(ref data, "filter_user")
+        @filter_user = data["filter_user"]
+    endif
+    if key(ref data, "filter_invert")
+        @filter_invert = parse_bool_text(data["filter_invert"])
+    endif
+    rt::theme_set(mon_theme_map(theme_name))
+    layout_ui()
+    @refresh = true
+    @status_note = "settings loaded"
+    update_status()
+    focus_page(tab_index)
+    rt::render()
+end
+
+def fmt_uptime(seconds)
+    total = seconds.as_float
+    if total < 0f
+        total = 0f
+    endif
+    si = total.as_int
+    days = si / 86400
+    hours = (si % 86400) / 3600
+    mins = (si % 3600) / 60
+    if days > 0
+        return format("%dd %02dh %02dm", days, hours, mins)
+    endif
+    if hours > 0
+        return format("%dh %02dm", hours, mins)
+    endif
+    return format("%dm", mins)
+end
+
+def read_trim_file(path)
+    try
+        return trim(path.read_file, 0, " \t\r\n")
+    catch err
+        return ""
+    endtry
+end
+
+def read_sysfs_number(path, scale)
+    text = read_trim_file(path)
+    if text == ""
+        return -999f
+    endif
+    try
+        return text.as_float / scale
+    catch err
+        return -999f
+    endtry
+end
+
+def build_disk_temp_map()
+    m = map()
+    if os() != "linux"
+        return m
+    endif
+    try
+        foreach np in glob("hwmon*/name", "/sys/class/hwmon")
+            hdir = $pp np
+            tp = hdir + "/temp1_input"
+            if not is_file(tp)
+                continue
+            endif
+            target = readlink(hdir + "/device")
+            base = $pb target
+            if base != "" and base != "."
+                m[base] = tp
+            endif
+        endfor
+    catch err
+    endtry
+    return m
+end
+
+def disk_temp_for(dev)
+    if disk_temp_sensors.len == 0
+        return -999f
+    endif
+    try
+        target = readlink("/sys/block/" + dev + "/device")
+        base = $pb target
+        if base != "" and key(ref disk_temp_sensors, base)
+            return read_sysfs_number(disk_temp_sensors[base], 1000.0)
+        endif
+    catch err
+    endtry
+    return -999f
+end
+
+def read_proc_status_value(pid, want_key)
+    path = "/proc/" + pid.as_string + "/status"
+    try
+        content = path.read_file
+        foreach line in content.split("\n")
+            if line ~ ("^" + want_key + ":")
+                parts = line.split(":")
+                if parts.len >= 2
+                    return trim(line[want_key.len + 1:], 0, " \t\r\n")
+                endif
+            endif
+        endfor
+    catch err
+    endtry
+    return ""
+end
+
+def current_affinity_text(pid)
+    v = read_proc_status_value(pid, "Cpus_allowed_list")
+    if v == ""
+        return "0"
+    endif
+    return v
+end
+
+def current_nice_text(pid)
+    try
+        p = ps_info(pid)
+        if p != nil
+            return p.Nice.as_string
+        endif
+    catch err
+    endtry
+    return "0"
+end
+
+def gpu_fd_count(pid)
+    count = 0
+    if os() != "linux"
+        return 0
+    endif
+    try
+        foreach fp in glob("fd/*", "/proc/" + pid.as_string)
+            target = readlink(fp)
+            if target ~ "^/dev/dri/"
+                count = count + 1
+            endif
+        endfor
+    catch err
+    endtry
+    return count
+end
+
+def nvme_controller_for(dev)
+    if dev ~ "^nvme[0-9]+n[0-9]+"
+        rest = dev[4:]
+        return "nvme" + rest.split("n")[0]
+    endif
+    return ""
+end
+
+def nvme_ctrl_state(dev)
+    ctrl = nvme_controller_for(dev)
+    if ctrl == ""
+        return ""
+    endif
+    return read_trim_file("/sys/class/nvme/" + ctrl + "/state")
+end
+
+def wrap_diag_text(text, width)
+    if width < 20
+        width = 20
+    endif
+    out = ""
+    foreach para in text.split("\n")
+        line = ""
+        foreach word in para.split(" ")
+            if word == ""
+                continue
+            endif
+            while word.len > width
+                if line != ""
+                    if out != ""
+                        out = out + "\n"
+                    endif
+                    out = out + line
+                    line = ""
+                endif
+                if out != ""
+                    out = out + "\n"
+                endif
+                out = out + word[:width]
+                word = word[width:]
+            endwhile
+            if line == ""
+                line = word
+            else if line.len + 1 + word.len <= width
+                line = line + " " + word
+            else
+                if out != ""
+                    out = out + "\n"
+                endif
+                out = out + line
+                line = word
+            endif
+        endfor
+        if line != ""
+            if out != ""
+                out = out + "\n"
+            endif
+            out = out + line
+        endif
+    endfor
+    return out
+end
+
+def smart_candidates(dev)
+    c = []
+    c = c.append(map(.path "/dev/" + dev, .dtype ""))
+    ctrl = nvme_controller_for(dev)
+    if ctrl != ""
+        c = c.append(map(.path "/dev/" + dev, .dtype "nvme"))
+        c = c.append(map(.path "/dev/" + ctrl, .dtype ""))
+        c = c.append(map(.path "/dev/" + ctrl, .dtype "nvme"))
+    endif
+    return c
+end
+
+def run_smart_cmd(path, dtype, flag)
+    try
+        if dtype != ""
+            rr =| smartctl -j {flag} -d {dtype} {path}
+            return map(.out rr.out, .err rr.err)
+        endif
+        rr =| smartctl -j {flag} {path}
+        return map(.out rr.out, .err rr.err)
+    catch err
+        return map(.out "", .err err.as_string)
+    endtry
+end
+
+def smart_messages_text(data, err_text)
+    msg = ""
+    sobj = jget(data, "smartctl")
+    msgs = jarr(sobj, "messages")
+    for mi = 0 to msgs.len - 1
+        mp = jstr(msgs[mi], "string")
+        if mp != ""
+            if msg != ""
+                msg = msg + " "
+            endif
+            msg = msg + mp
+        endif
+    endfor
+    if msg == ""
+        msg = trim(err_text, 0, " \t\r\n")
+    endif
+    return trim(msg, 0, " \t\r\n")
+end
+
+def smart_is_perm(msg)
+    return msg ~i "permission denied|operation not permitted|not permitted|EACCES|EPERM|must be root|requires root"
+end
+
+def smart_is_admin(msg)
+    return msg ~i "nvme_ioctl_admin|admin command|identify controller|read nvme|nvme.*read|inappropriate ioctl|input/output error|EIO|ENODEV|controller.*(reset|failed)|admin.*(failed|error)|passthrough"
+end
+
+def smart_error_kind(data, msg)
+    if data != nil
+        passed = jget(jget(data, "smart_status"), "passed")
+        if passed == true
+            return "OK"
+        endif
+        if passed == false
+            return "FAIL"
+        endif
+    endif
+    if msg == ""
+        if data == nil
+            return "ERR"
+        endif
+        return "NONE"
+    endif
+    if smart_is_perm(msg)
+        return "PERM"
+    endif
+    if smart_is_admin(msg)
+        return "ADMIN"
+    endif
+    if data == nil
+        return "ERR"
+    endif
+    return "ERR"
+end
+
+def run_smart_probe(dev, flag)
+    cands = smart_candidates(dev)
+    tried = ""
+    best = map()
+    best_rank = -1
+    for ci = 0 to cands.len - 1
+        cand = cands[ci]
+        res = run_smart_cmd(cand["path"].as_string, cand["dtype"].as_string, flag)
+        data = parse_json_safe(res["out"].as_string)
+        msg = smart_messages_text(data, res["err"].as_string)
+        kind = smart_error_kind(data, msg)
+        label = cand["path"].as_string
+        if cand["dtype"].as_string != ""
+            label = label + "(" + cand["dtype"].as_string + ")"
+        endif
+        if tried != ""
+            tried = tried + ", "
+        endif
+        tried = tried + label
+        rank = 0
+        if kind == "OK" or kind == "FAIL"
+            rank = 4
+        else if kind == "NONE"
+            rank = 3
+        else if kind == "ADMIN"
+            rank = 2
+        else if kind == "PERM"
+            rank = 1
+        endif
+        out = map(
+            .out res["out"],
+            .err res["err"],
+            .data data,
+            .messages msg,
+            .kind kind,
+            .path cand["path"].as_string,
+            .dtype cand["dtype"].as_string,
+            .tried tried
+        )
+        if rank > best_rank
+            best = out
+            best_rank = rank
+        endif
+        if best_rank >= 0
+            best["tried"] = tried
+        endif
+        if kind == "OK" or kind == "FAIL" or kind == "NONE"
+            return out
+        endif
+        if kind == "PERM" and not am_root
+            break
+        endif
+    endfor
+    if best_rank < 0
+        return map(.out "", .err "no smartctl candidates", .data nil, .messages "", .kind "ERR", .path "/dev/" + dev, .dtype "", .tried tried)
+    endif
+    return best
+end
+
+def run_smart_health_json(dev)
+    return run_smart_probe(dev, "-H")
+end
+
+def smart_health_info(data, mtext, err_text, tried, used_path)
+    msg = mtext
+    if msg == ""
+        msg = trim(err_text, 0, " \t\r\n")
+    endif
+    suffix = ""
+    if tried != "" and tried != used_path
+        suffix = " [tried " + tried + "]"
+    endif
+    if data == nil
+        if smart_is_perm(msg)
+            if am_root
+                return map(.status "PERM", .role "warning", .reason "Permission/ioctl rejected while root — check CAP_SYS_ADMIN/lockdown/controller" + suffix + " — " + msg)
+            endif
+            return map(.status "PERM", .role "warning", .reason "Permission denied — requires root/CAP_SYS_ADMIN or smartctl udev rule" + suffix + " — " + msg)
+        endif
+        if smart_is_admin(msg)
+            return map(.status "ADMIN", .role "warning", .reason "NVMe admin/read passthrough error: " + msg + suffix)
+        endif
+        if msg == ""
+            msg = "smartctl did not return JSON"
+        endif
+        return map(.status "ERR", .role "warning", .reason msg + suffix)
+    endif
+    passed = jget(jget(data, "smart_status"), "passed")
+    if passed == true
+        return map(.status "OK", .role "success", .reason "SMART health passed")
+    endif
+    if passed == false
+        return map(.status "FAIL", .role "error", .reason "SMART overall-health self-assessment failed")
+    endif
+    if smart_is_perm(msg)
+        if am_root
+            return map(.status "PERM", .role "warning", .reason "Permission/ioctl rejected while root — check CAP_SYS_ADMIN/lockdown/controller" + suffix + " — " + msg)
+        endif
+        return map(.status "PERM", .role "warning", .reason "Permission denied — requires root/CAP_SYS_ADMIN or smartctl udev rule" + suffix + " — " + msg)
+    endif
+    if smart_is_admin(msg)
+        return map(.status "ADMIN", .role "warning", .reason "NVMe admin/read passthrough error: " + msg + suffix)
+    endif
+    if msg != ""
+        return map(.status "ERR", .role "warning", .reason msg + suffix)
+    endif
+    return map(.status "N/A", .role "muted", .reason "No SMART health status exposed")
+end
+
+def probe_smart_health(dev)
+    cstate = nvme_ctrl_state(dev)
+    if cstate == "dead" or cstate == "deleting"
+        return map(.status "DEAD", .role "error", .reason "NVMe controller " + nvme_controller_for(dev) + " state=" + cstate + " — device offline; SMART unavailable (not a SMART health failure)")
+    endif
+    res = run_smart_health_json(dev)
+    return smart_health_info(
+        res["data"],
+        res["messages"].as_string,
+        res["err"].as_string,
+        res["tried"].as_string,
+        res["path"].as_string
+    )
+end
+
+def refresh_smart_health_map()
+    out = map()
+    keys = block_device_map.keys.sort()
+    for ki = 0 to keys.len - 1
+        dv = keys[ki]
+        if dv ~ "^(sd|nvme|vd|hd|mmcblk|xvd)"
+            out[dv] = probe_smart_health(dv)
+        else
+            out[dv] = map(.status "N/A", .role "muted", .reason "No direct SMART interface for this device")
+        endif
+    endfor
+    return out
+end
+
+def smart_health_for(dev)
+    if key(ref smart_health_map, dev)
+        return smart_health_map[dev]
+    endif
+    return map(.status "N/A", .role "muted", .reason "No SMART data collected for this device")
+end
+
+def avg_cpu_freq(um)
+    total = 0f
+    count = 0
+    if key(ref um, "frequencies_mhz")
+        fm = um["frequencies_mhz"]
+        foreach k in fm.keys
+            v = fm[k].as_float
+            if v > 0f
+                total = total + v
+                count = count + 1
+            endif
+        endfor
+    endif
+    if count > 0
+        return total / count.as_float
+    endif
+    if key(ref um, "frequency_mhz")
+        v = um["frequency_mhz"].as_float
+        if v > 0f
+            return v
+        endif
+    endif
+    return 0f
+end
+
+def cpu_temp_from_usage(um)
+    if key(ref um, "temperature_celsius")
+        v = um["temperature_celsius"].as_float
+        if v > -100f
+            return v
+        endif
+    endif
+    return -999f
+end
+
+def temp_grade(temp, disk_like)
+    if temp < -100f
+        return map(.role "muted", .label "N/A", .fill "bar_empty")
+    endif
+    warn_t = 70f
+    hot_t = 85f
+    if disk_like
+        warn_t = 55f
+        hot_t = 70f
+    endif
+    if temp >= hot_t
+        return map(.role "error", .label "HOT", .fill "bar_hot")
+    endif
+    if temp >= warn_t
+        return map(.role "warning", .label "WARM", .fill "bar_warn")
+    endif
+    return map(.role "success", .label "NORMAL", .fill "bar_ok")
+end
+
+def load_grade(l1, cores)
+    per = 0f
+    if cores > 0
+        per = l1 / cores.as_float
+    endif
+    if per >= 1.0f
+        return map(.role "error", .label "OVERLOAD", .fill "bar_hot")
+    endif
+    if per >= 0.7f
+        return map(.role "warning", .label "BUSY", .fill "bar_warn")
+    endif
+    return map(.role "success", .label "OK", .fill "bar_ok")
+end
+
+def pressure_grade(some_val, full_val)
+    v = some_val
+    if full_val > v
+        v = full_val
+    endif
+    if v >= 2.0f
+        return map(.role "error", .label "HOT", .fill "bar_hot")
+    endif
+    if v >= 0.5f
+        return map(.role "warning", .label "WARN", .fill "bar_warn")
+    endif
+    return map(.role "success", .label "OK", .fill "bar_ok")
+end
+
+def battery_grade(pct, present)
+    if not present
+        return map(.role "muted", .label "N/A", .fill "bar_empty")
+    endif
+    if pct < 20f
+        return map(.role "error", .label "CRITICAL", .fill "bar_hot")
+    endif
+    if pct < 60f
+        return map(.role "warning", .label "LOW", .fill "bar_warn")
+    endif
+    return map(.role "success", .label "GOOD", .fill "bar_ok")
+end
+
+def gpu_grade(busy)
+    if busy < 0f
+        return map(.role "muted", .label "N/A", .fill "bar_empty")
+    endif
+    if busy >= 95f
+        return map(.role "error", .label "SATURATED", .fill "bar_hot")
+    endif
+    if busy >= 85f
+        return map(.role "warning", .label "BUSY", .fill "bar_warn")
+    endif
+    return map(.role "success", .label "OK", .fill "bar_ok")
+end
+
+def vram_grade(pct, present)
+    if not present
+        return map(.role "muted", .label "N/A", .fill "bar_empty")
+    endif
+    if pct >= 90f
+        return map(.role "error", .label "CRITICAL", .fill "bar_hot")
+    endif
+    if pct >= 75f
+        return map(.role "warning", .label "WARN", .fill "bar_warn")
+    endif
+    return map(.role "success", .label "GOOD", .fill "bar_ok")
+end
+
+def util_grade(pct)
+    if pct >= 90f
+        return map(.role "error", .label "CRITICAL", .fill "bar_hot")
+    endif
+    if pct >= 75f
+        return map(.role "warning", .label "WARN", .fill "bar_warn")
+    endif
+    return map(.role "success", .label "GOOD", .fill "bar_ok")
+end
+
+def update_system_ui()
+    try
+        ci = cpu_info(map(.details true))
+        um = ci.Usage
+        model = ci.Model
+        if model == ""
+            model = "unknown CPU"
+        endif
+        freq = avg_cpu_freq(um)
+        temp = cpu_temp_from_usage(um)
+        loads = sys_load()
+        l1 = 0f
+        l5 = 0f
+        l15 = 0f
+        if loads.key("load_1min")
+            l1 = loads["load_1min"].as_float
+        endif
+        if loads.key("load_5min")
+            l5 = loads["load_5min"].as_float
+        endif
+        if loads.key("load_15min")
+            l15 = loads["load_15min"].as_float
+        endif
+        res = sys_resources()
+        mem = mem_info()
+        uptime = res.Uptime.as_float
+
+        rt::set(sys_cpu_model_label, map(.text short_text(model, 40)))
+        freq_text = "n/a"
+        if freq > 0f
+            freq_text = format("%.2fGHz", freq / 1000.0)
+        endif
+        tg = temp_grade(temp, false)
+        temp_text = "n/a"
+        if temp > -100f
+            temp_text = format("%.1fC", temp)
+        endif
+        lg = load_grade(l1, ci.Cores)
+        per_core = 0f
+        if ci.Cores > 0
+            per_core = l1 / ci.Cores.as_float
+        endif
+        some_val = 0f
+        full_val = 0f
+        try
+            pm = mem.Pressure
+            if pm != nil
+                if key(ref pm, "some")
+                    some_val = pm["some"].Avg10.as_float
+                endif
+                if key(ref pm, "full")
+                    full_val = pm["full"].Avg10.as_float
+                endif
+            endif
+        catch perr
+        endtry
+        pg = pressure_grade(some_val, full_val)
+        mem_text = "-"
+        if res.MemoryTotal > 0
+            mem_text = "Mem " + fmt_pair(res.MemoryUsed.as_float, res.MemoryTotal.as_float)
+        endif
+        cpu_rows = [
+            map(.cells ["Freq", ci.Cores.as_string + " cores · " + freq_text, "—"], .cell_styles ["muted", "base", "muted"]),
+            map(.cells ["Temp", temp_text, tg["label"].as_string], .cell_styles ["muted", "base", tg["role"].as_string]),
+            map(.cells ["Load", format("%.2f %.2f %.2f %.2f/c", l1, l5, l15, per_core), lg["label"].as_string], .cell_styles ["muted", "base", lg["role"].as_string]),
+            map(.cells ["Press", format("%.2f/%.2f Buff %s", some_val, full_val, fmt_compact(mem.Buffers.as_float)), pg["label"].as_string], .cell_styles ["muted", "base", pg["role"].as_string]),
+            map(.cells ["Uptime", fmt_uptime(uptime), mem_text], .cell_styles ["muted", "base", "muted"])
+        ]
+        rt::set(sys_cpu_table, map(.rows cpu_rows))
+
+        sensor_parts = []
+        if temp > -100f
+            sensor_parts = sensor_parts.append(map(.name "CPU package", .temp temp, .disk false))
+        endif
+        if os() == "linux"
+            try
+                foreach np in glob("hwmon*/name", "/sys/class/hwmon")
+                    hdir = $pp np
+                    hname = read_trim_file(np)
+                    tp = hdir + "/temp1_input"
+                    if hname != "" and is_file(tp)
+                        tval = read_sysfs_number(tp, 1000.0)
+                        if tval > -100f
+                            disk_like = hname ~i "nvme|ssd|hdd|disk"
+                            sensor_parts = sensor_parts.append(map(.name hname, .temp tval, .disk disk_like))
+                        endif
+                    endif
+                endfor
+            catch serr
+            endtry
+        endif
+        sensor_rows = []
+        for si = 0 to sensor_parts.len - 1
+            if si >= 6
+                break
+            endif
+            sp = sensor_parts[si]
+            st = temp_grade(sp["temp"].as_float, sp["disk"].as_bool)
+            sensor_rows = sensor_rows.append(map(
+                .cells [short_text(sp["name"].as_string, 12), format("%.1fC", sp["temp"].as_float), st["label"].as_string],
+                .cell_styles ["muted", "base", st["role"].as_string]
+            ))
+        endfor
+        if sensor_rows.len == 0
+            sensor_rows = sensor_rows.append(map(
+                .cells ["—", "—", "NONE"],
+                .cell_styles ["muted", "muted", "muted"]
+            ))
+        endif
+        rt::set(sys_sensor_table, map(.rows sensor_rows))
+
+        bash_txt = ""
+        if os() == "linux"
+            try
+                bash_txt = bash_version().as_string
+            catch berr
+            endtry
+        endif
+        info_rows = [
+            map(.cells ["Hostname", hostname()], .cell_styles ["muted", "base"]),
+            map(.cells ["User", user()], .cell_styles ["muted", "base"]),
+            map(.cells ["Kernel", os()], .cell_styles ["muted", "base"]),
+            map(.cells ["Distro", short_text(release_name(), 12) + " " + short_text(release_version(), 8)], .cell_styles ["muted", "base"]),
+            map(.cells ["Locale/Bash", short_text(lang(), 10) + " · " + short_text(bash_txt, 10)], .cell_styles ["muted", "base"])
+        ]
+        rt::set(sys_info_table, map(.rows info_rows))
+
+        batt_present = false
+        batt_pct = 0f
+        batt_name = ""
+        batt_status = ""
+        gpu_busy = -1f
+        vram_present = false
+        vram_pct = 0f
+        vram_used = 0f
+        vram_total = 0f
+        if os() == "linux"
+            try
+                bats = glob("BAT*", "/sys/class/power_supply")
+                if bats.len > 0
+                    bdir = bats[0]
+                    bcap = read_trim_file(bdir + "/capacity")
+                    bstat = read_trim_file(bdir + "/status")
+                    if bcap != ""
+                        batt_present = true
+                        batt_pct = clamp_pct(bcap.as_float)
+                        batt_name = $pb bdir
+                        batt_status = bstat
+                    endif
+                endif
+            catch berr
+            endtry
+            try
+                gpus = glob("card*/device/gpu_busy_percent", "/sys/class/drm")
+                if gpus.len > 0
+                    gp = gpus[0]
+                    gdir = $pp gp
+                    busy = read_trim_file(gp)
+                    if busy != ""
+                        gpu_busy = clamp_pct(busy.as_float)
+                    endif
+                    vused = read_trim_file(gdir + "/mem_info_vram_used")
+                    vtotal = read_trim_file(gdir + "/mem_info_vram_total")
+                    if vused != "" and vtotal != ""
+                        vram_used = vused.as_float
+                        vram_total = vtotal.as_float
+                        if vram_total > 0f
+                            vram_present = true
+                            vram_pct = clamp_pct(100f * vram_used / vram_total)
+                        endif
+                    endif
+                endif
+            catch gerr
+            endtry
+        endif
+        gg = gpu_grade(gpu_busy)
+        vg = vram_grade(vram_pct, vram_present)
+        bg = battery_grade(batt_pct, batt_present)
+        rt::set(sys_gpu_bar, map(.value gpu_busy, .gradient false, .fill_role gg["fill"].as_string))
+        rt::set(sys_vram_bar, map(.value vram_pct, .gradient false, .fill_role vg["fill"].as_string))
+        rt::set(sys_batt_bar, map(.value batt_pct, .gradient false, .fill_role bg["fill"].as_string))
+        if gpu_busy >= 0f
+            gdetail = "G " + format("%.0f%%", gpu_busy) + " " + gg["label"].as_string
+            if vram_present
+                gdetail = gdetail + "  V " + fmt_compact(vram_used) + "/" + fmt_compact(vram_total)
+            endif
+            rt::set(sys_gpu_detail, map(.text short_text(gdetail, 34), .style_role gg["role"].as_string))
+        else
+            rt::set(sys_gpu_detail, map(.text "GPU not detected", .style_role "muted"))
+        endif
+        if batt_present
+            bdetail = batt_name + " " + format("%.0f%%", batt_pct)
+            if batt_status != ""
+                bdetail = bdetail + " " + batt_status
+            endif
+            bdetail = bdetail + "  " + bg["label"].as_string
+            rt::set(sys_batt_detail, map(.text short_text(bdetail, 34), .style_role bg["role"].as_string))
+        else
+            rt::set(sys_batt_detail, map(.text "Battery not detected", .style_role "muted"))
+        endif
+
+        diag_rows = []
+        if not winterm() and is_file("/proc/sys/fs/file-nr") and is_file("/proc/sys/fs/inode-nr")
+            try
+                open_fd = $in "/proc/sys/fs/file-nr"
+                open_inode = $in "/proc/sys/fs/inode-nr"
+                ofd = field(open_fd, 1, "\t")
+                mfd = field(open_fd, 3, "\t").as_float
+                fin = field(open_inode, 2, "\t")
+                tin = field(open_inode, 1, "\t").as_float
+                if mfd <= 1e8 and mfd > 0f
+                    fd_pct = clamp_pct(100f * ofd.as_float / mfd)
+                    fg = util_grade(fd_pct)
+                    fd_val = ofd + " / " + format("%.0f", mfd) + " (" + format("%.0f%%", fd_pct) + ")"
+                    fg_role = fg["role"].as_string
+                    fg_label = fg["label"].as_string
+                else
+                    fd_val = ofd + " / No Limit"
+                    fg_role = "muted"
+                    fg_label = "NO LIMIT"
+                endif
+                diag_rows = diag_rows.append(map(
+                    .cells ["Open FDs", fd_val, fg_label],
+                    .cell_styles ["muted", "base", fg_role]
+                ))
+                alloc_inodes = tin
+                free_cache = fin.as_float
+                cache_val = fmt_compact(alloc_inodes) + " allocated / " + fmt_compact(free_cache) + " free"
+                diag_rows = diag_rows.append(map(
+                    .cells ["Inode cache", cache_val, "INFO"],
+                    .cell_styles ["muted", "base", "muted"]
+                ))
+                fs_inode_list = []
+                foreach d in disk_usage()
+                    itotal = 0f
+                    if d.key("inodes_total")
+                        itotal = d["inodes_total"].as_float
+                    endif
+                    if itotal > 0f
+                        iused = d["inodes_used"].as_float
+                        ifree = d["inodes_free"].as_float
+                        ipct = clamp_pct(100f * iused / itotal)
+                        ig = util_grade(ipct)
+                        fs_inode_list = fs_inode_list.append(anon(
+                            .mount d["mounted_path"].as_string,
+                            .fstype d["fstype"].as_string,
+                            .used iused,
+                            .total itotal,
+                            .pct ipct,
+                            .role ig["role"].as_string,
+                            .label ig["label"].as_string
+                        ))
+                    endif
+                endfor
+                fs_inode_list = ssort(fs_inode_list, "pct", false)
+                shown_inode = 0
+                foreach fi in fs_inode_list
+                    if shown_inode >= 3
+                        break
+                    endif
+                    ival = fmt_compact(fi.used) + " / " + fmt_compact(fi.total)
+                    ival = ival + " (" + format("%.0f%%", fi.pct) + ")"
+                    diag_rows = diag_rows.append(map(
+                        .cells ["Inodes " + short_text(fi.mount, 10), ival, fi.label],
+                        .cell_styles ["muted", "base", fi.role]
+                    ))
+                    shown_inode = shown_inode + 1
+                endfor
+                if shown_inode == 0
+                    diag_rows = diag_rows.append(map(
+                        .cells ["Filesystem inodes", "Dynamic / no finite inode table", "N/A"],
+                        .cell_styles ["muted", "base", "muted"]
+                    ))
+                endif
+            catch ferr
+                diag_rows = diag_rows.append(map(
+                    .cells ["Diagnostics", "Filesystem diagnostics unavailable", "N/A"],
+                    .cell_styles ["muted", "base", "muted"]
+                ))
+            endtry
+        else
+            diag_rows = diag_rows.append(map(
+                .cells ["Diagnostics", "Filesystem diagnostics not exposed on this host", "N/A"],
+                .cell_styles ["muted", "base", "muted"]
+            ))
+        endif
+        rt::set(sys_diag_table, map(.rows diag_rows))
+    catch err
+        rt::set(sys_cpu_model_label, map(.text "Hardware details unavailable", .style_role "error"))
+    endtry
+end
+
+def jget(m, k)
+    try
+        if m == nil
+            return nil
+        endif
+        return m[k]
+    catch err
+        return nil
+    endtry
+end
+
+def jstr(m, k)
+    v = jget(m, k)
+    if v == nil
+        return ""
+    endif
+    try
+        return v.as_string
+    catch err
+        return ""
+    endtry
+end
+
+def jnum(m, k, defv)
+    v = jget(m, k)
+    if v == nil
+        return defv
+    endif
+    try
+        return v.as_float
+    catch err
+        return defv
+    endtry
+end
+
+def jarr(m, k)
+    v = jget(m, k)
+    if v != nil and type(v) == "[]any"
+        return v
+    endif
+    return []
+end
+
+def run_smart_json(dev)
+    return run_smart_probe(dev, "-a")
+end
+
+def parse_json_safe(text)
+    try
+        t = trim(text, 0, " \t\r\n")
+        if t == ""
+            return nil
+        endif
+        return json_decode(t)
+    catch err
+        return nil
+    endtry
+end
+
+def smart_row(rows, cells, styles)
+    return rows.append(map(.cells cells, .cell_styles styles))
+end
+
+def refresh_smart_view(dev)
+    spath = "/dev/" + dev
+    cstate0 = nvme_ctrl_state(dev)
+    if cstate0 == "dead" or cstate0 == "deleting"
+        ctrl_nm = nvme_controller_for(dev)
+        rt::set(smart_panel, map(.title "Disk SMART — " + dev))
+        rt::set(smart_header, map(.height 1, .text spath))
+        rt::set(smart_health, map(.text "HEALTH UNKNOWN — NVMe controller " + ctrl_nm + " state=" + cstate0 + " (not a SMART failure)", .style_role "error"))
+        etxt = "Device: " + spath + "\nNVMe controller " + ctrl_nm + ": state=" + cstate0
+        etxt = etxt + "\nThe NVMe controller is not operational; SMART/admin passthrough is unavailable."
+        etxt = etxt + "\nThis is a controller/device state issue, not a SMART health failure."
+        rt::set(smart_table, map(.hidden true))
+        rt::set(smart_error_label, map(.hidden false, .text wrap_diag_text(etxt, 72)))
+        return
+    endif
+    res_json = run_smart_json(dev)
+    data = res_json["data"]
+    mtext = res_json["messages"].as_string
+    err_txt = trim(res_json["err"].as_string, 0, " \t\r\n")
+    tried = res_json["tried"].as_string
+    used_path = res_json["path"].as_string
+    used_dtype = res_json["dtype"].as_string
+    hinfo = smart_health_info(data, mtext, err_txt, tried, used_path)
+    rt::set(smart_panel, map(.title "Disk SMART — " + dev))
+    via_txt = ""
+    if used_path != "" and used_path != spath
+        via_txt = " via " + used_path
+    endif
+    if used_dtype != ""
+        via_txt = via_txt + " (" + used_dtype + ")"
+    endif
+    hstat = hinfo["status"].as_string
+    if data == nil or hstat == "PERM" or hstat == "ADMIN"
+        msg_full = mtext
+        if msg_full == ""
+            msg_full = err_txt
+        endif
+        if msg_full == ""
+            msg_full = "smartctl returned no error detail"
+        endif
+        ctrl_state = nvme_ctrl_state(dev)
+        err_lines = "Device: " + spath + via_txt
+        if ctrl_state != ""
+            err_lines = err_lines + "\nNVMe controller " + nvme_controller_for(dev) + ": state=" + ctrl_state
+        endif
+        err_lines = err_lines + "\nStatus: " + hstat + " (not a SMART health failure)"
+        err_lines = err_lines + "\nRaw smartctl message:\n" + msg_full
+        err_lines = err_lines + "\nTried: " + tried
+        rt::set(smart_header, map(.height 1, .text spath + via_txt))
+        if hstat == "PERM"
+            rt::set(smart_health, map(.text "HEALTH PERMISSION DENIED (not a SMART health result)", .style_role "warning"))
+        else if hstat == "ADMIN"
+            rt::set(smart_health, map(.text "HEALTH UNKNOWN — NVMe admin/read error (not a SMART failure)", .style_role "warning"))
+        else
+            rt::set(smart_health, map(.text "HEALTH UNKNOWN — smartctl error (not a SMART failure)", .style_role "warning"))
+        endif
+        rt::set(smart_table, map(.hidden true))
+        rt::set(smart_error_label, map(.hidden false, .text wrap_diag_text(err_lines, 72)))
+        return
+    endif
+    rt::set(smart_error_label, map(.hidden true, .text ""))
+    rt::set(smart_table, map(.hidden false))
+
+    model = jstr(data, "model_name")
+    if model == ""
+        model = jstr(data, "device_model")
+    endif
+    if model == ""
+        model = jstr(jget(data, "device"), "info_name")
+    endif
+    if model == ""
+        model = dev
+    endif
+    family = jstr(data, "model_family")
+    serial = jstr(data, "serial_number")
+    fw = jstr(data, "firmware_version")
+    cap = jnum(jget(data, "user_capacity"), "bytes", 0f)
+    poh = jnum(jget(data, "power_on_time"), "hours", 0f)
+    pmin = jnum(jget(data, "power_on_time"), "minutes", 0f)
+    cycles = jnum(data, "power_cycle_count", -1f)
+    temp = jnum(jget(data, "temperature"), "current", -999f)
+    dev_info = jget(data, "device")
+    proto = jstr(dev_info, "protocol")
+    devtype = jstr(dev_info, "type")
+    if temp < -100f
+        nv_log_tmp = jget(data, "nvme_smart_health_information_log")
+        temp = jnum(nv_log_tmp, "temperature", -999f)
+    endif
+    hdr = short_text(model, 34) + " [" + dev + "]"
+    if family != ""
+        hdr = short_text(model, 24) + " (" + short_text(family, 16) + ") [" + dev + "]"
+    endif
+    hdr2 = "Serial " + short_text(serial, 18) + "  FW " + short_text(fw, 12)
+    if cap > 0f
+        hdr2 = hdr2 + "  Cap " + fmt_compact(cap)
+    endif
+    hdr3 = "Power " + fmt_uptime(poh * 3600f + pmin * 60f)
+    if cycles >= 0f
+        hdr3 = hdr3 + "  Cycles " + format("%.0f", cycles)
+    endif
+    if proto != "" or devtype != ""
+        hdr3 = hdr3 + "  " + short_text(proto + " " + devtype, 14)
+    endif
+    hdr3 = hdr3 + via_txt
+    rt::set(smart_header, map(.height 3, .text hdr + "\n" + hdr2 + "\n" + hdr3))
+
+    status_obj = jget(data, "smart_status")
+    passed = jget(status_obj, "passed")
+    if passed == true
+        rt::set(smart_health, map(.text "HEALTH PASSED" + temp_suffix(temp), .style_role "success"))
+    else if passed == false
+        rt::set(smart_health, map(.text "HEALTH FAILED" + temp_suffix(temp), .style_role "error"))
+    else
+        rt::set(smart_health, map(.text "HEALTH UNKNOWN" + temp_suffix(temp), .style_role "muted"))
+    endif
+
+    nvme = jget(data, "nvme_smart_health_information_log")
+    ata_root = jget(data, "ata_smart_attributes")
+    ata_tbl = jarr(ata_root, "table")
+    rows = []
+    if nvme != nil
+        rt::set(smart_table, map(.headers ["ID", "METRIC", "VALUE", "STATUS"]))
+        cw = jnum(nvme, "critical_warning", 0f)
+        cw_role = "success"
+        cw_label = "OK"
+        if cw > 0f
+            cw_role = "error"
+            cw_label = "BAD"
+        endif
+        rows = smart_row(rows, ["NV0", "Critical warning", format("%.0f", cw), cw_label], ["muted", "base", "base", cw_role])
+        tgrade = temp_grade(temp, true)
+        rows = smart_row(rows, ["NV1", "Composite temperature", format("%.1fC", temp), tgrade["label"].as_string], ["muted", "base", "base", tgrade["role"].as_string])
+        spare = jnum(nvme, "available_spare", 100f)
+        spare_thr = jnum(nvme, "available_spare_threshold", 0f)
+        sp_role = "success"
+        sp_label = "GOOD"
+        if spare <= spare_thr
+            sp_role = "error"
+            sp_label = "CRITICAL"
+        else if spare < spare_thr + 10f
+            sp_role = "warning"
+            sp_label = "WATCH"
+        endif
+        rows = smart_row(rows, ["NV2", "Available spare", format("%.0f%% (threshold %.0f%%)", spare, spare_thr), sp_label], ["muted", "base", "base", sp_role])
+        used = jnum(nvme, "percentage_used", 0f)
+        ugrade = util_grade(used)
+        rows = smart_row(rows, ["NV3", "Percentage used", format("%.0f%%", used), ugrade["label"].as_string], ["muted", "base", "base", ugrade["role"].as_string])
+        dur = jnum(nvme, "data_units_read", 0f)
+        duw = jnum(nvme, "data_units_written", 0f)
+        rows = smart_row(rows, ["NV4", "Data units read", fmt_compact(dur * 512000f), "INFO"], ["muted", "base", "base", "muted"])
+        rows = smart_row(rows, ["NV5", "Data units written", fmt_compact(duw * 512000f), "INFO"], ["muted", "base", "base", "muted"])
+        hrc = jnum(nvme, "host_read_commands", 0f)
+        hwc = jnum(nvme, "host_write_commands", 0f)
+        rows = smart_row(rows, ["NV6", "Host read commands", format("%.0f", hrc), "INFO"], ["muted", "base", "base", "muted"])
+        rows = smart_row(rows, ["NV7", "Host write commands", format("%.0f", hwc), "INFO"], ["muted", "base", "base", "muted"])
+        cbt = jnum(nvme, "controller_busy_time", 0f)
+        rows = smart_row(rows, ["NV8", "Controller busy time", format("%.0f min", cbt), "INFO"], ["muted", "base", "base", "muted"])
+        n_cycles = jnum(nvme, "power_cycles", cycles)
+        n_poh = jnum(nvme, "power_on_hours", poh)
+        rows = smart_row(rows, ["NV9", "Power cycles / hours", format("%.0f / %.0f h", n_cycles, n_poh), "INFO"], ["muted", "base", "base", "muted"])
+        unsafe = jnum(nvme, "unsafe_shutdowns", 0f)
+        us_role = "success"
+        us_label = "0"
+        if unsafe > 0f
+            us_role = "warning"
+            us_label = format("%.0f", unsafe)
+        endif
+        us_state = "OK"
+        if unsafe > 0f
+            us_state = "WARN"
+        endif
+        rows = smart_row(rows, ["NVA", "Unsafe shutdowns", us_label, us_state], ["muted", "base", "base", us_role])
+        media = jnum(nvme, "media_errors", 0f)
+        me_role = "success"
+        me_label = "0"
+        if media > 0f
+            me_role = "error"
+            me_label = format("%.0f", media)
+        endif
+        me_state = "OK"
+        if media > 0f
+            me_state = "BAD"
+        endif
+        rows = smart_row(rows, ["NVB", "Media errors", me_label, me_state], ["muted", "base", "base", me_role])
+        errlog = jnum(nvme, "num_err_log_entries", 0f)
+        el_role = "success"
+        el_label = "0"
+        if errlog > 0f
+            el_role = "warning"
+            el_label = format("%.0f", errlog)
+        endif
+        el_state = "OK"
+        if errlog > 0f
+            el_state = "WARN"
+        endif
+        rows = smart_row(rows, ["NVC", "Error log entries", el_label, el_state], ["muted", "base", "base", el_role])
+        wt = jnum(nvme, "warning_temp_time", 0f)
+        ct = jnum(nvme, "critical_comp_time", 0f)
+        wt_role = "success"
+        wt_state = "OK"
+        if wt > 0f
+            wt_role = "warning"
+            wt_state = "WARN"
+        endif
+        rows = smart_row(rows, ["NVD", "Warning temp time", format("%.0f min", wt), wt_state], ["muted", "base", "base", wt_role])
+        ct_role = "success"
+        ct_state = "OK"
+        if ct > 0f
+            ct_role = "error"
+            ct_state = "BAD"
+        endif
+        rows = smart_row(rows, ["NVE", "Critical comp time", format("%.0f min", ct), ct_state], ["muted", "base", "base", ct_role])
+        rt::set(smart_table, map(.rows rows))
+        return
+    endif
+
+    if ata_tbl.len > 0
+        rt::set(smart_table, map(.headers ["ID", "ATTRIBUTE", "VAL", "WORST", "THR", "RAW", "STATUS"]))
+        for ai = 0 to ata_tbl.len - 1
+            attr = ata_tbl[ai]
+            aid = jnum(attr, "id", 0f)
+            aname = jstr(attr, "name")
+            aval = jnum(attr, "value", 0f)
+            aworst = jnum(attr, "worst", 0f)
+            athr = jnum(attr, "thresh", 0f)
+            rawmap = jget(attr, "raw")
+            rawval = jnum(rawmap, "value", 0f)
+            rawstr = jstr(rawmap, "string")
+            if rawstr == ""
+                rawstr = format("%.0f", rawval)
+            endif
+            whenfail = jstr(attr, "when_failed")
+            role = "muted"
+            label = "INFO"
+            if whenfail != ""
+                role = "error"
+                label = "FAIL"
+            else if athr > 0f and aval > 0f and aval <= athr
+                role = "error"
+                label = "BAD"
+            else if aid == 194f or aid == 190f or aname ~i "temperature"
+                tgrade = temp_grade(rawval, true)
+                role = tgrade["role"].as_string
+                label = tgrade["label"].as_string
+            else if rawval > 0f and (aid == 5f or aid == 187f or aid == 188f or aid == 197f or aid == 198f or aid == 199f or aid == 196f or aid == 200f)
+                if aid == 187f or aid == 198f or aid == 199f
+                    role = "error"
+                    label = "BAD"
+                else
+                    role = "warning"
+                    label = "WARN"
+                endif
+            endif
+            rows = smart_row(rows, [
+                format("%.0f", aid), aname, format("%.0f", aval), format("%.0f", aworst),
+                format("%.0f", athr), short_text(rawstr, 18), label
+            ], ["muted", "base", "base", "base", "base", "base", role])
+        endfor
+        errlog_obj = jget(data, "ata_smart_error_log")
+        err_summary = jget(errlog_obj, "summary")
+        err_count = jnum(err_summary, "count", 0f)
+        er_role = "success"
+        er_label = "OK"
+        if err_count > 0f
+            er_role = "warning"
+            er_label = "WARN"
+        endif
+        rows = smart_row(rows, ["LOG", "ATA error log entries", format("%.0f", err_count), "", "", "", er_label], ["muted", "base", "base", "base", "base", "base", er_role])
+        stlog = jget(data, "ata_smart_self_test_log")
+        stdlog = jget(stlog, "standard")
+        st_tbl = jarr(stdlog, "table")
+        stn = 0
+        if st_tbl.len > 0
+            for sti = 0 to st_tbl.len - 1
+                if stn >= 5
+                    break
+                endif
+                ste = st_tbl[sti]
+                sttype = jstr(jget(ste, "type"), "string")
+                ststatus = jstr(jget(ste, "status"), "string")
+                sthours = jnum(ste, "lifetime_hours", 0f)
+                st_role = "success"
+                st_label = "OK"
+                if ststatus ~i "failed" or ststatus ~i "error"
+                    st_role = "error"
+                    st_label = "BAD"
+                else if ststatus ~i "aborted" or ststatus ~i "interrupted"
+                    st_role = "warning"
+                    st_label = "WARN"
+                endif
+                rows = smart_row(rows, ["TEST", "Self-test " + short_text(sttype, 12), short_text(ststatus, 20), format("%.0fh", sthours), "", "", st_label], ["muted", "base", "base", "base", "base", "base", st_role])
+                stn = stn + 1
+            endfor
+        endif
+        rt::set(smart_table, map(.rows rows))
+        return
+    endif
+
+    rt::set(smart_table, map(
+        .headers ["ID", "METRIC", "VALUE", "STATUS"],
+        .rows smart_row([], ["INFO", "No detailed SMART attribute table exposed by this device", "", "N/A"], ["muted", "base", "base", "muted"])
+    ))
+end
+
+def open_smart_view()
+    if selected_io_dev == "" and io_devs.len > 0
+        selected_io_dev = io_devs[0]
+    endif
+    if selected_io_dev == ""
+        @status_note = "no disk selected"
+        update_status()
+        rt::render()
+        return
+    endif
+    @smart_visible = true
+    @smart_view_last_tick = tick
+    rt::set(io_panel, map(.hidden true))
+    rt::set(smart_panel, map(.hidden false))
+    refresh_smart_view(selected_io_dev)
+    rt::focus(smart_table)
+    update_status()
+    rt::render()
+end
+
+def close_smart_view()
+    @smart_visible = false
+    rt::set(smart_panel, map(.hidden true))
+    rt::set(io_panel, map(.hidden false))
+    rt::focus(io_table)
+    update_status()
+    rt::render()
+end
+
+def temp_suffix(temp)
+    if temp > -100f
+        return "  Temp " + format("%.1fC", temp)
+    endif
+    return ""
 end
 
 def fmt_rate_compact(v)
@@ -202,6 +2056,21 @@ def filter_matches(text)
     return matched
 end
 
+def proc_matches(p)
+    active = filter_text != "" or filter_user != ""
+    ok = true
+    if filter_text != ""
+        ok = filter_matches(p.cmd)
+    endif
+    if ok and filter_user != ""
+        ok = p.uid.as_string == filter_user
+    endif
+    if filter_invert and active
+        return not ok
+    endif
+    return ok
+end
+
 def log_net(v)
     x = v.as_float
     if x <= 0f
@@ -304,6 +2173,8 @@ def focus_page(idx)
         else
             rt::focus(proc_detail_table)
         endif
+    else if idx == 7
+        rt::focus(io_table)
     else
         rt::focus(tabs)
     endif
@@ -329,6 +2200,11 @@ def close_prompt()
 end
 
 def switch_tab(idx)
+    if smart_visible and idx != 7
+        @smart_visible = false
+        rt::set(smart_panel, map(.hidden true))
+        rt::set(io_panel, map(.hidden false))
+    endif
     @tab_index = idx
     @refresh = true
     rt::set(tabs, map(.selected idx))
@@ -541,11 +2417,11 @@ def build_proc_tree(procs, sort_field, sort_desc, expanded_map)
         endif
         children[pp] = children[pp].append(ps)
     endfor
-    use_filter = filter_text != ""
+    use_filter = filter_text != "" or filter_user != ""
     include_map = map()
     if use_filter
         foreach p in sorted
-            if filter_matches(p.cmd)
+            if proc_matches(p)
                 cur = p.pid.as_string
                 steps = 0
                 while cur != "" and cur != "0" and steps < 64
@@ -595,11 +2471,33 @@ end
 
 def toggle_proc_tree()
     @proc_tree_mode = not proc_tree_mode
+    if proc_tree_mode and thread_mode
+        @thread_mode = false
+        @selected_tid = -1
+    endif
     rt::set(proc_detail_table, map(.hidden proc_tree_mode))
     rt::set(proc_tree, map(.hidden not proc_tree_mode))
     if tab_index != 5
         switch_tab(5)
     endif
+    if proc_tree_mode
+        rt::focus(proc_tree)
+    else
+        rt::focus(proc_detail_table)
+    endif
+    @refresh = true
+    update_status()
+    rt::render()
+end
+
+def toggle_thread_mode()
+    @thread_mode = not thread_mode
+    if thread_mode and proc_tree_mode
+        @proc_tree_mode = false
+        rt::set(proc_tree, map(.hidden true))
+        rt::set(proc_detail_table, map(.hidden false))
+    endif
+    @selected_tid = -1
     if proc_tree_mode
         rt::focus(proc_tree)
     else
@@ -621,12 +2519,41 @@ def open_proc_detail()
         if p == nil
             detail_text = detail_text + "\nProcess no longer exists."
         else
-            detail_text = "PID: " + p.PID.as_string + "\n"
+            detail_text = "PID: " + p.PID.as_string + "  PPID: " + p.PPID.as_string + "\n"
             detail_text = detail_text + "Name: " + p.Name + "\n"
-            detail_text = detail_text + "State: " + p.State + "\n"
-            detail_text = detail_text + "PPID: " + p.PPID.as_string + "\n"
+            detail_text = detail_text + "State: " + p.State + "  Nice: " + p.Nice.as_string + "  Priority: " + p.Priority.as_string + "\n"
+            if thread_mode and selected_tid >= 0
+                detail_text = detail_text + "Thread: " + selected_tid.as_string + "\n"
+            endif
+            detail_text = detail_text + "UID: " + p.UID + "  GID: " + p.GID + "\n"
             detail_text = detail_text + "Threads: " + p.Threads.as_string + "\n"
-            detail_text = detail_text + "RSS: " + fmt_compact(p.MemoryRSS.as_float) + "\n"
+            detail_text = detail_text + "Virtual: " + fmt_compact(p.MemoryUsage.as_float) + "  RSS: " + fmt_compact(p.MemoryRSS.as_float) + "\n"
+            detail_text = detail_text + "CPU user: " + format("%.2fs", p.UserTime.as_float / clk.as_float)
+            detail_text = detail_text + "  system: " + format("%.2fs", p.SystemTime.as_float / clk.as_float) + "\n"
+            elapsed_proc = 0f
+            try
+                elapsed_proc = sys_resources().Uptime.as_float - p.StartTime.as_float / clk.as_float
+                if elapsed_proc < 0f
+                    elapsed_proc = 0f
+                endif
+            catch eerr
+                elapsed_proc = 0f
+            endtry
+            detail_text = detail_text + "Elapsed: " + fmt_uptime(elapsed_proc) + "\n"
+            try
+                ru = resource_usage(selected_pid)
+                detail_text = detail_text + "IO read: " + fmt_compact(ru.IOReadBytes.as_float)
+                detail_text = detail_text + "  write: " + fmt_compact(ru.IOWriteBytes.as_float) + "\n"
+            catch rerr
+                detail_text = detail_text + "IO read/write: unavailable\n"
+            endtry
+            detail_text = detail_text + "Affinity: " + current_affinity_text(selected_pid) + "\n"
+            gdrm = gpu_fd_count(selected_pid)
+            if gdrm > 0
+                detail_text = detail_text + "GPU: " + gdrm.as_string + " DRM fd(s)\n"
+            else
+                detail_text = detail_text + "GPU: no DRM fds\n"
+            endif
             detail_text = detail_text + "Command: " + p.Command
         endif
     catch err
@@ -670,7 +2597,8 @@ def main_menu_items()
         map(.label "&Disks", .command "view_disks", .shortcut "4"),
         map(.label "&Network", .command "view_network", .shortcut "5"),
         map(.label "&Processes", .command "view_processes", .shortcut "6"),
-        map(.label "&System", .command "view_system", .shortcut "7")
+        map(.label "&System", .command "view_system", .shortcut "7"),
+        map(.label "&I/O", .command "view_io", .shortcut "8")
     ]
     iface_items = []
     foreach nm in ifaces
@@ -698,6 +2626,24 @@ def main_menu_items()
         ))
         fi = fi - 1
     endwhile
+    dark_theme_items = []
+    light_theme_items = []
+    foreach tn in theme_names
+        titem = map(
+            .label tn,
+            .command "theme:" + tn,
+            .checked tn == theme_name
+        )
+        if tn in ["Catppuccin Latte", "Solarized Light", "Gruvbox Light", "Paper"]
+            light_theme_items = light_theme_items.append(titem)
+        else
+            dark_theme_items = dark_theme_items.append(titem)
+        endif
+    endfor
+    theme_items = [
+        map(.label "Dark", .items dark_theme_items),
+        map(.label "Light", .items light_theme_items)
+    ]
     return [
         map(.label "&View", .items view_items),
         map(.label "&Network", .items [
@@ -712,21 +2658,32 @@ def main_menu_items()
             map(.label "Next sort field", .command "proc_sort_next", .shortcut "s"),
             map(.label "Reverse sort", .command "proc_sort_rev", .shortcut "S"),
             map(.label "Tree view", .command "proc_tree_toggle", .shortcut "F5", .checked proc_tree_mode),
+            map(.label "Thread view", .command "proc_thread_toggle", .shortcut "H", .checked thread_mode),
             map(.label "Expand all", .command "proc_tree_expand_all", .shortcut "+", .enabled proc_tree_mode),
             map(.label "Collapse all", .command "proc_tree_collapse_all", .shortcut "-", .enabled proc_tree_mode),
+            map(.label "Renice...", .command "proc_renice", .shortcut "n"),
+            map(.label "Set affinity...", .command "proc_affinity", .shortcut "a"),
             map(.label "Details...", .command "proc_details", .shortcut "e"),
             map(.label "Focus filter", .command "proc_filter", .shortcut "f"),
+            map(.label "Filter user...", .command "proc_filter_user", .shortcut "u"),
+            map(.label "Clear user filter", .command "proc_filter_user_clear", .shortcut "U"),
+            map(.label "Invert filter", .command "proc_filter_invert", .shortcut "!", .checked filter_invert),
             map(.label "Clear filter", .command "proc_filter_clear", .shortcut "F"),
             map(.label "Recent filters", .items filter_items, .enabled filter_history.len > 0)
         ]),
         map(.label "&Options", .items [
             map(.label "Pause/Resume", .command "pause", .shortcut "p", .checked paused),
+            map(.label "Select/copy mode", .command "select_mode", .shortcut "F8", .checked select_mode),
             map(.label "Set interval...", .command "timeout_prompt", .shortcut "t"),
             map(.label "Interval", .items timeout_items),
             map(.label "Compact layout", .command "density", .shortcut "L", .checked compact_mode),
             map(.label "CPU details", .command "cpu_details", .shortcut "D", .checked show_details),
             map(.label "CPU bars", .command "cpu_bars", .shortcut "B", .checked show_bars),
-            map(.label "CPU totals", .command "cpu_totals", .shortcut "T", .checked show_totals)
+            map(.label "CPU totals", .command "cpu_totals", .shortcut "T", .checked show_totals),
+            map(.label "Cycle theme", .command "theme_cycle", .shortcut "C"),
+            map(.label "Theme", .items theme_items),
+            map(.label "Save settings", .command "save_settings", .shortcut "F6"),
+            map(.label "Load settings", .command "load_settings", .shortcut "F7")
         ]),
         map(.label "&Help", .items [
             map(.label "Help", .command "help", .shortcut "h"),
@@ -750,6 +2707,8 @@ def run_menu_command(cmd)
         switch_tab(5)
     else if cmd == "view_system"
         switch_tab(6)
+    else if cmd == "view_io"
+        switch_tab(7)
     else if cmd == "iface_prompt"
         open_prompt("iface", "Network interface", iface)
     else if cmd == "iface_next"
@@ -789,6 +2748,29 @@ def run_menu_command(cmd)
         rt::render()
     else if cmd == "proc_tree_toggle"
         toggle_proc_tree()
+    else if cmd == "proc_thread_toggle"
+        if tab_index != 5
+            switch_tab(5)
+        endif
+        toggle_thread_mode()
+    else if cmd == "proc_renice"
+        if selected_pid < 0
+            @status_note = "no process selected"
+            update_status()
+            rt::render()
+        else
+            @status_note = ""
+            open_prompt("renice", "Nice (-20..19) for PID " + selected_pid.as_string, current_nice_text(selected_pid))
+        endif
+    else if cmd == "proc_affinity"
+        if selected_pid < 0
+            @status_note = "no process selected"
+            update_status()
+            rt::render()
+        else
+            @status_note = ""
+            open_prompt("affinity", "CPUs for PID " + selected_pid.as_string + " (e.g. 0-3)", current_affinity_text(selected_pid))
+        endif
     else if cmd == "proc_tree_expand_all"
         set_all_tree_expanded(true)
     else if cmd == "proc_tree_collapse_all"
@@ -802,8 +2784,25 @@ def run_menu_command(cmd)
         rt::focus(filter_input)
         update_status()
         rt::render()
+    else if cmd == "proc_filter_user"
+        if tab_index != 5
+            switch_tab(5)
+        endif
+        open_prompt("user", "Process user (UID or username, empty clears)", filter_user)
+    else if cmd == "proc_filter_user_clear"
+        @filter_user = ""
+        @refresh = true
+        update_status()
+        rt::render()
+    else if cmd == "proc_filter_invert"
+        @filter_invert = not filter_invert
+        @refresh = true
+        update_status()
+        rt::render()
     else if cmd == "proc_filter_clear"
         @filter_text = ""
+        @filter_user = ""
+        @filter_invert = false
         rt::set(filter_input, map(.text ""))
         @refresh = true
         update_status()
@@ -822,6 +2821,12 @@ def run_menu_command(cmd)
         endif
         update_status()
         rt::render()
+    else if cmd == "select_mode"
+        if select_mode
+            exit_select_mode()
+        else
+            enter_select_mode()
+        endif
     else if cmd == "timeout_prompt"
         open_prompt("timeout", "Timeout (ms)", timeout_ms.as_string)
     else if cmd ~ "^timeout:"
@@ -848,6 +2853,29 @@ def run_menu_command(cmd)
         layout_ui()
         update_status()
         rt::render()
+    else if cmd == "save_settings"
+        save_settings()
+    else if cmd == "load_settings"
+        load_settings()
+    else if cmd == "theme_cycle"
+        tidx = 0
+        for ti = 0 to theme_names.len - 1
+            if theme_names[ti] == theme_name
+                tidx = ti
+            endif
+        endfor
+        apply_theme(theme_names[(tidx + 1) % theme_names.len])
+    else if cmd ~ "^theme:"
+        tname = cmd[6:]
+        found_theme = false
+        foreach tn in theme_names
+            if tn == tname
+                found_theme = true
+            endif
+        endfor
+        if found_theme
+            apply_theme(tname)
+        endif
     else if cmd == "help"
         @help_visible = true
         rt::set(help_modal, map(.hidden false))
@@ -1104,7 +3132,7 @@ def layout_ui()
     if dw < 28
         dw = 28
     endif
-    dh = 14
+    dh = 18
     if rows - 4 < dh
         dh = rows - 4
     endif
@@ -1140,6 +3168,40 @@ def layout_ui()
     rt::set(confirm_modal, map(.x cx, .y cy, .width cw, .height ch))
 end
 
+def set_terminal_mouse(enabled)
+    e = char(27)
+    if enabled
+        print e + "[?1000h" + e + "[?1002h" + e + "[?1015h" + e + "[?1006h"
+    else
+        print e + "[?1006l" + e + "[?1015l" + e + "[?1002l" + e + "[?1000l"
+    endif
+end
+
+def enter_select_mode()
+    if select_mode
+        return
+    endif
+    @select_prev_paused = paused
+    @paused = true
+    @select_mode = true
+    set_terminal_mouse(false)
+    update_status()
+    rt::render()
+end
+
+def exit_select_mode()
+    if not select_mode
+        return
+    endif
+    @select_mode = false
+    set_terminal_mouse(true)
+    @paused = select_prev_paused
+    @status_note = "select mode off"
+    update_status()
+    rt::invalidate()
+    rt::render()
+end
+
 def update_latency_ui()
     if latency_tiny
         left_text = format("f %3.0fms", latency_frame_ms)
@@ -1161,16 +3223,30 @@ def update_latency_ui()
 end
 
 def update_status()
-    hint = "1-7  F10 menu  Alt+V/N/P/O/H  q quit  h help"
-    if paused
+    hint = "1-8  F10 menu  Alt+V/N/P/O/H  q quit  h help"
+    if select_mode
+        hint = "SELECT MODE — drag to copy · F8/Esc resumes"
+    else if paused
         hint = "PAUSED  " + hint
     endif
     detail = "t" + tick.as_string + " " + timeout_ms.as_string + "ms"
     if selected_pid >= 0
         detail = detail + " p" + selected_pid.as_string
     endif
+    if thread_mode and selected_tid >= 0
+        detail = detail + " tid" + selected_tid.as_string
+    endif
     if filter_text != ""
         detail = detail + " f:" + short_text(filter_text, 10)
+    endif
+    if filter_user != ""
+        detail = detail + " u:" + filter_user
+    endif
+    if filter_invert and (filter_text != "" or filter_user != "")
+        detail = detail + " !"
+    endif
+    if status_note != ""
+        detail = detail + " " + short_text(status_note, 16)
     endif
     rt::set(status, map(.text hint, .detail detail))
     if menubar != 0
@@ -1191,11 +3267,36 @@ history_len = 160
 cpu_hist = zero_history(history_len)
 rx_hist = zero_history(history_len)
 tx_hist = zero_history(history_len)
+mem_pct_hist = zero_history(history_len)
+swap_pct_hist = zero_history(history_len)
+load1_hist = zero_history(history_len)
+load5_hist = zero_history(history_len)
+load15_hist = zero_history(history_len)
 
 prev_cpu = map()
 has_cpu_prev = false
 prev_net = map(.valid false, .rx 0f, .tx 0f)
 prev_proc = map()
+io_read_hist = zero_history(history_len)
+io_write_hist = zero_history(history_len)
+prev_dio = map()
+dio_initialized = false
+dio_last_tick = -1
+block_device_map = map()
+prev_iface_io = map()
+iface_initialized = false
+iface_last_tick = -1
+if os() == "linux"
+    try
+        foreach bp in glob("*", "/sys/block")
+            bnm = $pb bp
+            if not (bnm ~ "^(loop|ram|zram|sr|fd)")
+                block_device_map[bnm] = true
+            endif
+        endfor
+    catch berr
+    endtry
+endif
 
 ifaces = []
 foreach d in net_devices()
@@ -1230,13 +3331,22 @@ endfor
 iface_ip = interface_ip(iface)
 
 timeout_ms = 1000
+theme_names = ["Midnight", "Amber", "Nord", "Forest", "Dracula", "Gruvbox Dark", "Mono", "Catppuccin Latte", "Solarized Light", "Gruvbox Light", "Paper"]
+theme_name = "Midnight"
 clk = clktck()
 if clk <= 0
     clk = 100
 endif
 access = has_privileges()
+am_root = false
+if user() == "root"
+    am_root = true
+endif
 
 paused = false
+select_mode = false
+select_prev_paused = false
+status_note = ""
 refresh = true
 quit = false
 show_details = true
@@ -1246,6 +3356,8 @@ help_visible = false
 prompt_visible = false
 prompt_kind = ""
 filter_text = ""
+filter_user = ""
+filter_invert = false
 selected_pid = -1
 tick = 0
 tab_index = 0
@@ -1265,6 +3377,7 @@ for i = 0 to core_count - 1
 endfor
 overview_pids = []
 detail_pids = []
+detail_tids = []
 cpu_bar_width = 34
 ui_cols = 0
 ui_rows = 0
@@ -1284,8 +3397,18 @@ confirm_visible = false
 pending_signal_pid = -1
 pending_signal_name = ""
 proc_tree_mode = false
+thread_mode = false
+selected_tid = -1
+prev_thread = map()
 tree_expanded = map()
 tree_pids = []
+disk_temp_sensors = build_disk_temp_map()
+smart_health_map = map()
+smart_health_tick = -999
+io_devs = []
+selected_io_dev = ""
+smart_visible = false
+smart_view_last_tick = -999
 latency_hist = zero_history(history_len)
 frame_time_hist = zero_history(history_len)
 latency_samples = 0
@@ -1297,66 +3420,11 @@ latency_max_ms = 0f
 latency_compact = false
 latency_tiny = false
 
+load_startup_config()
 
 rt::open()
 try
-    rt::theme_set(map(
-        .styles map(
-            .base map(.fg rgb(210, 225, 240), .bg rgb(9, 13, 20)),
-            .muted map(.fg rgb(105, 125, 150), .bg rgb(9, 13, 20)),
-            .accent map(.fg rgb(80, 215, 255), .bg rgb(9, 13, 20), .bold true),
-            .success map(.fg rgb(80, 235, 160), .bg rgb(9, 13, 20), .bold true),
-            .warning map(.fg rgb(250, 215, 95), .bg rgb(9, 13, 20), .bold true),
-            .error map(.fg rgb(255, 100, 115), .bg rgb(9, 13, 20), .bold true),
-            .panel map(.fg rgb(210, 225, 240), .bg rgb(9, 13, 20)),
-            .panel_border map(.fg rgb(45, 65, 90), .bg rgb(9, 13, 20)),
-            .panel_title map(.fg rgb(80, 215, 255), .bg rgb(9, 13, 20), .bold true),
-            .focused map(.fg rgb(9, 13, 20), .bg rgb(80, 215, 255), .bold true),
-            .selected map(.fg rgb(9, 13, 20), .bg rgb(120, 230, 255), .bold true),
-            .input map(.fg rgb(225, 235, 245), .bg rgb(18, 27, 40)),
-            .cursor map(.fg rgb(9, 13, 20), .bg rgb(80, 215, 255)),
-            .button map(.fg rgb(210, 225, 240), .bg rgb(24, 36, 52)),
-            .button_focus map(.fg rgb(9, 13, 20), .bg rgb(80, 215, 255), .bold true),
-            .status map(.fg rgb(215, 230, 245), .bg rgb(20, 32, 47)),
-            .disabled map(.fg rgb(75, 92, 112), .bg rgb(9, 13, 20), .dim true),
-            .progress_fill map(.fg rgb(80, 215, 255), .bg rgb(9, 13, 20)),
-            .progress_empty map(.fg rgb(38, 52, 70), .bg rgb(9, 13, 20)),
-            .progress_label map(.fg rgb(190, 210, 230), .bg rgb(9, 13, 20)),
-            .bar_ok map(.fg rgb(70, 230, 150), .bg rgb(9, 13, 20)),
-            .bar_warn map(.fg rgb(250, 210, 90), .bg rgb(9, 13, 20)),
-            .bar_hot map(.fg rgb(255, 95, 115), .bg rgb(9, 13, 20)),
-            .bar_empty map(.fg rgb(36, 49, 66), .bg rgb(9, 13, 20)),
-            .net_rx map(.fg rgb(0, 220, 255), .bg rgb(9, 13, 20)),
-            .net_tx map(.fg rgb(255, 85, 210), .bg rgb(9, 13, 20)),
-            .chart_cpu map(.fg rgb(80, 225, 255), .bg rgb(9, 13, 20)),
-            .graph_bg map(.fg rgb(42, 58, 78), .bg rgb(9, 13, 20)),
-            .mem_total_role map(.fg rgb(80, 215, 255), .bg rgb(9, 13, 20)),
-            .mem_free_role map(.fg rgb(70, 230, 150), .bg rgb(9, 13, 20)),
-            .mem_avail_role map(.fg rgb(0, 220, 255), .bg rgb(9, 13, 20)),
-            .mem_cached_role map(.fg rgb(250, 210, 90), .bg rgb(9, 13, 20)),
-            .mem_active_role map(.fg rgb(255, 150, 80), .bg rgb(9, 13, 20)),
-            .swap_free_role map(.fg rgb(160, 140, 255), .bg rgb(9, 13, 20)),
-            .mon_use_role map(.fg rgb(255, 85, 210), .bg rgb(9, 13, 20)),
-            .cpu_act_1 map(.fg rgb(255, 90, 90), .bg rgb(9, 13, 20)),
-            .cpu_act_2 map(.fg rgb(255, 160, 80), .bg rgb(9, 13, 20)),
-            .cpu_act_3 map(.fg rgb(250, 220, 90), .bg rgb(9, 13, 20)),
-            .cpu_act_4 map(.fg rgb(110, 235, 140), .bg rgb(9, 13, 20)),
-            .cpu_act_5 map(.fg rgb(70, 210, 255), .bg rgb(9, 13, 20)),
-            .cpu_act_6 map(.fg rgb(140, 140, 255), .bg rgb(9, 13, 20)),
-            .cpu_act_7 map(.fg rgb(220, 120, 255), .bg rgb(9, 13, 20))
-        ),
-        .borders map(.panel "rounded", .modal "heavy", .default "rounded", .focused "heavy"),
-        .glyphs map(
-            .meter "■",
-            .progress_h map(.filled "■", .partial "■", .empty "■", .head ""),
-            .scrollbar_track "│",
-            .scrollbar_thumb "█"
-        ),
-        .formats map(
-            .progress_percent "{percent}%",
-            .progress_none ""
-        )
-    ))
+    rt::theme_set(mon_theme_map(theme_name))
 
     rt::set(0, map(.layout "absolute", .padding 0, .spacing 0))
 
@@ -1381,7 +3449,7 @@ try
 
     tabs = add_widget(0, "tabs", map(
         .x 2, .y 2, .width 78, .height 27,
-        .items ["1 Overview", "2 CPU", "3 Mem", "4 Disks", "5 Net", "6 Procs", "7 System"],
+        .items ["1 Overview", "2 CPU", "3 Mem", "4 Disks", "5 Net", "6 Procs", "7 System", "8 I/O"],
         .selected 0
     ))
 
@@ -1559,6 +3627,23 @@ try
             .text "■ " + act_abbrev(cpu_order[k])
         ))
     endfor
+    cpu_hw_label = add_widget(cpu_detail_panel, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "  reading CPU hardware sensors..."
+    ))
+    cpu_load_chart = add_widget(cpu_detail_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .height 2,
+        .min_height 2,
+        .min 0,
+        .series [
+            map(.values load1_hist, .style_role "load1", .gradient true),
+            map(.values load5_hist, .style_role "load5", .gradient true),
+            map(.values load15_hist, .style_role "load15", .gradient true)
+        ]
+    ))
     cpu_scroll = add_widget(cpu_detail_panel, "scroll_view", map(
         .expand true
     ))
@@ -1650,6 +3735,18 @@ try
     mem_row_active = add_stat_row(memory_panel, "Active", "mem_active_role", ["mem_active_role"])
     mem_row_swap = add_stat_row(memory_panel, "Fr Swap", "swap_free_role", ["swap_free_role"])
     mem_row_mon = add_stat_row(memory_panel, "Mon Use", "mon_use_role", ["mon_use_role"])
+    mem_hist_chart = add_widget(memory_panel, "chart", map(
+        .chart "braille",
+        .resample "window",
+        .height 2,
+        .min_height 2,
+        .min 0,
+        .max 100,
+        .series [
+            map(.values mem_pct_hist, .style_role "mem_total_role", .gradient true),
+            map(.values swap_pct_hist, .style_role "swap_free_role", .gradient true)
+        ]
+    ))
     slab_panel = add_widget(memory_panel, "panel", map(
         .title "Slab Top 5",
         .layout "vertical",
@@ -1671,7 +3768,7 @@ try
         .spacing 0
     ))
     disks_table = add_widget(disks_panel, "table", map(
-        .headers ["PATH", "SIZE", "AVAIL", "USE%", "MOUNT"],
+        .headers ["PATH", "FS", "SIZE", "AVAIL", "USE%", "INODE", "MOUNT"],
         .rows [],
         .expand true
     ))
@@ -1688,6 +3785,18 @@ try
         .height 1,
         .style_role "muted",
         .text "measuring..."
+    ))
+    iface_table = add_widget(net_detail_panel, "table", map(
+        .headers ["IFACE", "STATE", "IP", "RX/s", "TX/s"],
+        .rows [],
+        .height 5,
+        .expand false
+    ))
+    conn_table = add_widget(net_detail_panel, "table", map(
+        .headers ["PROTO", "LOCAL", "REMOTE", "STATE", "PROC"],
+        .rows [],
+        .height 5,
+        .expand false
     ))
     net_rx_log_chart = add_widget(net_detail_panel, "chart", map(
         .chart "braille",
@@ -1750,6 +3859,7 @@ try
         .sortable true,
         .sort_column 3,
         .sort_desc true,
+        .hidden proc_tree_mode,
         .expand true
     ))
     proc_tree = add_widget(proc_detail_panel, "table", map(
@@ -1761,7 +3871,7 @@ try
         .tree true,
         .tree_column 6,
         .tree_role "muted",
-        .hidden true,
+        .hidden not proc_tree_mode,
         .expand true
     ))
     filter_input = add_widget(proc_detail_panel, "input", map(
@@ -1778,24 +3888,203 @@ try
         .layout "vertical",
         .spacing 0
     ))
-    env_label = add_widget(system_panel, "label", map(
+    system_scroll = add_widget(system_panel, "scroll_view", map(
+        .expand true
+    ))
+    system_top_row = add_widget(system_scroll, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 9,
+        .expand false
+    ))
+    cpu_card = add_widget(system_top_row, "panel", map(
+        .title "CPU",
+        .layout "vertical",
+        .spacing 0,
+        .expand true
+    ))
+    sys_cpu_model_label = add_widget(cpu_card, "label", map(
+        .height 1,
+        .style_role "accent",
+        .text "measuring..."
+    ))
+    sys_cpu_table = add_widget(cpu_card, "table", map(
+        .headers ["METRIC", "VALUE", "STATE"],
+        .rows [],
+        .expand true
+    ))
+    sensor_card = add_widget(system_top_row, "panel", map(
+        .title "Thermals",
+        .layout "vertical",
+        .spacing 0,
+        .width 32,
+        .expand false
+    ))
+    sys_sensor_table = add_widget(sensor_card, "table", map(
+        .headers ["SENSOR", "TEMP", "STATE"],
+        .rows [],
+        .expand true
+    ))
+    system_mid_row = add_widget(system_scroll, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 7,
+        .expand false
+    ))
+    sys_info_card = add_widget(system_mid_row, "panel", map(
+        .title "System Info",
+        .layout "vertical",
+        .spacing 0,
+        .expand true
+    ))
+    sys_info_table = add_widget(sys_info_card, "table", map(
+        .rows [],
+        .expand true
+    ))
+    sys_power_card = add_widget(system_mid_row, "panel", map(
+        .title "GPU / Battery",
+        .layout "vertical",
+        .spacing 0,
+        .width 38,
+        .expand false
+    ))
+    sys_gpu_bar = add_meter_row(sys_power_card, "GPU", "bar_ok")
+    sys_vram_bar = add_meter_row(sys_power_card, "VRAM", "bar_ok")
+    sys_batt_bar = add_meter_row(sys_power_card, "Batt", "bar_ok")
+    sys_gpu_detail = add_widget(sys_power_card, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "measuring..."
+    ))
+    sys_batt_detail = add_widget(sys_power_card, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "measuring..."
+    ))
+    sys_diag_card = add_widget(system_scroll, "panel", map(
+        .title "Filesystem & Kernel Diagnostics",
+        .layout "vertical",
+        .spacing 0,
         .height 8,
+        .expand false
+    ))
+    sys_diag_table = add_widget(sys_diag_card, "table", map(
+        .headers ["METRIC", "VALUE", "STATUS"],
+        .rows [],
+        .expand true
+    ))
+
+    # --- Disk I/O page ---
+    io_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    io_panel = add_widget(io_page, "panel", map(
+        .x 1, .y 1, .width 78, .height 20,
+        .title "Disk I/O",
+        .layout "vertical",
+        .spacing 0
+    ))
+    io_summary = add_widget(io_panel, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "measuring..."
+    ))
+    io_health = add_widget(io_panel, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "SMART: measuring..."
+    ))
+    io_selected_detail = add_widget(io_panel, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "SMART: waiting for device data..."
+    ))
+    io_read_row = add_widget(io_panel, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 1,
+        .expand false
+    ))
+    add_widget(io_read_row, "label", map(
+        .width 6,
+        .height 1,
+        .style_role "dio_read",
+        .text "READ"
+    ))
+    io_read_chart = add_widget(io_read_row, "chart", map(
+        .chart "blocks",
+        .resample "window",
+        .height 1,
+        .min_height 1,
+        .expand true,
+        .min 0,
+        .series [map(.values io_read_hist, .style_role "dio_read", .gradient true)]
+    ))
+    io_write_row = add_widget(io_panel, "container", map(
+        .layout "horizontal",
+        .spacing 1,
+        .height 1,
+        .expand false
+    ))
+    add_widget(io_write_row, "label", map(
+        .width 6,
+        .height 1,
+        .style_role "dio_write",
+        .text "WRITE"
+    ))
+    io_write_chart = add_widget(io_write_row, "chart", map(
+        .chart "blocks",
+        .resample "window",
+        .height 1,
+        .min_height 1,
+        .expand true,
+        .min 0,
+        .series [map(.values io_write_hist, .style_role "dio_write", .gradient true)]
+    ))
+    io_table = add_widget(io_panel, "table", map(
+        .headers ["DEVICE", "READ/s", "WRITE/s", "IOPS", "UTIL", "TEMP", "SMART"],
+        .rows [],
+        .expand true
+    ))
+    smart_panel = add_widget(io_page, "panel", map(
+        .x 1, .y 1, .width 78, .height 20,
+        .title "Disk SMART",
+        .layout "vertical",
+        .spacing 0,
+        .hidden true
+    ))
+    smart_header = add_widget(smart_panel, "label", map(
+        .height 3,
         .expand false,
+        .text "measuring..."
+    ))
+    smart_health = add_widget(smart_panel, "label", map(
+        .height 1,
+        .style_role "muted",
         .text ""
     ))
-    files_label = add_widget(system_panel, "label", map(
+    smart_table = add_widget(smart_panel, "table", map(
+        .headers ["ID", "METRIC", "VALUE", "STATUS"],
+        .rows [],
+        .expand true
+    ))
+    smart_error_label = add_widget(smart_panel, "label", map(
         .expand true,
-        .text "measuring..."
+        .hidden true,
+        .text ""
+    ))
+    smart_footer = add_widget(smart_panel, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "Esc/v back  wheel scrolls table"
     ))
 
     detail_panels = [
         cpu_detail_panel, memory_panel, disks_panel,
-        net_detail_panel, proc_detail_panel, system_panel
+        net_detail_panel, proc_detail_panel, system_panel, io_panel, smart_panel
     ]
 
     status = add_widget(0, "status_bar", map(
         .x 2, .y 23, .width 78, .height 1,
-        .text "1-7 views  F10 menu  Alt+V/N/P/O/H  q quit  f filter  h help",
+        .text "1-8 views  F10 menu  Alt+V/N/P/O/H  q quit  f filter  h help",
         .detail "starting"
     ))
 
@@ -1829,7 +4118,7 @@ try
     ))
 
     help_modal = add_widget(0, "modal", map(
-        .x 12, .y 6, .width 68, .height 18,
+        .x 12, .y 4, .width 68, .height 20,
         .title "Help",
         .layout "vertical",
         .padding 1,
@@ -1838,19 +4127,21 @@ try
     ))
     add_widget(help_modal, "label", map(
         .text "Key controls / menus\n" +
-              "  1-7 views  F10 opens/closes the menu bar\n" +
+              "  1-8 views  F10 opens/closes the menu bar\n" +
+              "  8 I/O: throughput/IOPS; v opens detailed SMART view\n" +
+              "  7 System: hardware, sensors, battery, GPU, files diagnostics\n" +
               "  Alt+V View  Alt+N Network  Alt+P Processes\n" +
               "  Alt+O Options  Alt+H Help  (or click menubar)\n" +
               "  q quit  p pause  h help  r refresh  Ctrl-L redraw\n" +
               "  t interval prompt  i interface prompt  I cycle iface\n" +
               "  g network log/linear  R reset network peak/history\n" +
-              "  f or / filter  Enter apply  F clear  Esc table\n" +
-              "  s sort field  S reverse sort  F5 process tree  e details\n" +
-              "  tree: Left/Right or Enter/Space fold  + expand  - collapse\n" +
+              "  f / cmd filter  u user  U clear user  ! invert  F clear\n" +
+              "  s sort  S reverse  H threads  F5 tree  n nice  a affinity\n" +
+              "  tree: Left/Right fold  +/- all  e details  F6/F7 save/load\n" +
               "  click headers to sort  mouse wheel scrolls tables\n" +
               "  D / B / T CPU details / bars / totals\n" +
               "  latency row: frame time, 30-frame avg, slip over period\n" +
-              "  L compact layout  Ctrl-C quit"
+              "  F8 select/copy  L compact  C theme  Ctrl-C quit"
     ))
 
     prompt_modal = add_widget(0, "modal", map(
@@ -1872,7 +4163,7 @@ try
     ))
 
     proc_detail_modal = add_widget(0, "modal", map(
-        .x 12, .y 6, .width 74, .height 14,
+        .x 12, .y 6, .width 74, .height 17,
         .title "Process Details",
         .layout "vertical",
         .padding 1,
@@ -1892,6 +4183,9 @@ try
     btn_pd_int = add_widget(proc_detail_buttons, "button", map(.text "SIGINT", .width 8, .height 1))
     btn_pd_term = add_widget(proc_detail_buttons, "button", map(.text "SIGTERM", .width 9, .height 1))
     btn_pd_kill = add_widget(proc_detail_buttons, "button", map(.text "SIGKILL", .width 9, .height 1))
+    btn_pd_hup = add_widget(proc_detail_buttons, "button", map(.text "SIGHUP", .width 8, .height 1))
+    btn_pd_stop = add_widget(proc_detail_buttons, "button", map(.text "SIGSTOP", .width 9, .height 1))
+    btn_pd_cont = add_widget(proc_detail_buttons, "button", map(.text "SIGCONT", .width 9, .height 1))
     btn_pd_close = add_widget(proc_detail_buttons, "button", map(.text "Close", .width 8, .height 1))
 
     confirm_modal = add_widget(0, "modal", map(
@@ -1915,17 +4209,6 @@ try
     ))
     btn_confirm_yes = add_widget(confirm_buttons, "button", map(.text "Send", .width 8, .height 1))
     btn_confirm_cancel = add_widget(confirm_buttons, "button", map(.text "Cancel", .width 10, .height 1))
-
-    env_text = "Hostname             : " + hostname() + "\n"
-    env_text = env_text + "User                 : " + user() + "\n"
-    env_text = env_text + "OS                   : " + os() + "\n"
-    env_text = env_text + "Locale               : " + lang() + "\n"
-    env_text = env_text + "Distribution         : " + release_name() + "\n"
-    env_text = env_text + "Distribution Version : " + release_version() + "\n"
-    if os() == "linux"
-        env_text = env_text + "Bash Version         : " + bash_version() + "\n"
-    endif
-    rt::set(env_label, map(.text env_text))
 
     layout_ui()
     focus_page(0)
@@ -2091,6 +4374,22 @@ try
                 endif
                 rt::set(cpu_warmup_label, map(.hidden not cpu_warming))
                 rt::set(cpu_scroll, map(.hidden cpu_warming))
+                try
+                    hwci = cpu_info(map(.details true))
+                    hwum = hwci.Usage
+                    hwfreq = avg_cpu_freq(hwum)
+                    hwtemp = cpu_temp_from_usage(hwum)
+                    hwline = "  " + short_text(hwci.Model, 34)
+                    if hwfreq > 0f
+                        hwline = hwline + format("  %.0fMHz", hwfreq)
+                    endif
+                    if hwtemp > -100f
+                        hwline = hwline + format("  %.1fC", hwtemp)
+                    endif
+                    rt::set(cpu_hw_label, map(.text hwline))
+                catch hwerr
+                    rt::set(cpu_hw_label, map(.text "  CPU hardware sensors unavailable"))
+                endtry
             endif
 
             loads = sys_load()
@@ -2105,6 +4404,18 @@ try
             endif
             if loads.key("load_15min")
                 l15 = loads["load_15min"].as_float
+            endif
+            load1_hist = append_history(load1_hist, l1)
+            load5_hist = append_history(load5_hist, l5)
+            load15_hist = append_history(load15_hist, l15)
+            if tab_index == 1
+                rt::set(cpu_load_chart, map(
+                    .series [
+                        map(.values load1_hist, .style_role "load1", .gradient true),
+                        map(.values load5_hist, .style_role "load5", .gradient true),
+                        map(.values load15_hist, .style_role "load15", .gradient true)
+                    ]
+                ))
             endif
 
             cpu_title = "CPU " + format("%.1f%%", total_pct)
@@ -2143,6 +4454,16 @@ try
             swap_pct = 0f
             if swap_total > 0f
                 swap_pct = clamp_pct(100f * swap_used / swap_total)
+            endif
+            mem_pct_hist = append_history(mem_pct_hist, mem_pct)
+            swap_pct_hist = append_history(swap_pct_hist, swap_pct)
+            if tab_index == 2
+                rt::set(mem_hist_chart, map(
+                    .series [
+                        map(.values mem_pct_hist, .style_role "mem_total_role", .gradient true),
+                        map(.values swap_pct_hist, .style_role "swap_free_role", .gradient true)
+                    ]
+                ))
             endif
 
             if tab_index == 2
@@ -2271,11 +4592,20 @@ try
                         if skip
                             continue
                         endif
+                        inode_pct = -1f
+                        if d.key("inodes_total")
+                            itotal = d["inodes_total"].as_float
+                            if itotal > 0f
+                                inode_pct = clamp_pct(100f * d["inodes_used"].as_float / itotal)
+                            endif
+                        endif
                         sorted_disks = sorted_disks.append(anon(
                             .device device,
+                            .fstype d["fstype"].as_string,
                             .total d["size"].as_int,
                             .available d["available"].as_int,
                             .usage_pct d["usage_percent"],
+                            .inode_pct inode_pct,
                             .mountpoint d["mounted_path"].as_string
                         ))
                     endfor
@@ -2286,11 +4616,17 @@ try
                         if disk_count >= 6
                             break
                         endif
+                        inode_text = "-"
+                        if disk.inode_pct >= 0f
+                            inode_text = format("%.0f%%", disk.inode_pct)
+                        endif
                         disk_rows = disk_rows.append([
                             short_text(disk.device, 16),
+                            short_text(disk.fstype, 8),
                             fmt_compact(disk.total),
                             fmt_compact(disk.available),
-                            format("%.0f", disk.usage_pct),
+                            format("%.0f%%", disk.usage_pct),
+                            inode_text,
                             disk.mountpoint
                         ])
                         disk_count = disk_count + 1
@@ -2408,6 +4744,265 @@ try
                 rt::set(net_tx_lin_chart, map(
                     .series [map(.values tx_hist, .style_role "net_tx", .gradient true)]
                 ))
+                cur_iface_io = map()
+                try
+                    foreach n in nio()
+                        cur_iface_io[n.Interface.as_string] = map(
+                            .rx n.RxBytes.as_float,
+                            .tx n.TxBytes.as_float
+                        )
+                    endfor
+                catch netioerr
+                endtry
+                iface_rows = []
+                try
+                    foreach inf in net_interfaces_detailed()
+                        inm = inf.name.as_string
+                        state = "down"
+                        if inf.up
+                            state = "up"
+                        endif
+                        ip_txt = "-"
+                        if inf.ips.len > 0
+                            ip_txt = inf.ips[0].as_string
+                        endif
+                        irx = 0f
+                        itx = 0f
+                        if iface_initialized and iface_last_tick == tick - 1 and key(ref prev_iface_io, inm) and key(ref cur_iface_io, inm)
+                            prv = prev_iface_io[inm]
+                            crv = cur_iface_io[inm]
+                            irx = (crv["rx"] - prv["rx"]) / elapsed
+                            itx = (crv["tx"] - prv["tx"]) / elapsed
+                            if irx < 0f
+                                irx = 0f
+                            endif
+                            if itx < 0f
+                                itx = 0f
+                            endif
+                        endif
+                        iface_rows = iface_rows.append([
+                            short_text(inm, 10),
+                            state,
+                            short_text(ip_txt, 18),
+                            fmt_rate_compact(irx),
+                            fmt_rate_compact(itx)
+                        ])
+                    endfor
+                catch iferr
+                endtry
+                prev_iface_io = cur_iface_io
+                iface_initialized = true
+                iface_last_tick = tick
+                rt::set(iface_table, map(.rows iface_rows))
+                conn_rows = []
+                try
+                    foreach conn in netstat()
+                        cproto = conn["protocol"].as_string
+                        if cproto != "tcp" and cproto != "udp" and cproto != "tcp6" and cproto != "udp6"
+                            continue
+                        endif
+                        clocal = conn["local_addr"].as_string + ":" + conn["local_port"].as_string
+                        cremote = conn["remote_addr"].as_string + ":" + conn["remote_port"].as_string
+                        cstate = conn["state"].as_string
+                        if cstate == ""
+                            cstate = "-"
+                        endif
+                        cproc = conn["process"].as_string
+                        if cproc == ""
+                            cproc = "-"
+                        endif
+                        conn_rows = conn_rows.append([
+                            cproto,
+                            short_text(clocal, 18),
+                            short_text(cremote, 18),
+                            short_text(cstate, 10),
+                            short_text(cproc, 10)
+                        ])
+                        if conn_rows.len >= 80
+                            break
+                        endif
+                    endfor
+                catch connerr
+                endtry
+                rt::set(conn_table, map(.rows conn_rows))
+            endif
+
+            # Disk I/O details
+            if tab_index == 7
+                cur_dio = map()
+                try
+                    foreach d in dio()
+                        dev_nm = d.Device.as_string
+                        if block_device_map.len > 0 and not key(ref block_device_map, dev_nm)
+                            continue
+                        endif
+                        cur_dio[dev_nm] = map(
+                            .read d.ReadBytes.as_float,
+                            .write d.WriteBytes.as_float,
+                            .rops d.ReadOps.as_float,
+                            .wops d.WriteOps.as_float,
+                            .rtime d.ReadTime.as_float,
+                            .wtime d.WriteTime.as_float
+                        )
+                    endfor
+                catch dioerr
+                endtry
+                total_r = 0f
+                total_w = 0f
+                total_iops = 0f
+                total_util = 0f
+                io_rows = []
+                if dio_initialized and dio_last_tick == tick - 1
+                    elapsed_ms = elapsed * 1000.0
+                    foreach dev_nm in cur_dio.keys
+                        if not key(ref prev_dio, dev_nm)
+                            continue
+                        endif
+                        cd = cur_dio[dev_nm]
+                        pd = prev_dio[dev_nm]
+                        dr = cd["read"].as_float - pd["read"].as_float
+                        dw = cd["write"].as_float - pd["write"].as_float
+                        dro = cd["rops"].as_float - pd["rops"].as_float
+                        dwo = cd["wops"].as_float - pd["wops"].as_float
+                        drt = cd["rtime"].as_float - pd["rtime"].as_float
+                        dwt = cd["wtime"].as_float - pd["wtime"].as_float
+                        if dr < 0f
+                            dr = 0f
+                        endif
+                        if dw < 0f
+                            dw = 0f
+                        endif
+                        if dro < 0f
+                            dro = 0f
+                        endif
+                        if dwo < 0f
+                            dwo = 0f
+                        endif
+                        if drt < 0f
+                            drt = 0f
+                        endif
+                        if dwt < 0f
+                            dwt = 0f
+                        endif
+                        rr = dr / elapsed
+                        wr = dw / elapsed
+                        iops = (dro + dwo) / elapsed
+                        util = 0f
+                        if elapsed_ms > 0f
+                            util = clamp_pct(100f * (drt + dwt) / elapsed_ms)
+                        endif
+                        total_r = total_r + rr
+                        total_w = total_w + wr
+                        total_iops = total_iops + iops
+                        total_util = total_util + util
+                        io_rows = io_rows.append(anon(
+                            .name dev_nm,
+                            .read_rate rr,
+                            .write_rate wr,
+                            .iops iops,
+                            .util util,
+                            .total_io rr + wr
+                        ))
+                    endfor
+                endif
+                prev_dio = cur_dio
+                dio_initialized = true
+                dio_last_tick = tick
+                io_rows = ssort(io_rows, "name", true)
+                if tick - smart_health_tick >= 30 or smart_health_map.len == 0
+                    smart_health_map = refresh_smart_health_map()
+                    smart_health_tick = tick
+                endif
+                io_table_rows = []
+                new_io_devs = []
+                for ior_i = 0 to io_rows.len - 1
+                    ior = io_rows[ior_i]
+                    dtemp = disk_temp_for(ior.name)
+                    dtemp_text = "-"
+                    if dtemp > -100f
+                        dtemp_text = format("%.0fC", dtemp)
+                    endif
+                    sh = smart_health_for(ior.name.as_string)
+                    io_table_rows = io_table_rows.append(map(
+                        .cells [
+                            short_text(ior.name, 10),
+                            fmt_rate(ior.read_rate),
+                            fmt_rate(ior.write_rate),
+                            format("%.0f", ior.iops),
+                            format("%.0f%%", ior.util),
+                            dtemp_text,
+                            sh["status"].as_string
+                        ],
+                        .cell_styles ["base", "base", "base", "base", "base", "base", sh["role"].as_string]
+                    ))
+                    new_io_devs = new_io_devs.append(ior.name.as_string)
+                endfor
+                io_devs = new_io_devs
+                chosen_io = 0
+                if io_devs.len > 0
+                    found_io = false
+                    for ii = 0 to io_devs.len - 1
+                        if io_devs[ii] == selected_io_dev
+                            chosen_io = ii
+                            found_io = true
+                            break
+                        endif
+                    endfor
+                    if not found_io
+                        selected_io_dev = io_devs[0]
+                        chosen_io = 0
+                        for ii = 0 to io_devs.len - 1
+                            shd0 = smart_health_for(io_devs[ii])
+                            if shd0["status"].as_string != "N/A"
+                                selected_io_dev = io_devs[ii]
+                                chosen_io = ii
+                                break
+                            endif
+                        endfor
+                    endif
+                endif
+                health_parts = ""
+                worst_role = "muted"
+                for di = 0 to io_devs.len - 1
+                    dname = io_devs[di]
+                    if di > 0
+                        health_parts = health_parts + "  "
+                    endif
+                    shd = smart_health_for(dname)
+                    health_parts = health_parts + dname + ":" + shd["status"].as_string
+                    if shd["role"].as_string == "error"
+                        worst_role = "error"
+                    else if shd["role"].as_string == "warning" and worst_role != "error"
+                        worst_role = "warning"
+                    endif
+                endfor
+                if health_parts == ""
+                    health_parts = "no block devices"
+                endif
+                rt::set(io_health, map(.text short_text("SMART " + health_parts, 76), .style_role worst_role))
+                sel_sh = smart_health_for(selected_io_dev)
+                det_txt = "SA: " + selected_io_dev + " " + sel_sh["status"].as_string + " — " + sel_sh["reason"].as_string
+                rt::set(io_selected_detail, map(.text short_text(det_txt, 76), .style_role sel_sh["role"].as_string))
+                if cur_dio.len == 0 and io_rows.len == 0
+                    rt::set(io_summary, map(.text "Disk I/O unavailable on this platform or no block devices."))
+                else
+                    io_read_hist = append_history(io_read_hist, total_r)
+                    io_write_hist = append_history(io_write_hist, total_w)
+                    rt::set(io_summary, map(.text format("Read %s  Write %s  IOPS %.0f  Util %.0f%%", fmt_rate(total_r), fmt_rate(total_w), total_iops, total_util)))
+                    rt::set(io_read_chart, map(
+                        .series [map(.values io_read_hist, .style_role "dio_read", .gradient true)]
+                    ))
+                    rt::set(io_write_chart, map(
+                        .series [map(.values io_write_hist, .style_role "dio_write", .gradient true)]
+                    ))
+                endif
+                rt::set(io_table, map(.rows io_table_rows, .selected chosen_io))
+                if smart_visible
+                    if tick - smart_view_last_tick >= 30
+                        refresh_smart_view(selected_io_dev)
+                        smart_view_last_tick = tick
+                    endif
+                endif
             endif
 
             # Processes: overview instantaneous CPU and detailed lifetime view
@@ -2457,11 +5052,12 @@ try
                     .cpu cpu,
                     .mem mem_used_pct,
                     .thr p.Threads,
+                    .uid p.UID,
                     .cmd p.Command
                 )
                 proc_all = proc_all.append(rec)
                 new_all_pids = new_all_pids.append(p.PID)
-                if p.PPID == 0 or not filter_matches(p.Command)
+                if p.PPID == 0 or not proc_matches(rec)
                     continue
                 endif
                 proc_cpu_list = proc_cpu_list.append(rec)
@@ -2477,6 +5073,8 @@ try
             endif
             if proc_tree_mode
                 rt::set(proc_detail_panel, map(.title "Processes  tree  sort " + proc_sort_field + " " + sort_arrow))
+            else if thread_mode
+                rt::set(proc_detail_panel, map(.title "Processes  threads  sort " + proc_sort_field + " " + sort_arrow))
             else
                 rt::set(proc_detail_panel, map(.title "Processes  sort " + proc_sort_field + " " + sort_arrow))
             endif
@@ -2498,22 +5096,106 @@ try
                 ])
                 ov_pids = ov_pids.append(p.pid)
             endfor
+            if tab_index == 5 and thread_mode
+                thread_rows = []
+                new_prev_thread = map()
+                foreach proc in proc_detail_list
+                    task_dir = "/proc/" + proc.pid.as_string + "/task"
+                    foreach stpath in glob("*/stat", task_dir)
+                            stext = read_trim_file(stpath)
+                            if stext == ""
+                                continue
+                            endif
+                            tid_str = stext.split(" ")[0]
+                            tid_num = tid_str.as_int
+                            parts = stext.split(")")
+                            tail = trim(parts[parts.len - 1], 0, " \t\r\n")
+                            tf = tail.split(" ")
+                            if tf.len < 13
+                                continue
+                            endif
+                            tstate = tf[0]
+                            tu = tf[11].as_float
+                            ts = tf[12].as_float
+                            tkey = proc.pid.as_string + ":" + tid_str
+                            upct = 0f
+                            spct = 0f
+                            if key(ref prev_thread, tkey)
+                                pt = prev_thread[tkey]
+                                du = tu - pt["u"].as_float
+                                ds = ts - pt["s"].as_float
+                                if du > 0f
+                                    upct = 100f * (du / clk.as_float) / elapsed
+                                endif
+                                if ds > 0f
+                                    spct = 100f * (ds / clk.as_float) / elapsed
+                                endif
+                            endif
+                            new_prev_thread[tkey] = map(.u tu, .s ts)
+                            tdir = $pp stpath
+                            tcomm = read_trim_file(tdir + "/comm")
+                            if tcomm == ""
+                                tcomm = proc.name
+                            endif
+                            tcmd = tcomm
+                            if tid_num == proc.pid and proc.cmd != ""
+                                tcmd = proc.cmd
+                            endif
+                            thread_rows = thread_rows.append(anon(
+                                .state tstate,
+                                .ppid proc.pid,
+                                .pid tid_num,
+                                .name tcomm,
+                                .user upct,
+                                .sys spct,
+                                .cpu upct + spct,
+                                .mem 0f,
+                                .thr 1,
+                                .uid proc.uid,
+                                .cmd tcmd,
+                                .tid tid_num,
+                                .tgid proc.pid
+                            ))
+                        endfor
+                endfor
+                prev_thread = new_prev_thread
+                thread_rows = ssort(thread_rows, proc_sort_field, not proc_sort_desc)
+            endif
             dt_rows = []
             dt_pids = []
-            foreach p in proc_detail_list
-                dt_rows = dt_rows.append([
-                    p.state,
-                    p.ppid.as_string,
-                    p.pid.as_string,
-                    format("%.1f", p.user),
-                    format("%.1f", p.sys),
-                    p.thr.as_string,
-                    p.cmd
-                ])
-                dt_pids = dt_pids.append(p.pid)
-            endfor
+            dt_tids = []
+            if tab_index == 5 and thread_mode
+                foreach t in thread_rows
+                    dt_rows = dt_rows.append([
+                        t.state,
+                        t.ppid.as_string,
+                        t.pid.as_string,
+                        format("%.1f", t.user),
+                        format("%.1f", t.sys),
+                        "1",
+                        t.cmd
+                    ])
+                    dt_pids = dt_pids.append(t.ppid)
+                    dt_tids = dt_tids.append(t.pid)
+                endfor
+            else
+                foreach p in proc_detail_list
+                    dt_rows = dt_rows.append([
+                        p.state,
+                        p.ppid.as_string,
+                        p.pid.as_string,
+                        format("%.1f", p.user),
+                        format("%.1f", p.sys),
+                        p.thr.as_string,
+                        p.cmd
+                    ])
+                    dt_pids = dt_pids.append(p.pid)
+                    dt_tids = dt_tids.append(-1)
+                endfor
+            endif
             overview_pids = ov_pids
             detail_pids = dt_pids
+            detail_tids = dt_tids
             if tab_index == 0
                 rt::set(overview_table, map(.rows ov_rows))
             endif
@@ -2534,6 +5216,13 @@ try
                             break
                         endif
                     endfor
+                else if tab_index == 5 and not proc_tree_mode
+                    foreach p in dt_pids
+                        if p == selected_pid
+                            found = true
+                            break
+                        endif
+                    endfor
                 else
                     foreach p in ov_pids
                         if p == selected_pid
@@ -2547,7 +5236,9 @@ try
                 endif
             endif
             if selected_pid < 0
-                if ov_pids.len > 0
+                if tab_index == 5 and not proc_tree_mode and dt_pids.len > 0
+                    selected_pid = dt_pids[0]
+                else if ov_pids.len > 0
                     selected_pid = ov_pids[0]
                 else if tree_pids.len > 0
                     selected_pid = tree_pids[0]
@@ -2562,12 +5253,36 @@ try
                         break
                     endif
                 endfor
-                for i = 0 to dt_pids.len - 1
-                    if dt_pids[i] == selected_pid
-                        chosen_dt = i
-                        break
+                if tab_index == 5 and thread_mode
+                    found_thread = false
+                    if selected_tid >= 0
+                        for i = 0 to dt_pids.len - 1
+                            if dt_pids[i] == selected_pid and dt_tids[i] == selected_tid
+                                chosen_dt = i
+                                found_thread = true
+                                break
+                            endif
+                        endfor
                     endif
-                endfor
+                    if not found_thread
+                        for i = 0 to dt_pids.len - 1
+                            if dt_pids[i] == selected_pid
+                                chosen_dt = i
+                                if dt_tids.len > i
+                                    selected_tid = dt_tids[i]
+                                endif
+                                break
+                            endif
+                        endfor
+                    endif
+                else
+                    for i = 0 to dt_pids.len - 1
+                        if dt_pids[i] == selected_pid
+                            chosen_dt = i
+                            break
+                        endif
+                    endfor
+                endif
             endif
             if tab_index == 0 and ov_pids.len > 0
                 rt::set(overview_table, map(.selected chosen_ov))
@@ -2587,32 +5302,9 @@ try
             endif
             endif
 
-            # System files/inodes diagnostics
+            # System tab hardware / diagnostics cards
             if tab_index == 6
-            if not winterm()
-                if is_file("/proc/sys/fs/file-nr") and is_file("/proc/sys/fs/inode-nr")
-                    open_fd = $in "/proc/sys/fs/file-nr"
-                    open_inode = $in "/proc/sys/fs/inode-nr"
-                    ofd = field(open_fd, 1, "\t")
-                    mfd = field(open_fd, 3, "\t").as_float
-                    fin = field(open_inode, 2, "\t")
-                    tin = field(open_inode, 1, "\t").as_float
-                    max_text = "No Limit"
-                    if mfd <= 1e8
-                        max_text = format("%.7g", mfd)
-                    endif
-                    files_text = "Filesystem diagnostics (/proc/sys/fs)\n"
-                    files_text = files_text + "Open Descr. : " + ofd + "\n"
-                    files_text = files_text + "Max         : " + max_text + "\n"
-                    files_text = files_text + "Free Inodes : " + fin + "\n"
-                    files_text = files_text + "Total       : " + format("%.7g", tin) + "\n"
-                    rt::set(files_label, map(.text files_text))
-                else
-                    rt::set(files_label, map(.text "Filesystem diagnostics unavailable on this host.\n"))
-                endif
-            else
-                rt::set(files_label, map(.text "Filesystem diagnostics are not exposed on Windows.\n"))
-            endif
+                update_system_ui()
             endif
 
             tick = tick + 1
@@ -2715,6 +5407,12 @@ try
                         open_confirm_signal(selected_pid, "TERM")
                     else if w == btn_pd_kill
                         open_confirm_signal(selected_pid, "KILL")
+                    else if w == btn_pd_hup
+                        open_confirm_signal(selected_pid, "HUP")
+                    else if w == btn_pd_stop
+                        open_confirm_signal(selected_pid, "STOP")
+                    else if w == btn_pd_cont
+                        open_confirm_signal(selected_pid, "CONT")
                     else if w == btn_confirm_yes
                         sent = false
                         try
@@ -2762,6 +5460,88 @@ try
                             update_status()
                             close_prompt()
                         endif
+                    else if prompt_kind == "user"
+                        uval = trim(val, 0, " \t\r\n")
+                        if uval == ""
+                            @filter_user = ""
+                            close_prompt()
+                            @refresh = true
+                            update_status()
+                        else
+                            uid_val = ""
+                            if uval ~ "^[0-9]+$"
+                                uid_val = uval
+                            else
+                                try
+                                    ui = user_info(uval)
+                                    if ui != nil
+                                        uid_val = ui.UID.as_string
+                                    endif
+                                catch uerr
+                                    uid_val = ""
+                                endtry
+                            endif
+                            if uid_val == ""
+                                rt::set(prompt_label, map(.text "Unknown user (UID or username, empty clears):"))
+                                rt::render()
+                            else
+                                @filter_user = uid_val
+                                close_prompt()
+                                @refresh = true
+                                update_status()
+                            endif
+                        endif
+                    else if prompt_kind == "renice"
+                        rval = trim(val, 0, " \t\r\n")
+                        rv = 0
+                        rvalid = true
+                        if not (rval ~ "^-?[0-9]+$")
+                            rvalid = false
+                        else
+                            try
+                                rv = rval.as_int
+                            catch rerr
+                                rvalid = false
+                            endtry
+                        endif
+                        if not rvalid or rv < -20 or rv > 19
+                            rt::set(prompt_label, map(.text "Invalid nice value (-20..19):"))
+                            rt::render()
+                        else
+                            try
+                                rcmd =| renice -n {rv} -p {selected_pid}
+                            catch rerr
+                            endtry
+                            @status_note = "renice failed"
+                            try
+                                pchk = ps_info(selected_pid)
+                                if pchk != nil and pchk.Nice == rv
+                                    @status_note = "nice set " + rv.as_string
+                                endif
+                            catch rerr
+                            endtry
+                            close_prompt()
+                            @refresh = true
+                            update_status()
+                        endif
+                    else if prompt_kind == "affinity"
+                        aval = trim(val, 0, " \t\r\n")
+                        if aval == "" or not (aval ~ "^[0-9,-]+$")
+                            rt::set(prompt_label, map(.text "Invalid CPU list (e.g. 0-3,0,2):"))
+                            rt::render()
+                        else
+                            try
+                                acmd =| taskset -c -p {aval} {selected_pid}
+                            catch aerr
+                            endtry
+                            @status_note = "affinity failed"
+                            if current_affinity_text(selected_pid) == aval
+                                @status_note = "affinity set " + aval
+                            endif
+                            close_prompt()
+                            @refresh = true
+                            update_status()
+                        endif
                     endif
                     continue
                 endif
@@ -2786,12 +5566,23 @@ try
                 if key == "char"
                     ch = ev["ch"]
                 endif
+                if select_mode
+                    if key == "f8" or key == "escape"
+                        exit_select_mode()
+                    else if key == "ctrl_c" or (key == "char" and ch == "q")
+                        exit_select_mode()
+                        quit = true
+                    endif
+                    continue
+                endif
                 if key == "ctrl_c"
                     quit = true
                 else if key == "char" and ch == "q"
                     quit = true
                 else if key == "escape"
-                    if rt::focused() == filter_input
+                    if smart_visible
+                        close_smart_view()
+                    else if rt::focused() == filter_input
                         if proc_tree_mode
                             rt::focus(proc_tree)
                         else
@@ -2801,7 +5592,7 @@ try
                     endif
                 else if key == "ctrl_l"
                     rt::invalidate()
-                else if key == "char" and ch >= "1" and ch <= "7"
+                else if key == "char" and ch >= "1" and ch <= "8"
                     switch_tab(ch.as_int - 1)
                 else if key == "char" and ch == "p"
                     run_menu_command("pause")
@@ -2832,6 +5623,12 @@ try
                     rt::render()
                 else if key == "char" and ch == "F"
                     run_menu_command("proc_filter_clear")
+                else if key == "char" and ch == "u"
+                    run_menu_command("proc_filter_user")
+                else if key == "char" and ch == "U"
+                    run_menu_command("proc_filter_user_clear")
+                else if key == "char" and ch == "!"
+                    run_menu_command("proc_filter_invert")
                 else if key == "char" and ch == "s"
                     cycle_proc_sort()
                     update_status()
@@ -2840,8 +5637,24 @@ try
                     reverse_proc_sort()
                     update_status()
                     rt::render()
+                else if key == "f8"
+                    run_menu_command("select_mode")
                 else if key == "f5"
                     run_menu_command("proc_tree_toggle")
+                else if key == "char" and ch == "H"
+                    run_menu_command("proc_thread_toggle")
+                else if key == "char" and ch == "v"
+                    if tab_index == 7
+                        open_smart_view()
+                    endif
+                else if key == "char" and ch == "n"
+                    run_menu_command("proc_renice")
+                else if key == "char" and ch == "a"
+                    run_menu_command("proc_affinity")
+                else if key == "f6"
+                    run_menu_command("save_settings")
+                else if key == "f7"
+                    run_menu_command("load_settings")
                 else if proc_tree_mode and key == "char" and ch == "+"
                     set_all_tree_expanded(true)
                 else if proc_tree_mode and key == "char" and ch == "-"
@@ -2858,6 +5671,8 @@ try
                     run_menu_command("cpu_bars")
                 else if key == "char" and ch == "T"
                     run_menu_command("cpu_totals")
+                else if key == "char" and ch == "C"
+                    run_menu_command("theme_cycle")
                 else if key == "char" and ch == "h"
                     help_visible = true
                     rt::set(help_modal, map(.hidden false))
@@ -2933,16 +5748,34 @@ try
                     selected_pid = ev["id"].as_int
                 endif
                 open_proc_detail()
+            else if kind == "select" and ev["widget"] == io_table
+                idx = ev["index"].as_int
+                if idx >= 0 and idx < io_devs.len
+                    selected_io_dev = io_devs[idx]
+                    sel_sh = smart_health_for(selected_io_dev)
+                    det_txt = "SA: " + selected_io_dev + " " + sel_sh["status"].as_string + " — " + sel_sh["reason"].as_string
+                    rt::set(io_selected_detail, map(.text short_text(det_txt, 76), .style_role sel_sh["role"].as_string))
+                    update_status()
+                    rt::render()
+                endif
+            else if (kind == "activate" and ev["widget"] == io_table) or (kind == "activate" and ev["widget"] == smart_table)
+                open_smart_view()
             else if kind == "select" and (ev["widget"] == overview_table or ev["widget"] == proc_detail_table)
                 idx = ev["index"].as_int
                 if ev["widget"] == overview_table
                     if idx >= 0 and idx < overview_pids.len
                         selected_pid = overview_pids[idx]
+                        selected_tid = -1
                         update_status()
                     endif
                 else
                     if idx >= 0 and idx < detail_pids.len
                         selected_pid = detail_pids[idx]
+                        if thread_mode and idx < detail_tids.len
+                            selected_tid = detail_tids[idx]
+                        else
+                            selected_tid = -1
+                        endif
                         update_status()
                     endif
                 endif
