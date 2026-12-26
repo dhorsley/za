@@ -1120,7 +1120,7 @@ def build_diag_rows()
                 ival = fmt_compact(fi.used) + " / " + fmt_compact(fi.total)
                 ival += " (" + format("%.0f%%", fi.pct) + ")"
                 diag_rows = diag_rows.append(map(
-                    .cells ["Inodes " + short_text(fi.mount, 10), ival, fi.label],
+                    .cells ["Inodes " + fi.mount, ival, fi.label],
                     .cell_styles ["muted", "base", fi.role]
                 ))
                 shown_inode += 1
@@ -2230,6 +2230,68 @@ def close_overlay_modals()
     rt::render()
 end
 
+def help_markdown_text()
+    txt = "# Za Monitor Help\n\n"
+    txt += "## Navigation\n\n"
+    txt += "- `1`-`8` - switch views\n"
+    txt += "- `F10` - open or close the menu bar\n"
+    txt += "- `Alt+V` / `Alt+N` / `Alt+P` / `Alt+O` / `Alt+H` - menus\n"
+    txt += "- `Tab` / `Shift+Tab` - move focus\n"
+    txt += "- `Up` / `Down` / `PgUp` / `PgDn` - navigate tables and scroll views\n"
+    txt += "- `h` - open this help\n"
+    txt += "- `Esc` - close help or a dialog\n"
+    txt += "- `q` / `Ctrl+C` - quit\n"
+    txt += "- `Ctrl+L` - redraw\n"
+    txt += "- `r` - refresh now\n\n"
+    txt += "## Processes and filters\n\n"
+    txt += "- `f` or `/` - focus the command filter\n"
+    txt += "- `u` - filter by user (UID or name)\n"
+    txt += "- `U` - clear the user filter\n"
+    txt += "- `!` - invert the filter\n"
+    txt += "- `F` - clear all filters\n"
+    txt += "- `s` - cycle process sort field\n"
+    txt += "- `S` - reverse sort direction\n"
+    txt += "- `F5` - toggle tree view\n"
+    txt += "- `H` - toggle thread view\n"
+    txt += "- `+` / `-` - expand or collapse tree\n"
+    txt += "- `n` - set nice value for selected process\n"
+    txt += "- `a` - set CPU affinity for selected process\n"
+    txt += "- `e` - open process details and signals\n\n"
+    txt += "## Display and settings\n\n"
+    txt += "- `t` - set refresh interval\n"
+    txt += "- `p` - pause or resume sampling\n"
+    txt += "- `L` - toggle compact layout\n"
+    txt += "- `D` / `B` / `T` - toggle CPU details, bars, or totals\n"
+    txt += "- `C` - cycle theme\n"
+    txt += "- `F6` / `F7` - save or load settings\n"
+    txt += "- `F8` - select/copy mode (drag to copy)\n\n"
+    txt += "## Network, system, and I/O\n\n"
+    txt += "- `i` - set network interface\n"
+    txt += "- `I` - cycle network interface\n"
+    txt += "- `g` - toggle log/linear network scale\n"
+    txt += "- `R` - reset network peak and history\n"
+    txt += "- `7` - hardware, sensors, battery, GPU, filesystem diagnostics\n"
+    txt += "- `8` - disk I/O throughput and IOPS\n"
+    txt += "- `v` - SMART details for selected disk\n\n"
+    txt += "## Mouse\n\n"
+    txt += "- Click menu items and sortable table headers\n"
+    txt += "- Mouse wheel scrolls tables and scrollable views\n"
+    return txt
+end
+def open_help()
+    @help_visible = true
+    rt::set(help_modal, map(.hidden false))
+    rt::focus(help_view)
+    rt::render()
+end
+
+def close_help()
+    @help_visible = false
+    rt::set(help_modal, map(.hidden true))
+    focus_page(tab_index)
+    rt::render()
+end
+
 def main_menu_items()
     view_items = [
         map(.label "&Overview", .command "view_overview", .shortcut "1"),
@@ -2505,9 +2567,7 @@ def run_menu_command(cmd)
         tname = cmd[6:]
         on tname in theme_names do apply_theme(tname)
     is "help"
-        @help_visible = true
-        rt::set(help_modal, map(.hidden false))
-        rt::render()
+        open_help()
     is "quit"
         @quit = true
     endcase
@@ -2664,12 +2724,12 @@ def layout_ui()
         rt::set(net_tx_lin_chart, map(.hidden false))
     endif
 
-    mw = 68
-    on cols - 8 < mw do mw = cols - 8
+    mw = 76
+    on cols - 6 < mw do mw = cols - 6
     on mw < 24 do mw = 24
-    mh = 18
+    mh = 22
     on rows - 4 < mh do mh = rows - 4
-    on mh < 6 do mh = 6
+    on mh < 8 do mh = 8
     mx = (cols - mw) / 2 + 1
     on mx < 1 do mx = 1
     my = (rows - mh) / 2 + 1
@@ -3638,30 +3698,21 @@ try
     ))
 
     help_modal = add_widget(0, "modal", map(
-        .x 12, .y 4, .width 68, .height 20,
+        .x 12, .y 4, .width 76, .height 22,
         .title "Help",
         .layout "vertical",
         .padding 1,
         .spacing 0,
         .hidden true
     ))
+    help_view = rt::from_md(help_markdown_text())
+    rt::set(help_view, map(.expand true))
+    rt::add(help_modal, help_view)
     add_widget(help_modal, "label", map(
-        .text "Key controls / menus\n" +
-              "  1-8 views  F10 opens/closes the menu bar\n" +
-              "  8 I/O: throughput/IOPS; v opens detailed SMART view\n" +
-              "  7 System: hardware, sensors, battery, GPU, files diagnostics\n" +
-              "  Alt+V View  Alt+N Network  Alt+P Processes\n" +
-              "  Alt+O Options  Alt+H Help  (or click menubar)\n" +
-              "  q quit  p pause  h help  r refresh  Ctrl-L redraw\n" +
-              "  t interval prompt  i interface prompt  I cycle iface\n" +
-              "  g network log/linear  R reset network peak/history\n" +
-              "  f / cmd filter  u user  U clear user  ! invert  F clear\n" +
-              "  s sort  S reverse  H threads  F5 tree  n nice  a affinity\n" +
-              "  tree: Left/Right fold  +/- all  e details  F6/F7 save/load\n" +
-              "  click headers to sort  mouse wheel scrolls tables\n" +
-              "  D / B / T CPU details / bars / totals\n" +
-              "  latency row: frame time, 30-frame avg, slip over period\n" +
-              "  F8 select/copy  L compact  C theme  Ctrl-C quit"
+        .height 1,
+        .expand false,
+        .style_role "muted",
+        .text "Up/Down PgUp/PgDn scroll - Esc/h close"
     ))
 
     prompt_modal = add_widget(0, "modal", map(
@@ -3798,6 +3849,7 @@ try
                 pct = 0f
                 dact = map()
                 dact_total = 0f
+                dtot = 0f
                 if has_cpu_prev and key(ref prev_cpu, core)
                     pv = prev_cpu[core]
                     dtot = ctot - pv["total"]
@@ -3842,17 +3894,19 @@ try
                     endif
                     order = ["user", "system", "iowait", "irq", "softirq", "steal", "guest"]
                     pcts = []
+                    dact_pct_total = 0f
                     for n_idx = 0 to order.len - 1
                         nm = order[n_idx]
                         if key(ref dact, nm)
                             dv = dact[nm].as_float
                             pv_pct = 0f
-                            on dact_total > 0f do pv_pct = 100f * dv / dact_total
+                            on dtot > 0f do pv_pct = 100f * dv / dtot
                             pcts = pcts.append(pv_pct)
+                            dact_pct_total += pv_pct
                             if tab_index == 1
                                 rt::set(cpu_detail_act_labels[i][n_idx], map(
                                     .hidden false,
-                                    .text act_abbrev(nm) + format("%3.0f", dv)
+                                    .text act_abbrev(nm) + format("%3.0f", pv_pct)
                                 ))
                             endif
                         else
@@ -3866,7 +3920,7 @@ try
                         endif
                     endfor
                     core_activity_pcts[i] = pcts
-                    on tab_index == 1 do rt::set(cpu_detail_totals[i], map(.text format("%6.0f", dact_total)))
+                    on tab_index == 1 do rt::set(cpu_detail_totals[i], map(.text format("%5.0f%%", dact_pct_total)))
                 endif
             endfor
             if has_cpu_prev and sum_total > 0f
@@ -4757,10 +4811,18 @@ try
             endif
 
             if help_visible and kind != "resize"
-                help_visible = false
-                rt::set(help_modal, map(.hidden true))
-                focus_page(tab_index)
-                rt::render()
+                if kind == "key"
+                    k = ev["key"]
+                    hclose = k == "escape"
+                    if k == "char"
+                        hch = ev["ch"].as_string
+                        hclose = hch == "h" or hch == "q"
+                    endif
+                    if hclose
+                        close_help()
+                        continue
+                    endif
+                endif
                 continue
             endif
 
@@ -5041,9 +5103,7 @@ try
                     is "C"
                         run_menu_command("theme_cycle")
                     is "h"
-                        help_visible = true
-                        rt::set(help_modal, map(.hidden false))
-                        rt::render()
+                        open_help()
                     endcase
                 endcase
             else if kind == "change" and ev["widget"] == filter_input

@@ -278,6 +278,21 @@ func buildRtuiLib() {
 			return true, nil
 		},
 
+		"from_md": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("from_md", args, 1, "1", "string"); !ok {
+				return nil, err
+			}
+			id, err := rtuiSessionCreateWidget("markdown")
+			if err != nil {
+				return nil, err
+			}
+			if err := rtuiSessionSetWidget(id, map[string]any{"text": args[0].(string)}); err != nil {
+				_ = rtuiSessionRemoveWidget(id)
+				return nil, err
+			}
+			return id, nil
+		},
+
 		"theme_from_tui": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 			if ok, err := expect_args("theme_from_tui", args, 2, "1", "map", "2", "map", "map"); !ok {
 				return nil, err
@@ -407,6 +422,10 @@ func buildRtuiLib() {
 		"append": {
 			in: "handle,value", out: "bool",
 			action: "Append an item to a list-like widget, a row to a table, text to an input/text area, or a line to a log viewer.",
+		},
+		"from_md": {
+			in: "markdown", out: "handle",
+			action: "Create a scrollable RTUI markdown widget from markdown text; attach it with rt::add and configure it with rt::set.",
 		},
 		"theme_from_tui": {
 			in: "tui_style_map[,base_theme_map]", out: "map",

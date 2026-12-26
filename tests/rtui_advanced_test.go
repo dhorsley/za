@@ -1470,3 +1470,69 @@ func TestRTUIMenuBarPathHighlightVsCurrentCursorStyles(t *testing.T) {
 		t.Fatalf("current menu cursor row did not use focused style: %q", out)
 	}
 }
+
+func TestRTUIMarkdownFromMDWidget(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	fn, ok := stdCategoryLocalFunctions["rt"]["from_md"]
+	if !ok {
+		t.Fatal("rt::from_md not registered")
+	}
+	md := "# Help\n\nUse **bold**, *italic* and `code`.\n\n- alpha\n- beta\n\n> quoted\n\n```sh\necho hi\n```"
+	rawID, err := fn("", 0, nil, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := rawID.(int)
+	if err := rtuiSessionSetWidget(handle, map[string]any{
+		"x": 1, "y": 1, "width": 38, "height": 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, handle); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := rtuiSessionFocus(handle); err != nil || !ok {
+		t.Fatalf("focus markdown: %v %v", ok, err)
+	}
+	fake.writes = nil
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(fake.writes, "")
+	for _, want := range []string{"Help", "bold", "alpha", "echo hi"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("markdown render missing %q: %q", want, out)
+		}
+	}
+	for _, raw := range []string{"**bold**", "```sh", "- alpha"} {
+		if strings.Contains(out, raw) {
+			t.Fatalf("markdown render leaked raw syntax %q: %q", raw, out)
+		}
+	}
+	if err := rtuiSessionSetWidget(handle, map[string]any{"height": 6}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0) // drain queued focus event
+	fake.feedInput("\x1b[B")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "scroll" {
+		t.Fatalf("markdown down scroll = %#v, %v", ev, err)
+	}
+	got, err := rtuiSessionGetWidget(handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc, _ := got["scroll"].(int); sc == 0 {
+		t.Fatalf("markdown scroll did not advance: %#v", got["scroll"])
+	}
+}

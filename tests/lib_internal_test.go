@@ -157,7 +157,7 @@ func TestNamespaceFunctionMetadataAndFuncs(t *testing.T) {
 		"open", "close", "size", "clear", "put", "render", "invalidate",
 		"color_rgb", "color_index", "theme_default", "theme_set", "theme_get",
 		"create", "set", "get", "add", "remove", "poll", "focus", "focused",
-		"post", "submit", "append", "theme_from_tui", "suspend", "resume",
+		"post", "submit", "append", "from_md", "theme_from_tui", "suspend", "resume",
 	}
 	infos := sortedStdNamespaceFunctions()
 	if len(infos) != len(expected) {
@@ -338,7 +338,7 @@ func TestFuncCategoriesContainsBareNamespaceNames(t *testing.T) {
 
 	expected := []string{
 		"add", "append", "clear", "close", "color_index", "color_rgb", "create",
-		"focus", "focused", "get", "invalidate", "open", "poll", "post", "put",
+		"focus", "focused", "from_md", "get", "invalidate", "open", "poll", "post", "put",
 		"remove", "render", "resume", "set", "size", "submit", "suspend",
 		"theme_default", "theme_from_tui", "theme_get", "theme_set",
 	}

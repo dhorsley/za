@@ -3320,7 +3320,13 @@ placeholders. Failed updates leave the active theme unchanged.</p>
 <code>tabs</code>, <code>split_pane</code>, <code>modal</code>,
 <code>tree</code>, <code>grid</code>, <code>dock</code>,
 <code>file_selector</code>, <code>fuzzy_selector</code>,
-<code>command_palette</code>, or <code>chart</code>; returns handle</td>
+<code>command_palette</code>, <code>chart</code>, or
+<code>markdown</code>; returns handle</td>
+</tr>
+<tr>
+<td><code>rt::from_md(markdown)</code></td>
+<td>Create a scrollable <code>markdown</code> widget from Markdown text
+and return its handle</td>
 </tr>
 <tr>
 <td><code>rt::set(handle, options)</code></td>
@@ -3394,15 +3400,16 @@ defaults to absolute layout, and panels draw a border by default.</p>
 <code>text_input</code>), <code>text_area</code> (aliases
 <code>textarea</code>, <code>multiline</code>), <code>table</code>,
 <code>menu</code>, <code>dropdown</code>, <code>log_view</code> (alias
-<code>log</code>), <code>scroll_view</code> (alias <code>scroll</code>),
-<code>tabs</code> (alias <code>tab</code>), <code>tree</code>, and
-<code>split_pane</code> (alias <code>split</code>) containers. They are
-focusable by default (except containers where noted) and support
-<code>checked</code> (boolean), <code>items</code> (array), and
-<code>selected</code> (zero-based index) options. <code>rt::get()</code>
-includes these values plus <code>focused</code>,
-<code>allocated_x</code>, <code>allocated_y</code>,
-<code>allocated_width</code>, and <code>allocated_height</code>.</p>
+<code>log</code>), <code>markdown</code>, <code>scroll_view</code>
+(alias <code>scroll</code>), <code>tabs</code> (alias <code>tab</code>),
+<code>tree</code>, and <code>split_pane</code> (alias
+<code>split</code>) containers. They are focusable by default (except
+containers where noted) and support <code>checked</code> (boolean),
+<code>items</code> (array), and <code>selected</code> (zero-based index)
+options. <code>rt::get()</code> includes these values plus
+<code>focused</code>, <code>allocated_x</code>,
+<code>allocated_y</code>, <code>allocated_width</code>, and
+<code>allocated_height</code>.</p>
 <h4 id="text-entry-and-status-widgets">Text entry and status
 widgets</h4>
 <ul>
@@ -3508,6 +3515,14 @@ and scroll when long. Events: <code>open</code> (<code>widget</code>,
 <li><code>log_view</code>: <code>items</code> rendered as log lines;
 follows the tail by default (<code>follow</code> true), with
 Up/Down/PageUp/PageDown/Home/End and wheel scrolling.</li>
+<li><code>markdown</code>: renders Markdown text using RTUI theme roles
+with word wrapping. Supports headings, paragraphs,
+bold/italic/strikethrough, inline code, links/images, bullet and ordered
+lists, blockquotes, fenced code blocks, and horizontal rules.
+Up/Down/PageUp/PageDown/Home/End and mouse wheel scroll the rendered
+content; <code>rt::from_md(markdown)</code> is a convenience that
+creates and populates this widget. Legacy <code>md2ansi()</code> and
+RTUI markdown share the same parser with separate output backends.</li>
 <li><code>scroll_view</code>: vertically lays out children in a
 scrollable viewport with <code>scroll</code>/<code>scroll_max</code>,
 wheel/PageUp/PageDown/Home/End scrolling, and a scrollbar using
@@ -5374,7 +5389,7 @@ umask, user_add, user_del, user_info, user_list, username</p>
 <p>These functions are namespace-local and are called with the
 <code>rt::</code> prefix.</p>
 <p>rt::add, rt::append, rt::clear, rt::close, rt::color_index,
-rt::color_rgb, rt::create, rt::focus, rt::focused, rt::get,
+rt::color_rgb, rt::create, rt::from_md, rt::focus, rt::focused, rt::get,
 rt::invalidate, rt::open, rt::poll, rt::post, rt::put, rt::remove,
 rt::render, rt::resume, rt::set, rt::size, rt::submit, rt::suspend,
 rt::theme_default, rt::theme_from_tui, rt::theme_get, rt::theme_set</p>

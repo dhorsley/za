@@ -223,6 +223,9 @@ func newRTUIWidget(id int, kind string) *rtuiWidget {
 		w.layout = ""
 		w.chartMode = "bar"
 		w.fillRole = "progress_fill"
+	case "markdown":
+		w.layout = ""
+		w.focusable = true
 	}
 	return w
 }
@@ -440,6 +443,8 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 				w.scrollX = 0
 			} else if w.kind == "fuzzy_selector" || w.kind == "command_palette" {
 				w.selected = 0
+				w.scroll = 0
+			} else if w.kind == "markdown" {
 				w.scroll = 0
 			}
 		}
@@ -1130,6 +1135,12 @@ func rtuiPreferredWidth(w *rtuiWidget) int {
 			width = w.minWidth
 		}
 		return width
+	case "markdown":
+		width := 40
+		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
 	case "scroll_view", "split_pane", "modal", "grid", "dock":
 		if w.minWidth > 0 {
 			return w.minWidth
@@ -1233,6 +1244,15 @@ func rtuiPreferredHeight(w *rtuiWidget) int {
 	case "chart":
 		height := 5
 		if w.chartMode == "sparkline" {
+			height = 1
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "markdown":
+		height := len(rtuiMarkdownLines(w.text, 40))
+		if height < 1 {
 			height = 1
 		}
 		if height < w.minHeight {
@@ -1804,6 +1824,299 @@ func (r *rtuiRenderer) drawProgressWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 	}
 }
 
+type rtuiMarkdownSpan struct {
+	Text string
+	Role string
+	Attr uint16
+}
+
+type rtuiMarkdownLine struct {
+	Spans []rtuiMarkdownSpan
+	Width int
+}
+
+type rtuiMarkdownWord struct {
+	Text        string
+	Role        string
+	Attr        uint16
+	SpaceBefore bool
+}
+
+func rtuiMarkdownSpanStyle(sp mdSpan, defaultRole string, forceAttr uint16) (string, uint16) {
+	role := defaultRole
+	attr := forceAttr
+	if sp.Bold {
+		attr |= rtuiAttrBold
+	}
+	if sp.Italic {
+		attr |= rtuiAttrItalic
+	}
+	if sp.Strike {
+		attr |= rtuiAttrCrossed
+	}
+	if sp.Underline {
+		attr |= rtuiAttrUnderline
+	}
+	if sp.Dim {
+		attr |= rtuiAttrDim
+	}
+	if sp.Code {
+		role = "input"
+	}
+	if sp.Link != "" {
+		if sp.Image {
+			role = "muted"
+			attr |= rtuiAttrItalic
+		} else {
+			role = "accent"
+			attr |= rtuiAttrUnderline
+		}
+	}
+	return role, attr
+}
+
+func rtuiMarkdownWords(spans []mdSpan, defaultRole string, forceAttr uint16) []rtuiMarkdownWord {
+	words := make([]rtuiMarkdownWord, 0)
+	pendingSpace := false
+	hasWord := false
+	for _, sp := range spans {
+		role, attr := rtuiMarkdownSpanStyle(sp, defaultRole, forceAttr)
+		text := sp.Text
+		start := -1
+		flushWord := func(end int) {
+			if start < 0 || end <= start {
+				start = -1
+				return
+			}
+			words = append(words, rtuiMarkdownWord{Text: text[start:end], Role: role, Attr: attr, SpaceBefore: pendingSpace && hasWord})
+			pendingSpace = false
+			hasWord = true
+			start = -1
+		}
+		for i, r := range text {
+			if unicode.IsSpace(r) {
+				flushWord(i)
+				if hasWord {
+					pendingSpace = true
+				}
+				continue
+			}
+			if start < 0 {
+				start = i
+			}
+		}
+		flushWord(len(text))
+	}
+	return words
+}
+
+func rtuiMarkdownAppendSpan(line *rtuiMarkdownLine, text, role string, attr uint16) {
+	if text == "" {
+		return
+	}
+	if n := len(line.Spans); n > 0 && line.Spans[n-1].Role == role && line.Spans[n-1].Attr == attr {
+		line.Spans[n-1].Text += text
+	} else {
+		line.Spans = append(line.Spans, rtuiMarkdownSpan{Text: text, Role: role, Attr: attr})
+	}
+	line.Width += rtuiLineDisplayWidth(text)
+}
+
+func rtuiMarkdownNewLine(prefix, prefixRole string) rtuiMarkdownLine {
+	line := rtuiMarkdownLine{}
+	if prefix != "" {
+		rtuiMarkdownAppendSpan(&line, prefix, prefixRole, 0)
+	}
+	return line
+}
+
+func rtuiMarkdownWrapWords(words []rtuiMarkdownWord, prefix, contPrefix, prefixRole string, width int) []rtuiMarkdownLine {
+	if width < 1 {
+		width = 1
+	}
+	lines := make([]rtuiMarkdownLine, 0)
+	line := rtuiMarkdownNewLine(prefix, prefixRole)
+	hasWord := false
+	flush := func() {
+		lines = append(lines, line)
+		line = rtuiMarkdownNewLine(contPrefix, prefixRole)
+		hasWord = false
+	}
+	appendWord := func(txt, role string, attr uint16) {
+		rtuiMarkdownAppendSpan(&line, txt, role, attr)
+		hasWord = true
+	}
+	for _, w := range words {
+		if w.Text == "" {
+			continue
+		}
+		wordW := rtuiLineDisplayWidth(w.Text)
+		if hasWord {
+			gap := 0
+			if w.SpaceBefore {
+				gap = 1
+			}
+			if line.Width+gap+wordW <= width {
+				if gap == 1 {
+					rtuiMarkdownAppendSpan(&line, " ", "", 0)
+				}
+				appendWord(w.Text, w.Role, w.Attr)
+				continue
+			}
+			flush()
+		}
+		if line.Width+wordW <= width {
+			appendWord(w.Text, w.Role, w.Attr)
+			continue
+		}
+		// Word is longer than the remaining line: split at grapheme clusters.
+		clusters := rtuiLineClusters(w.Text)
+		var chunk strings.Builder
+		chunkW := 0
+		partW := 0
+		for _, c := range clusters {
+			if chunk.Len() > 0 && line.Width+chunkW+c.width > width {
+				appendWord(chunk.String(), w.Role, w.Attr)
+				chunk.Reset()
+				chunkW = 0
+				flush()
+			}
+			if line.Width+chunkW+c.width > width && chunk.Len() == 0 && line.Width > 0 {
+				flush()
+			}
+			chunk.WriteString(c.text)
+			chunkW += c.width
+			partW += c.width
+		}
+		if chunk.Len() > 0 {
+			appendWord(chunk.String(), w.Role, w.Attr)
+			_ = partW
+		}
+	}
+	if hasWord || len(lines) == 0 {
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func rtuiMarkdownHeadingStyle(level int) (string, uint16) {
+	switch level {
+	case 1:
+		return "panel_title", rtuiAttrBold
+	case 2:
+		return "accent", rtuiAttrBold
+	case 3:
+		return "warning", rtuiAttrBold
+	default:
+		return "muted", rtuiAttrBold
+	}
+}
+
+func rtuiMarkdownListPrefix(item mdListItem) (string, string) {
+	if item.Ordered {
+		marker := strings.TrimSpace(item.Marker)
+		if marker == "" {
+			marker = "1."
+		}
+		prefix := marker + " "
+		return prefix, strings.Repeat(" ", rtuiLineDisplayWidth(prefix))
+	}
+	return "• ", "  "
+}
+
+func rtuiMarkdownLines(markdown string, width int) []rtuiMarkdownLine {
+	blocks := parseMarkdownDocument(markdown)
+	lines := make([]rtuiMarkdownLine, 0)
+	for _, block := range blocks {
+		switch block.Kind {
+		case mdBlockBlank:
+			lines = append(lines, rtuiMarkdownLine{})
+		case mdBlockParagraph:
+			words := rtuiMarkdownWords(block.Spans, "", 0)
+			lines = append(lines, rtuiMarkdownWrapWords(words, "", "", "", width)...)
+		case mdBlockHeading:
+			role, attr := rtuiMarkdownHeadingStyle(block.Level)
+			words := rtuiMarkdownWords(block.Spans, role, attr)
+			lines = append(lines, rtuiMarkdownWrapWords(words, "", "", "", width)...)
+		case mdBlockCode:
+			if len(block.Lines) == 0 {
+				lines = append(lines, rtuiMarkdownLine{})
+				continue
+			}
+			for _, codeLine := range block.Lines {
+				line := rtuiMarkdownLine{}
+				if codeLine != "" {
+					rtuiMarkdownAppendSpan(&line, "  "+codeLine, "input", 0)
+				}
+				lines = append(lines, line)
+			}
+		case mdBlockRule:
+			hrWidth := width
+			if hrWidth < 3 {
+				hrWidth = 3
+			}
+			if hrWidth > 120 {
+				hrWidth = 120
+			}
+			line := rtuiMarkdownLine{}
+			rtuiMarkdownAppendSpan(&line, strings.Repeat("─", hrWidth), "muted", 0)
+			lines = append(lines, line)
+		case mdBlockList:
+			for _, item := range block.Items {
+				prefix, cont := rtuiMarkdownListPrefix(item)
+				words := rtuiMarkdownWords(item.Spans, "", 0)
+				lines = append(lines, rtuiMarkdownWrapWords(words, prefix, cont, "muted", width)...)
+			}
+		case mdBlockQuote:
+			for _, spans := range block.QuoteLines {
+				words := rtuiMarkdownWords(spans, "muted", 0)
+				lines = append(lines, rtuiMarkdownWrapWords(words, "│ ", "  ", "muted", width)...)
+			}
+		}
+	}
+	return lines
+}
+
+func (r *rtuiRenderer) drawMarkdownWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		w.scrollMax = 0
+		return
+	}
+	lines := rtuiMarkdownLines(w.text, content.w)
+	w.scrollMax = len(lines) - content.h
+	if w.scrollMax < 0 {
+		w.scrollMax = 0
+	}
+	if w.scroll < 0 {
+		w.scroll = 0
+	}
+	if w.scroll > w.scrollMax {
+		w.scroll = w.scrollMax
+	}
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	for row := 0; row < content.h && w.scroll+row < len(lines); row++ {
+		line := lines[w.scroll+row]
+		x := content.x
+		for _, sp := range line.Spans {
+			role := sp.Role
+			if role == "" {
+				role = baseRole
+			}
+			style := theme.widgetStyle(w, role)
+			style.attr |= sp.Attr
+			r.putStyledTextClip(content.y+row, x, sp.Text, style, content.x, content.y+row, content.w, 1)
+			x += rtuiLineDisplayWidth(sp.Text)
+			if x >= content.x+content.w {
+				break
+			}
+		}
+	}
+}
+
 func (r *rtuiRenderer) drawWidgetTree(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
 	if w == nil || w.hidden {
 		return
@@ -1838,7 +2151,7 @@ func (r *rtuiRenderer) drawWidgetTree(w *rtuiWidget, theme *rtuiTheme, clip rtui
 		r.drawCheckboxWidget(w, theme, nodeClip)
 	case "radio_group", "select_list":
 		r.drawListChoiceWidget(w, theme, nodeClip)
-	case "input", "status_bar", "table", "menu", "dropdown", "log_view", "text_area", "tree":
+	case "input", "status_bar", "table", "menu", "dropdown", "log_view", "text_area", "tree", "markdown":
 		r.drawAdvancedLeafWidget(w, theme, nodeClip)
 	case "file_selector", "fuzzy_selector", "command_palette", "chart":
 		r.drawStage7LeafWidget(w, theme, nodeClip)
@@ -1984,7 +2297,7 @@ func rtuiNormalizeWidgetKind(kind string) (string, bool) {
 	switch kind {
 	case "label", "panel", "container", "spacer", "progress", "button", "checkbox", "radio_group", "select_list",
 		"input", "status_bar", "text_area", "table", "menu", "dropdown", "menubar", "log_view", "scroll_view", "tabs", "split_pane", "modal", "tree",
-		"grid", "dock", "file_selector", "fuzzy_selector", "command_palette", "chart":
+		"grid", "dock", "file_selector", "fuzzy_selector", "command_palette", "chart", "markdown":
 		return kind, true
 	case "radio":
 		return "radio_group", true
@@ -4685,6 +4998,8 @@ func (r *rtuiRenderer) drawAdvancedLeafWidget(w *rtuiWidget, theme *rtuiTheme, c
 		r.drawTextAreaWidget(w, theme, clip)
 	case "tree":
 		r.drawTreeWidget(w, theme, clip)
+	case "markdown":
+		r.drawMarkdownWidget(w, theme, clip)
 	}
 }
 

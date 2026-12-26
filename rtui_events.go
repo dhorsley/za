@@ -1632,6 +1632,34 @@ func (s *rtuiSession) handleLogScrollLocked(w *rtuiWidget, delta int, absolute b
 	return map[string]any{"type": "scroll", "widget": w.id, "scroll": w.scroll, "follow": w.follow}, true
 }
 
+func (s *rtuiSession) handleMarkdownScrollLocked(w *rtuiWidget, delta int, absolute bool) (map[string]any, bool) {
+	content := w.contentRect(s.theme)
+	maxScroll := 0
+	if content.w > 0 && content.h > 0 {
+		lines := rtuiMarkdownLines(w.text, content.w)
+		maxScroll = len(lines) - content.h
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+	}
+	old := w.scroll
+	if absolute {
+		w.scroll = delta
+	} else {
+		w.scroll += delta
+	}
+	if w.scroll < 0 {
+		w.scroll = 0
+	}
+	if w.scroll > maxScroll {
+		w.scroll = maxScroll
+	}
+	if w.scroll != old {
+		s.renderDirty = true
+	}
+	return map[string]any{"type": "scroll", "widget": w.id, "scroll": w.scroll}, true
+}
+
 func (s *rtuiSession) handleAdvancedKeyLocked(w *rtuiWidget, ev map[string]any, key, ch string, space bool) (map[string]any, bool) {
 	switch w.kind {
 	case "file_selector", "fuzzy_selector", "command_palette":
@@ -1752,6 +1780,26 @@ func (s *rtuiSession) handleAdvancedKeyLocked(w *rtuiWidget, ev map[string]any, 
 			}
 			return ev, true
 		}
+	case "markdown":
+		content := w.contentRect(s.theme)
+		page := content.h
+		if page < 1 {
+			page = 1
+		}
+		switch key {
+		case "up":
+			return s.handleMarkdownScrollLocked(w, -1, false)
+		case "down":
+			return s.handleMarkdownScrollLocked(w, 1, false)
+		case "page_up":
+			return s.handleMarkdownScrollLocked(w, -page, false)
+		case "page_down":
+			return s.handleMarkdownScrollLocked(w, page, false)
+		case "home":
+			return s.handleMarkdownScrollLocked(w, 0, true)
+		case "end":
+			return s.handleMarkdownScrollLocked(w, 1<<30, false)
+		}
 	}
 	if (key == "page_up" || key == "page_down") && w.kind != "tabs" && w.kind != "table" && w.kind != "log_view" {
 		if sv := s.scrollAncestorLocked(w.parent); sv != nil {
@@ -1835,6 +1883,9 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		}
 		if hit.kind == "log_view" {
 			return s.handleLogScrollLocked(hit, delta, false)
+		}
+		if hit.kind == "markdown" {
+			return s.handleMarkdownScrollLocked(hit, delta, false)
 		}
 		if hit.kind == "table" {
 			n := rtuiTableVisibleRowCount(hit)
@@ -2015,6 +2066,16 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 			return s.handleLogScrollLocked(hit, -page, false)
 		}
 		return s.handleLogScrollLocked(hit, page, false)
+	case "markdown":
+		content := hit.contentRect(s.theme)
+		page := content.h
+		if page < 1 {
+			page = 1
+		}
+		if y < content.y+content.h/2 {
+			return s.handleMarkdownScrollLocked(hit, -page, false)
+		}
+		return s.handleMarkdownScrollLocked(hit, page, false)
 	case "scroll_view":
 		content := hit.contentRect(s.theme)
 		if y < content.y+content.h/2 {

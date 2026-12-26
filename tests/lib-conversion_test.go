@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -213,5 +214,94 @@ func TestUrlRoundTrip(t *testing.T) {
 		if decoded.(string) != original {
 			t.Errorf("round-trip failed for %q: got %q", original, decoded.(string))
 		}
+	}
+}
+
+func TestMarkdownLegacyBackend(t *testing.T) {
+	if got := md2ansi("# Hello"); got != "[#fblue][#bold]Hello[#boff][#-]" {
+		t.Fatalf("md2ansi heading = %q", got)
+	}
+	if got := md2ansi("plain **bold** __b__ *i* _it_ ~~s~~ `c` ^up^ ~sub~"); got != "plain [#fgreen]bold[#-] [#fgreen]b[#-] [#i1]i[#i0] [#i1]it[#i0] [#crossed]s[#-] [#1]c[#-] [#underline]up[#-] [#dim]sub[#-]" {
+		t.Fatalf("md2ansi inline = %q", got)
+	}
+	if got := md2ansi("before\n\n- one\n- **two**\n\n> quote"); got != "before\n\n[#dim][#fred]- one[#-]\n[#dim][#fred]- [#fgreen]two[#-][#-]\n\n[#dim][#fred]> quote[#-]" {
+		t.Fatalf("md2ansi blocks = %q", got)
+	}
+	got, err := stdlib["md2ansi"]("", 0, nil, "# Hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.(string) != "\n[#fblue][#bold]Hello[#boff][#-]\n" {
+		t.Fatalf("stdlib md2ansi = %q", got.(string))
+	}
+}
+
+func TestMarkdownFrontendBlocks(t *testing.T) {
+	src := "# Title\n\nParagraph with **bold**, *italic* and `code`.\n\n- one\n- two\n\n> quoted **text**\n\n```go\nx := 1\n```"
+	blocks := parseMarkdownDocument(src)
+	kinds := []mdBlockKind{}
+	for _, b := range blocks {
+		kinds = append(kinds, b.Kind)
+	}
+	if len(blocks) < 7 {
+		t.Fatalf("blocks = %#v", kinds)
+	}
+	if blocks[0].Kind != mdBlockHeading || blocks[0].Level != 1 {
+		t.Fatalf("first block not heading: %#v", blocks[0])
+	}
+	if blocks[2].Kind != mdBlockParagraph {
+		t.Fatalf("paragraph block = %#v", blocks[2])
+	}
+	foundList := false
+	foundQuote := false
+	foundCode := false
+	for _, b := range blocks {
+		if b.Kind == mdBlockList && len(b.Items) == 2 && !b.Ordered {
+			foundList = true
+		}
+		if b.Kind == mdBlockQuote && len(b.QuoteLines) == 1 {
+			foundQuote = true
+			hasBold := false
+			for _, sp := range b.QuoteLines[0] {
+				if sp.Bold {
+					hasBold = true
+				}
+			}
+			if !hasBold {
+				t.Fatalf("quote lost bold span: %#v", b.QuoteLines[0])
+			}
+		}
+		if b.Kind == mdBlockCode && b.Info == "go" && len(b.Lines) == 1 && b.Lines[0] == "x := 1" {
+			foundCode = true
+		}
+	}
+	if !foundList || !foundQuote || !foundCode {
+		t.Fatalf("missing blocks: list=%v quote=%v code=%v", foundList, foundQuote, foundCode)
+	}
+	lines := rtuiMarkdownLines("This is a **wrapped bold** paragraph with *italic* and `code`.", 12)
+	if len(lines) < 2 {
+		t.Fatalf("expected wrapped lines, got %#v", lines)
+	}
+	for _, line := range lines {
+		if line.Width > 12 {
+			t.Fatalf("line exceeded width: %#v", line)
+		}
+	}
+	foundBold, foundItalic, foundCode := false, false, false
+	for _, line := range lines {
+		for _, sp := range line.Spans {
+			if sp.Attr&rtuiAttrBold != 0 && strings.Contains(sp.Text, "bold") {
+				foundBold = true
+			}
+			if sp.Attr&rtuiAttrItalic != 0 {
+				foundItalic = true
+			}
+			if sp.Role == "input" {
+				foundCode = true
+			}
+		}
+	}
+	if !foundBold || !foundItalic || !foundCode {
+		t.Fatalf("missing inline styles: bold=%v italic=%v code=%v lines=%#v", foundBold, foundItalic, foundCode, lines)
 	}
 }

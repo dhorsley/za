@@ -3376,7 +3376,8 @@ leave the active theme unchanged.
 
 | Function | Description |
 | --- | --- |
-| `rt::create(type)` | Create a widget: `label`, `panel`, `container`, `spacer`, `progress`, `button`, `checkbox`, `radio_group`, `select_list`, `input`, `status_bar`, `text_area`, `table`, `menu`, `dropdown`, `menubar` (alias `menu_bar`), `log_view`, `scroll_view`, `tabs`, `split_pane`, `modal`, `tree`, `grid`, `dock`, `file_selector`, `fuzzy_selector`, `command_palette`, or `chart`; returns handle |
+| `rt::create(type)` | Create a widget: `label`, `panel`, `container`, `spacer`, `progress`, `button`, `checkbox`, `radio_group`, `select_list`, `input`, `status_bar`, `text_area`, `table`, `menu`, `dropdown`, `menubar` (alias `menu_bar`), `log_view`, `scroll_view`, `tabs`, `split_pane`, `modal`, `tree`, `grid`, `dock`, `file_selector`, `fuzzy_selector`, `command_palette`, `chart`, or `markdown`; returns handle |
+| `rt::from_md(markdown)` | Create a scrollable `markdown` widget from Markdown text and return its handle |
 | `rt::set(handle, options)` | Validate and merge widget options; handle `0` is the root |
 | `rt::get(handle)` | Return normalized options plus last computed allocation geometry |
 | `rt::add(parent, child)` | Attach a widget under root `0` or another widget; cycles are rejected |
@@ -3405,8 +3406,9 @@ absolute layout, and panels draw a border by default.
 Interactive widget kinds are `button`, `checkbox`, `radio_group` (alias
 `radio`), `select_list` (aliases `select`, `list`), `input` (alias
 `text_input`), `text_area` (aliases `textarea`, `multiline`), `table`,
-`menu`, `dropdown`, `log_view` (alias `log`), `scroll_view` (alias `scroll`),
-`tabs` (alias `tab`), `tree`, and `split_pane` (alias `split`) containers.
+`menu`, `dropdown`, `log_view` (alias `log`), `markdown`, `scroll_view` (alias
+`scroll`), `tabs` (alias `tab`), `tree`, and `split_pane` (alias `split`)
+containers.
 They are focusable by default (except containers where noted) and support
 `checked` (boolean), `items` (array), and `selected` (zero-based index)
 options. `rt::get()` includes these values plus `focused`, `allocated_x`,
@@ -3490,6 +3492,13 @@ options. `rt::get()` includes these values plus `focused`, `allocated_x`,
   `checked`, `path`, `indices`).
 - `log_view`: `items` rendered as log lines; follows the tail by default
   (`follow` true), with Up/Down/PageUp/PageDown/Home/End and wheel scrolling.
+- `markdown`: renders Markdown text using RTUI theme roles with word wrapping.
+  Supports headings, paragraphs, bold/italic/strikethrough, inline code,
+  links/images, bullet and ordered lists, blockquotes, fenced code blocks, and
+  horizontal rules. Up/Down/PageUp/PageDown/Home/End and mouse wheel scroll the
+  rendered content; `rt::from_md(markdown)` is a convenience that creates and
+  populates this widget. Legacy `md2ansi()` and RTUI markdown share the same
+  parser with separate output backends.
 - `scroll_view`: vertically lays out children in a scrollable viewport with
   `scroll`/`scroll_max`, wheel/PageUp/PageDown/Home/End scrolling, and a
   scrollbar using `scrollbar_track`/`scrollbar_thumb` glyphs.
@@ -5401,7 +5410,7 @@ reg_filter, reg_match, reg_replace
 
 These functions are namespace-local and are called with the `rt::` prefix.
 
-rt::add, rt::append, rt::clear, rt::close, rt::color_index, rt::color_rgb, rt::create,
+rt::add, rt::append, rt::clear, rt::close, rt::color_index, rt::color_rgb, rt::create, rt::from_md,
 rt::focus, rt::focused, rt::get, rt::invalidate, rt::open, rt::poll, rt::post, rt::put,
 rt::remove, rt::render, rt::resume, rt::set, rt::size, rt::submit, rt::suspend,
 rt::theme_default, rt::theme_from_tui, rt::theme_get, rt::theme_set

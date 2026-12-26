@@ -158,6 +158,12 @@ language changes
       and highlighted menubar ancestor path rows use `selected`. The default
       theme uses distinct colors for `focused`, `selected`, and the text
       `cursor`, and theme role maps that omit `fg`/`bg` inherit the base colors.
+    - Split Markdown conversion into a shared parser plus backends. Legacy
+      `md2ansi()` keeps the existing `[#...]` tag output, while the new RTUI
+      backend powers `rt::from_md(markdown)` and a scrollable `markdown` widget
+      with theme-role styling, word wrapping, headings, inline emphasis/code/
+      links, lists, blockquotes, fenced code blocks, horizontal rules, and
+      keyboard/wheel scrolling.
     - Added asynchronous widget updates with coalescing and optional
       backpressure (`rt::submit`), application events (`rt::post`), event
       polling (`rt::poll`), focus control, and controlled terminal suspension
