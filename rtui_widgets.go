@@ -52,8 +52,16 @@ type rtuiWidget struct {
 	tileBreak          bool
 	tileRowHeight      int
 	tileRowWeight      float64
+	tileRowSpan        int
 	scrollable         bool
 	rowSpacing         int
+	floating           bool
+	floatX             int
+	floatY             int
+	floatWidth         int
+	floatHeight        int
+	floatZ             int
+	dockModifier       string
 	wrap               bool
 	ellipsis           bool
 	tabIndex           int
@@ -160,7 +168,10 @@ func newRTUIWidget(id int, kind string) *rtuiWidget {
 		orientation:   "horizontal",
 		format:        "percent",
 		moveModifier:  "alt",
+		dockModifier:  "ctrl",
 		movable:       true,
+		floatX:        1,
+		floatY:        1,
 		styleRole:     "base",
 		borderRole:    "panel_border",
 		titleRole:     "panel_title",
@@ -396,7 +407,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		} else {
 			w.y = n
 		}
-	case "width", "height", "min_width", "min_height", "max_width", "max_height", "spacing", "row_spacing", "tile_row_height", "tab_index":
+	case "width", "height", "min_width", "min_height", "max_width", "max_height", "spacing", "row_spacing", "tile_row_height", "tile_row_span", "float_x", "float_y", "float_width", "float_height", "float_z", "tab_index":
 		n, err := needInt()
 		if err != nil {
 			return err
@@ -423,6 +434,21 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.rowSpacing = n
 		case "tile_row_height":
 			w.tileRowHeight = n
+		case "tile_row_span":
+			if n < 1 {
+				return errors.New("option \"tile_row_span\" must be >= 1")
+			}
+			w.tileRowSpan = n
+		case "float_x":
+			w.floatX = n
+		case "float_y":
+			w.floatY = n
+		case "float_width":
+			w.floatWidth = n
+		case "float_height":
+			w.floatHeight = n
+		case "float_z":
+			w.floatZ = n
 		case "tab_index":
 			w.tabIndex = n
 		}
@@ -500,7 +526,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		}
 		w.expand = b
 		w.expandSet = true
-	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break":
+	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating":
 		b, err := needBool()
 		if err != nil {
 			return err
@@ -543,6 +569,8 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.scrollable = b
 		case "tile_break":
 			w.tileBreak = b
+		case "floating":
+			w.floating = b
 		}
 	case "border":
 		switch v := value.(type) {
@@ -611,6 +639,16 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			return errors.New("option \"move_modifier\" must be alt, ctrl, shift, or none")
 		}
 		w.moveModifier = s
+	case "dock_modifier":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s != "alt" && s != "ctrl" && s != "shift" && s != "none" {
+			return errors.New("option \"dock_modifier\" must be alt, ctrl, shift, or none")
+		}
+		w.dockModifier = s
 	case "path":
 		s, err := needString()
 		if err != nil {
@@ -2845,6 +2883,17 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 		"layout":           w.layout,
 		"spacing":          w.spacing,
 		"row_spacing":      w.rowSpacing,
+		"tile_break":       w.tileBreak,
+		"tile_row_height":  w.tileRowHeight,
+		"tile_row_weight":  w.tileRowWeight,
+		"tile_row_span":    w.tileRowSpan,
+		"floating":         w.floating,
+		"float_x":          w.floatX,
+		"float_y":          w.floatY,
+		"float_width":      w.floatWidth,
+		"float_height":     w.floatHeight,
+		"float_z":          w.floatZ,
+		"dock_modifier":    w.dockModifier,
 		"padding":          map[string]any{"top": w.padding.top, "right": w.padding.right, "bottom": w.padding.bottom, "left": w.padding.left},
 		"align":            w.align,
 		"valign":           w.valign,
@@ -5260,7 +5309,7 @@ func rtuiPanelRows(w *rtuiWidget) []rtuiTileRow {
 		return rows
 	}
 	for _, child := range w.children {
-		if child.hidden {
+		if child.hidden || child.floating {
 			continue
 		}
 		if len(rows) == 0 || child.tileBreak {
@@ -5284,10 +5333,10 @@ func rtuiPanelApplyRows(w *rtuiWidget, rows []rtuiTileRow) {
 	if w == nil {
 		return
 	}
-	hidden := []*rtuiWidget{}
+	nonTiled := []*rtuiWidget{}
 	for _, child := range w.children {
-		if child.hidden {
-			hidden = append(hidden, child)
+		if child.hidden || child.floating {
+			nonTiled = append(nonTiled, child)
 		}
 	}
 	children := []*rtuiWidget{}
@@ -5306,8 +5355,317 @@ func rtuiPanelApplyRows(w *rtuiWidget, rows []rtuiTileRow) {
 			children = append(children, child)
 		}
 	}
-	children = append(children, hidden...)
+	children = append(children, nonTiled...)
 	w.children = children
+}
+
+func rtuiPanelFloatingChildren(w *rtuiWidget) []*rtuiWidget {
+	out := []*rtuiWidget{}
+	if w == nil {
+		return out
+	}
+	for _, child := range w.children {
+		if child.hidden || !child.floating {
+			continue
+		}
+		out = append(out, child)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].floatZ == out[j].floatZ {
+			return out[i].id < out[j].id
+		}
+		return out[i].floatZ < out[j].floatZ
+	})
+	return out
+}
+
+func rtuiPanelNextFloatZ(area *rtuiWidget) int {
+	max := 0
+	if area != nil {
+		for _, child := range area.children {
+			if child.floating && !child.hidden && child.floatZ > max {
+				max = child.floatZ
+			}
+		}
+	}
+	return max + 1
+}
+
+func rtuiClampFloatRect(area, panel *rtuiWidget, theme *rtuiTheme, x, y, width, height int) (int, int, int, int) {
+	if area == nil || panel == nil || theme == nil {
+		return x, y, width, height
+	}
+	content := area.contentRect(theme)
+	if content.w <= 0 || content.h <= 0 {
+		return 1, 1, 1, 1
+	}
+	minW := panel.minWidth
+	if minW < 4 {
+		minW = 4
+	}
+	if minW > content.w {
+		minW = content.w
+	}
+	minH := panel.minHeight
+	if minH < 3 {
+		minH = 3
+	}
+	if minH > content.h {
+		minH = content.h
+	}
+	if width <= 0 {
+		width = content.w / 2
+		if width < minW {
+			width = minW
+		}
+	}
+	if height <= 0 {
+		height = content.h / 2
+		if height < minH {
+			height = minH
+		}
+	}
+	if width > content.w {
+		width = content.w
+	}
+	if height > content.h {
+		height = content.h
+	}
+	if width < minW {
+		width = minW
+	}
+	if height < minH {
+		height = minH
+	}
+	if x < 1 {
+		x = 1
+	}
+	if y < 1 {
+		y = 1
+	}
+	if x+width-1 > content.w {
+		x = content.w - width + 1
+	}
+	if y+height-1 > content.h {
+		y = content.h - height + 1
+	}
+	if x < 1 {
+		x = 1
+	}
+	if y < 1 {
+		y = 1
+	}
+	return x, y, width, height
+}
+
+func rtuiLayoutFloatingPanel(area, child *rtuiWidget, content rtuiRect, theme *rtuiTheme) {
+	if area == nil || child == nil || child.hidden || !child.floating {
+		return
+	}
+	fx, fy, fw, fh := rtuiClampFloatRect(area, child, theme, child.floatX, child.floatY, child.floatWidth, child.floatHeight)
+	child.floatX = fx
+	child.floatY = fy
+	child.floatWidth = fw
+	child.floatHeight = fh
+	child.rect = rtuiRect{x: content.x + fx - 1, y: content.y + fy - 1, w: fw, h: fh}
+	rtuiLayoutWidget(child, theme)
+}
+
+func rtuiPanelRowSpan(child *rtuiWidget) int {
+	if child == nil || child.tileRowSpan < 1 {
+		return 1
+	}
+	return child.tileRowSpan
+}
+
+type rtuiPanelPlacement struct {
+	child *rtuiWidget
+	col   int
+	span  int
+}
+
+func rtuiPanelLayoutHasSpan(w *rtuiWidget) bool {
+	if w == nil {
+		return false
+	}
+	for _, child := range w.children {
+		if !child.hidden && !child.floating && rtuiPanelRowSpan(child) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func rtuiPanelSpanGroup(root []int, i int) int {
+	for root[i] != i {
+		root[i] = root[root[i]]
+		i = root[i]
+	}
+	return i
+}
+
+func rtuiPanelSpanUnion(root []int, a, b int) {
+	ra := rtuiPanelSpanGroup(root, a)
+	rb := rtuiPanelSpanGroup(root, b)
+	if ra != rb {
+		root[rb] = ra
+	}
+}
+
+func rtuiPanelSpanEffectiveWeight(child *rtuiWidget) float64 {
+	if child == nil {
+		return 1
+	}
+	if child.flex > 0 {
+		return child.flex
+	}
+	if child.expand {
+		return 1
+	}
+	if child.width > 0 {
+		return float64(child.width)
+	}
+	return 1
+}
+
+func rtuiLayoutPanelAreaSpannedRows(w *rtuiWidget, content rtuiRect, theme *rtuiTheme, rows []rtuiTileRow, spacing, rowGap int, heights []int) {
+	if w == nil || len(rows) == 0 {
+		return
+	}
+	n := len(rows)
+	placements := make([][]rtuiPanelPlacement, n)
+	maxColsRow := make([]int, n)
+	blockedUntil := map[int]int{}
+	root := make([]int, n)
+	for i := range root {
+		root[i] = i
+	}
+	for ri, row := range rows {
+		nextCol := 0
+		for _, child := range row.children {
+			span := rtuiPanelRowSpan(child)
+			for {
+				if until, ok := blockedUntil[nextCol]; !ok || until < ri {
+					break
+				}
+				nextCol++
+			}
+			placements[ri] = append(placements[ri], rtuiPanelPlacement{child: child, col: nextCol, span: span})
+			if span > 1 {
+				blockedUntil[nextCol] = ri + span - 1
+				for r := ri + 1; r <= ri+span-1 && r < n; r++ {
+					rtuiPanelSpanUnion(root, ri, r)
+				}
+			}
+			if nextCol+1 > maxColsRow[ri] {
+				maxColsRow[ri] = nextCol + 1
+			}
+			nextCol++
+		}
+	}
+	groupMaxCols := map[int]int{}
+	for ri := range rows {
+		g := rtuiPanelSpanGroup(root, ri)
+		if maxColsRow[ri] > groupMaxCols[g] {
+			groupMaxCols[g] = maxColsRow[ri]
+		}
+	}
+	groupColWeights := map[int][]float64{}
+	groupColSet := map[int][]bool{}
+	for ri := range rows {
+		g := rtuiPanelSpanGroup(root, ri)
+		maxCols := groupMaxCols[g]
+		if maxCols < 1 {
+			maxCols = 1
+		}
+		if _, ok := groupColWeights[g]; !ok {
+			groupColWeights[g] = make([]float64, maxCols)
+			groupColSet[g] = make([]bool, maxCols)
+		}
+		for _, p := range placements[ri] {
+			if p.col >= maxCols {
+				continue
+			}
+			if !groupColSet[g][p.col] {
+				groupColWeights[g][p.col] = rtuiPanelSpanEffectiveWeight(p.child)
+				groupColSet[g][p.col] = true
+			}
+		}
+	}
+	groupColSizes := map[int][]int{}
+	for g, weights := range groupColWeights {
+		maxCols := groupMaxCols[g]
+		if maxCols < 1 {
+			maxCols = 1
+		}
+		avail := content.w - spacing*(maxCols-1)
+		if avail < 0 {
+			avail = 0
+		}
+		total := 0.0
+		for i := range weights {
+			if weights[i] <= 0 {
+				weights[i] = 1
+			}
+			total += weights[i]
+		}
+		if total <= 0 {
+			total = float64(maxCols)
+		}
+		sizes := make([]int, maxCols)
+		cum := 0.0
+		prev := 0
+		for c := 0; c < maxCols; c++ {
+			wgt := weights[c]
+			if wgt <= 0 {
+				wgt = 1
+			}
+			cum += wgt
+			target := int(math.Round(float64(avail) * cum / total))
+			size := target - prev
+			prev = target
+			if size < 1 {
+				size = 1
+			}
+			sizes[c] = size
+		}
+		groupColSizes[g] = sizes
+	}
+	rowY := make([]int, n)
+	y := content.y
+	if w.scrollable {
+		y -= w.scroll
+	}
+	for ri := range rows {
+		rowY[ri] = y
+		y += heights[ri] + rowGap
+	}
+	for ri := range rows {
+		g := rtuiPanelSpanGroup(root, ri)
+		sizes := groupColSizes[g]
+		for _, p := range placements[ri] {
+			if p.col >= len(sizes) {
+				continue
+			}
+			x := content.x
+			for c := 0; c < p.col && c < len(sizes); c++ {
+				x += sizes[c] + spacing
+			}
+			endRow := ri + p.span - 1
+			if endRow >= n {
+				endRow = n - 1
+			}
+			height := 0
+			for r := ri; r <= endRow; r++ {
+				height += heights[r]
+				if r < endRow {
+					height += rowGap
+				}
+			}
+			p.child.rect = rtuiRect{x: x, y: rowY[ri], w: sizes[p.col], h: height}
+			rtuiLayoutWidget(p.child, theme)
+		}
+	}
 }
 
 func rtuiPanelRowMinHeight(row rtuiTileRow) int {
@@ -5498,66 +5856,76 @@ func rtuiPanelRowWidths(children []*rtuiWidget, available, spacing int) []int {
 
 func rtuiLayoutPanelAreaWidget(w *rtuiWidget, content rtuiRect, theme *rtuiTheme, visible []*rtuiWidget) bool {
 	rows := rtuiPanelRows(w)
-	if len(rows) == 0 {
-		w.scrollMax = 0
-		if w.scroll != 0 {
-			w.scroll = 0
+	if len(rows) > 0 {
+		rowGap := w.rowSpacing
+		if rowGap < 0 {
+			rowGap = 0
 		}
-		return true
-	}
-	rowGap := w.rowSpacing
-	if rowGap < 0 {
-		rowGap = 0
-	}
-	spacing := w.spacing
-	if spacing < 0 {
-		spacing = 0
-	}
-	heights := make([]int, len(rows))
-	if w.scrollable {
-		total := 0
-		for i, row := range rows {
-			heights[i] = rtuiPanelRowHeight(row, 0)
-			total += heights[i]
-			if i < len(rows)-1 {
-				total += rowGap
+		spacing := w.spacing
+		if spacing < 0 {
+			spacing = 0
+		}
+		heights := make([]int, len(rows))
+		if w.scrollable {
+			total := 0
+			for i, row := range rows {
+				heights[i] = rtuiPanelRowHeight(row, 0)
+				total += heights[i]
+				if i < len(rows)-1 {
+					total += rowGap
+				}
 			}
-		}
-		w.scrollMax = total - content.h
-		if w.scrollMax < 0 {
+			w.scrollMax = total - content.h
+			if w.scrollMax < 0 {
+				w.scrollMax = 0
+			}
+			if w.scroll > w.scrollMax {
+				w.scroll = w.scrollMax
+			}
+			if w.scroll < 0 {
+				w.scroll = 0
+			}
+		} else {
 			w.scrollMax = 0
+			if w.scroll != 0 {
+				w.scroll = 0
+			}
+			available := content.h - rowGap*(len(rows)-1)
+			if available < 0 {
+				available = 0
+			}
+			heights = rtuiPanelAllocateRowHeights(rows, available)
 		}
-		if w.scroll > w.scrollMax {
-			w.scroll = w.scrollMax
-		}
-		if w.scroll < 0 {
-			w.scroll = 0
+		if rtuiPanelLayoutHasSpan(w) {
+			rtuiLayoutPanelAreaSpannedRows(w, content, theme, rows, spacing, rowGap, heights)
+		} else {
+			y := content.y
+			if w.scrollable {
+				y -= w.scroll
+			}
+			for ri, row := range rows {
+				rowH := heights[ri]
+				widths := rtuiPanelRowWidths(row.children, content.w, spacing)
+				x := content.x
+				for ci, child := range row.children {
+					child.rect = rtuiRect{x: x, y: y, w: widths[ci], h: rowH}
+					rtuiLayoutWidget(child, theme)
+					x += widths[ci] + spacing
+				}
+				y += rowH + rowGap
+			}
 		}
 	} else {
 		w.scrollMax = 0
 		if w.scroll != 0 {
 			w.scroll = 0
 		}
-		available := content.h - rowGap*(len(rows)-1)
-		if available < 0 {
-			available = 0
-		}
-		heights = rtuiPanelAllocateRowHeights(rows, available)
 	}
-	y := content.y
-	if w.scrollable {
-		y -= w.scroll
-	}
-	for ri, row := range rows {
-		rowH := heights[ri]
-		widths := rtuiPanelRowWidths(row.children, content.w, spacing)
-		x := content.x
-		for ci, child := range row.children {
-			child.rect = rtuiRect{x: x, y: y, w: widths[ci], h: rowH}
-			rtuiLayoutWidget(child, theme)
-			x += widths[ci] + spacing
+	for _, child := range w.children {
+		if child.hidden || !child.floating {
+			continue
 		}
-		y += rowH + rowGap
+		rtuiLayoutFloatingPanel(w, child, content, theme)
 	}
 	return true
 }
@@ -5789,9 +6157,42 @@ func (s *rtuiSession) afterModalChangeLocked(beforeTop *rtuiWidget) {
 	s.renderDirty = true
 }
 
+func (r *rtuiRenderer) drawPanelAreaScrollbar(w *rtuiWidget, theme *rtuiTheme, content rtuiRect) {
+	if w == nil || theme == nil || w.scrollMax <= 0 || content.w <= 0 {
+		return
+	}
+	track := theme.glyphs["scrollbar_track"]
+	if track == "" {
+		track = "░"
+	}
+	thumbGlyph := theme.glyphs["scrollbar_thumb"]
+	if thumbGlyph == "" {
+		thumbGlyph = "█"
+	}
+	style := theme.widgetStyle(w, "muted")
+	thumbH := content.h * content.h / (content.h + w.scrollMax)
+	if thumbH < 1 {
+		thumbH = 1
+	}
+	if thumbH > content.h {
+		thumbH = content.h
+	}
+	thumbStart := 0
+	if w.scrollMax > 0 {
+		thumbStart = w.scroll * (content.h - thumbH) / w.scrollMax
+	}
+	for row := 0; row < content.h; row++ {
+		glyph := track
+		if row >= thumbStart && row < thumbStart+thumbH {
+			glyph = thumbGlyph
+		}
+		r.putStyledTextClip(content.y+row, content.x+content.w-1, glyph, style, content.x+content.w-1, content.y+row, 1, 1)
+	}
+}
+
 func (r *rtuiRenderer) drawAdvancedContainerWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
 	switch w.kind {
-	case "scroll_view", "panel_area":
+	case "scroll_view":
 		content := rtuiIntersectRect(w.contentRect(theme), clip)
 		if content.w <= 0 || content.h <= 0 {
 			return
@@ -5799,35 +6200,22 @@ func (r *rtuiRenderer) drawAdvancedContainerWidget(w *rtuiWidget, theme *rtuiThe
 		for _, child := range w.children {
 			r.drawWidgetTree(child, theme, content)
 		}
-		if w.scrollMax > 0 && content.w > 0 {
-			track := theme.glyphs["scrollbar_track"]
-			if track == "" {
-				track = "░"
-			}
-			thumbGlyph := theme.glyphs["scrollbar_thumb"]
-			if thumbGlyph == "" {
-				thumbGlyph = "█"
-			}
-			style := theme.widgetStyle(w, "muted")
-			thumbH := content.h * content.h / (content.h + w.scrollMax)
-			if thumbH < 1 {
-				thumbH = 1
-			}
-			if thumbH > content.h {
-				thumbH = content.h
-			}
-			thumbStart := 0
-			if w.scrollMax > 0 {
-				thumbStart = w.scroll * (content.h - thumbH) / w.scrollMax
-			}
-			for row := 0; row < content.h; row++ {
-				glyph := track
-				if row >= thumbStart && row < thumbStart+thumbH {
-					glyph = thumbGlyph
-				}
-				r.putStyledTextClip(content.y+row, content.x+content.w-1, glyph, style, content.x+content.w-1, content.y+row, 1, 1)
-			}
+		r.drawPanelAreaScrollbar(w, theme, content)
+	case "panel_area":
+		content := rtuiIntersectRect(w.contentRect(theme), clip)
+		if content.w <= 0 || content.h <= 0 {
+			return
 		}
+		for _, child := range w.children {
+			if child.floating {
+				continue
+			}
+			r.drawWidgetTree(child, theme, content)
+		}
+		for _, child := range rtuiPanelFloatingChildren(w) {
+			r.drawWidgetTree(child, theme, content)
+		}
+		r.drawPanelAreaScrollbar(w, theme, content)
 	case "tabs":
 		content, body := rtuiTabsContent(w, theme)
 		contentClip := rtuiIntersectRect(content, clip)

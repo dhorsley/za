@@ -102,6 +102,8 @@ type rtuiSession struct {
 	resizeBase          []int
 	resizeTileAxis      string
 	resizeTileRow       int
+	resizeFloatPanelID  int
+	resizeFloatEdge     string
 	moveWidgetID        int
 	moveChildID         int
 	moveChildIndex      int
@@ -109,6 +111,10 @@ type rtuiSession struct {
 	moveTargetIdx       int
 	moveTargetChildID   int
 	moveDropEdge        int
+	moveStartX          int
+	moveStartY          int
+	moveStartRect       rtuiRect
+	moveFloatPending    bool
 	tableResizeWidgetID int
 	tableResizeColumn   int
 	tableResizeStartX   int
@@ -345,6 +351,10 @@ func (s *rtuiSession) clearMoveStateLocked() {
 	s.moveTargetIdx = 0
 	s.moveTargetChildID = 0
 	s.moveDropEdge = 0
+	s.moveStartX = 0
+	s.moveStartY = 0
+	s.moveStartRect = rtuiRect{}
+	s.moveFloatPending = false
 }
 
 func (s *rtuiSession) clearTableResizeLocked() {
@@ -470,8 +480,31 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 	wasFileSelector := w.kind == "file_selector"
 	oldPath := w.path
 	wasResizable := w.resizable
+	wasFloating := w.floating
 	if err := w.applyOptions(opts, s.theme); err != nil {
 		return err
+	}
+	if !wasFloating && w.floating {
+		if _, ok := opts["float_z"]; !ok {
+			w.floatZ = rtuiPanelNextFloatZ(w.parent)
+		}
+		if w.parent != nil && w.parent.kind == "panel_area" && w.rect.w > 0 && w.rect.h > 0 {
+			content := w.parent.contentRect(s.theme)
+			if _, ok := opts["float_x"]; !ok {
+				w.floatX = w.rect.x - content.x + 1
+			}
+			if _, ok := opts["float_y"]; !ok {
+				w.floatY = w.rect.y - content.y + 1
+			}
+			if _, ok := opts["float_width"]; !ok {
+				w.floatWidth = w.rect.w
+			}
+			if _, ok := opts["float_height"]; !ok {
+				w.floatHeight = w.rect.h
+			}
+		}
+	} else if wasFloating && !w.floating {
+		w.tileBreak = true
 	}
 	if w.kind == "splitter" {
 		if !wasResizable && w.resizable {
@@ -486,6 +519,14 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 	}
 	if !w.reorderable && (s.moveWidgetID == w.id || s.moveTargetWidgetID == w.id) {
 		s.clearMoveStateLocked()
+	}
+	if s.resizeFloatPanelID == w.id && (!w.floating || w.hidden) {
+		s.resizeWidgetID = 0
+		s.resizeBase = nil
+		s.resizeTileAxis = ""
+		s.resizeTileRow = 0
+		s.resizeFloatPanelID = 0
+		s.resizeFloatEdge = ""
 	}
 	if s.tableResizeWidgetID == w.id && (!w.resizableColumns || w.hidden) {
 		if len(s.tableResizeBase) > 0 {

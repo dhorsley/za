@@ -3409,6 +3409,8 @@ minimum sizes (`min_width`, `min_height`), layout (`absolute`, `vertical`,
 (alias `password`), `column_widths`, `resizable_columns`, `hscroll`, `multi_select`, `step`,
 `interval_ms`, `ratios`, `resizable`, `linked`, `reorderable`, `scrollable`,
 `row_spacing`, `tile_break`, `tile_row_height`, `tile_row_weight`,
+`tile_row_span`, `floating`, `float_x`, `float_y`, `float_width`,
+`float_height`, `float_z`, `dock_modifier`,
 `move_modifier` (`alt`/`ctrl`/`shift`/`none`), `movable`, `child_order`
 (array of child handles used to reorder children programmatically),
 `accessible_role`,
@@ -3556,15 +3558,31 @@ options. `rt::get()` includes these values plus `focused`, the ordered
 - `panel_area`: implicit tiled panel container for direct panel children; no
   per-row wrapper containers are required. Rows are derived from each child's
   `tile_break` (first child always starts a row), with horizontal `spacing`
-  between panels and optional `row_spacing`. Scrollable areas use explicit
+  between panels and optional `row_spacing`. A child with `tile_row_span`
+  greater than 1 occupies consecutive rows; later rows skip the occupied
+  column and widths align across the spanned group, allowing side-column
+  mosaics without wrapper containers. Scrollable areas use explicit
   `tile_row_height` values; non-scrollable areas distribute viewport height by
   row `tile_row_weight`. Horizontal/vertical panel-edge resizing (`resizable`)
   updates panel `flex` widths or row heights/weights, and `reorderable` panel
   moves/drops join, reorder, wrap, or create implicit rows using child
   `min_width` fit checks. Resize events include `axis` (`horizontal` or
   `vertical`); panel moves emit the standard `move_start`/`move`/`move_end`
-  events and drop feedback uses filled `drop_target` rectangles. Inactive or
-  zero-size geometry should not be treated as a layout snapshot.
+  events and drop feedback uses filled `drop_target` rectangles. A direct
+  child can be detached into a floating overlay with `floating true`, an
+  explicit relative rectangle (`float_x`/`float_y` are 1-based within the panel
+  area; `float_width`/`float_height`) and `float_z` ordering; floating panels
+  are excluded from implicit rows, clamped to the panel area, drawn above
+  tiled panels, and hit-tested topmost first. Clicking raises a floating panel.
+  Dragging a floating title moves it, dragging its left/right/bottom edges or
+  bottom corners resizes it, dragging a tiled panel outside the panel area
+  detaches it, and `dock_modifier` (default `ctrl`) plus a drop onto a tiled
+  target previews the normal filled drop target and redocks it; setting
+  `floating false` also returns it to tiled layout. Floating move/resize events
+  include `floating true` plus the rectangle fields and `edge`/`z` as
+  applicable (`move_end` reports `docked`), and `rt::get()` exposes the current
+  floating state and geometry. Inactive or zero-size geometry should not be
+  treated as a layout snapshot.
 - `tabs`: `items` tab labels (or child titles) with child pages; only the
   selected page is laid out/focused/rendered. Left/Right/Home/End and header
   clicks change tabs and emit `select`.

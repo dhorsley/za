@@ -979,11 +979,27 @@ def apply_system_layout()
 end
 
 def mon_table_names()
-    return ["sys_cpu", "sys_sensor", "sys_info", "sys_diag", "sys_hw", "docker_info", "docker_containers", "docker_images", "docker_networks", "docker_ports"]
+    return ["overview", "disks", "iface", "conn", "proc_detail", "proc_tree", "io", "smart", "sys_cpu", "sys_sensor", "sys_info", "sys_diag", "sys_hw", "docker_info", "docker_containers", "docker_images", "docker_networks", "docker_ports"]
 end
 
 def mon_table_key(handle)
-    if handle == sys_cpu_table
+    if handle == overview_table
+        return "overview"
+    else if handle == disks_table
+        return "disks"
+    else if handle == iface_table
+        return "iface"
+    else if handle == conn_table
+        return "conn"
+    else if handle == proc_detail_table
+        return "proc_detail"
+    else if handle == proc_tree
+        return "proc_tree"
+    else if handle == io_table
+        return "io"
+    else if handle == smart_table
+        return "smart"
+    else if handle == sys_cpu_table
         return "sys_cpu"
     else if handle == sys_sensor_table
         return "sys_sensor"
@@ -1008,7 +1024,23 @@ def mon_table_key(handle)
 end
 
 def mon_table_handle(tk)
-    if tk == "sys_cpu"
+    if tk == "overview"
+        return overview_table
+    else if tk == "disks"
+        return disks_table
+    else if tk == "iface"
+        return iface_table
+    else if tk == "conn"
+        return conn_table
+    else if tk == "proc_detail"
+        return proc_detail_table
+    else if tk == "proc_tree"
+        return proc_tree
+    else if tk == "io"
+        return io_table
+    else if tk == "smart"
+        return smart_table
+    else if tk == "sys_cpu"
         return sys_cpu_table
     else if tk == "sys_sensor"
         return sys_sensor_table
@@ -1055,6 +1087,185 @@ def apply_table_widths()
             endif
         endif
     endfor
+end
+
+def overview_token_handle(tok)
+    if tok == "cpu"
+        return cpu_panel
+    else if tok == "sys"
+        return sys_panel
+    else if tok == "net"
+        return net_panel
+    else if tok == "proc"
+        return overview_proc_panel
+    endif
+    return 0
+end
+
+def overview_handle_token(h)
+    if h == cpu_panel
+        return "cpu"
+    else if h == sys_panel
+        return "sys"
+    else if h == net_panel
+        return "net"
+    else if h == overview_proc_panel
+        return "proc"
+    endif
+    return ""
+end
+
+def overview_layout_valid()
+    if overview_layout_order.len != 4 or overview_layout_widths.len != 4 or overview_layout_breaks.len != 4 or overview_layout_spans.len != 4
+        return false
+    endif
+    seen = []
+    rows = 0
+    foreach tok in overview_layout_order
+        if not (tok in ["cpu", "sys", "net", "proc"]) or tok in seen
+            return false
+        endif
+        seen = seen.append(tok)
+    endfor
+    foreach w in overview_layout_widths
+        if w.as_float <= 0f
+            return false
+        endif
+    endfor
+    foreach br in overview_layout_breaks
+        if br != 0 and br != 1
+            return false
+        endif
+        if br == 1
+            rows++
+        endif
+    endfor
+    if overview_layout_breaks[0] != 1 or rows == 0 or overview_layout_row_weights.len != rows
+        return false
+    endif
+    foreach w in overview_layout_row_weights
+        if w.as_float <= 0f
+            return false
+        endif
+    endfor
+    row_idx = -1
+    for i = 0 to overview_layout_order.len - 1
+        if overview_layout_breaks[i] == 1
+            row_idx++
+        endif
+        sp = overview_layout_spans[i].as_int
+        if sp < 1 or row_idx + sp > rows
+            return false
+        endif
+    endfor
+    return true
+end
+
+def overview_weight_for(tok, fallback)
+    for i = 0 to overview_layout_order.len - 1
+        if overview_layout_order[i] == tok and i < overview_layout_widths.len
+            return overview_layout_widths[i].as_float
+        endif
+    endfor
+    return fallback
+end
+
+def apply_overview_layout()
+    if overview_page == 0 or not overview_layout_valid()
+        return false
+    endif
+    hs = []
+    row_idx = -1
+    for i = 0 to overview_layout_order.len - 1
+        tok = overview_layout_order[i]
+        h = overview_token_handle(tok)
+        if h == 0
+            return false
+        endif
+        if overview_layout_breaks[i] == 1
+            row_idx++
+        endif
+        rw = 1f
+        if row_idx >= 0 and row_idx < overview_layout_row_weights.len
+            rw = overview_layout_row_weights[row_idx].as_float
+        endif
+        if rw <= 0f
+            rw = 1f
+        endif
+        w = overview_layout_widths[i].as_float
+        if w <= 0f
+            w = 1f
+        endif
+        sp = 1
+        if i < overview_layout_spans.len
+            sp = overview_layout_spans[i].as_int
+        endif
+        rt::set(h, map(.hidden false, .expand false, .flex w, .width 0, .height 0, .tile_break overview_layout_breaks[i] == 1, .tile_row_span sp, .tile_row_weight rw))
+        hs = hs.append(h)
+    endfor
+    rt::set(overview_page, map(.child_order hs))
+    return true
+end
+
+def overview_sync_layout_from_tree()
+    if overview_page == 0
+        return
+    endif
+    try
+        m = rt::get(overview_page)
+        raw = jget(m, "children")
+        if raw == nil
+            return
+        endif
+        toks = []
+        widths = []
+        breaks = []
+        spans = []
+        heights = []
+        last_y = -999999
+        first = true
+        for i = 0 to raw.len - 1
+            h = raw[i].as_int
+            tok = overview_handle_token(h)
+            continue if tok == ""
+            gm = rt::get(h)
+            w = gm["allocated_width"].as_float
+            y = gm["allocated_y"].as_int
+            hh = gm["allocated_height"].as_float
+            if w <= 0f or hh <= 0f
+                return
+            endif
+            sp = 1
+            if key(ref gm, "tile_row_span")
+                sp = gm["tile_row_span"].as_int
+                if sp < 1
+                    sp = 1
+                endif
+            endif
+            if first or y != last_y
+                breaks = breaks.append(1)
+                heights = heights.append(hh)
+                last_y = y
+                first = false
+            else
+                breaks = breaks.append(0)
+                if sp == 1 and hh < heights[heights.len - 1]
+                    heights[heights.len - 1] = hh
+                endif
+            endif
+            toks = toks.append(tok)
+            widths = widths.append(w)
+            spans = spans.append(sp)
+        endfor
+        if toks.len == 4 and heights.len > 0 and spans.len == 4
+            @overview_layout_order = toks
+            @overview_layout_widths = normalize_weights(toks, widths)
+            @overview_layout_breaks = breaks
+            @overview_layout_spans = spans
+            @overview_layout_row_weights = normalize_weights(heights, heights)
+        endif
+    catch err
+    endtry
 end
 
 def move_order_value(order, defaults, from_idx, to_idx)
@@ -1212,6 +1423,10 @@ def apply_settings_common(data)
     if key(ref data, "filter_invert")
         @filter_invert = parse_bool_text(data["filter_invert"])
     endif
+    @overview_h_ratios = []
+    @overview_v_ratios = []
+    @overview_h_custom = false
+    @overview_v_custom = false
     if key(ref data, "overview_h_ratios")
         lr = parse_ratio_pair(data["overview_h_ratios"])
         if lr.len == 2
@@ -1224,6 +1439,54 @@ def apply_settings_common(data)
         if lr.len == 2
             @overview_v_ratios = lr
             @overview_v_custom = true
+        endif
+    endif
+    @overview_layout_custom = false
+    @overview_layout_order = ["cpu", "sys", "net", "proc"]
+    @overview_layout_widths = [60f, 37f, 37f, 60f]
+    @overview_layout_breaks = [1, 0, 1, 1]
+    @overview_layout_spans = [2, 1, 1, 1]
+    @overview_layout_row_weights = [5f, 8f, 11f]
+    if key(ref data, "overview_layout_order") and key(ref data, "overview_layout_widths") and key(ref data, "overview_layout_breaks") and key(ref data, "overview_layout_row_weights")
+        otoks = parse_token_list(data["overview_layout_order"])
+        ows = parse_positive_float_list(data["overview_layout_widths"])
+        obr = parse_int_list(data["overview_layout_breaks"])
+        osp = [1, 1, 1, 1]
+        if key(ref data, "overview_layout_spans")
+            osp = parse_int_list(data["overview_layout_spans"])
+        endif
+        orw = parse_positive_float_list(data["overview_layout_row_weights"])
+        if otoks.len == 4 and ows.len == 4 and obr.len == 4 and osp.len == 4 and orw.len > 0
+            @overview_layout_order = otoks
+            @overview_layout_widths = normalize_weights(otoks, ows)
+            @overview_layout_breaks = obr
+            @overview_layout_spans = osp
+            @overview_layout_row_weights = normalize_weights(orw, orw)
+            if overview_layout_valid()
+                @overview_layout_custom = true
+            else
+                @overview_layout_order = ["cpu", "sys", "net", "proc"]
+                @overview_layout_widths = [60f, 37f, 37f, 60f]
+                @overview_layout_breaks = [1, 0, 1, 1]
+                @overview_layout_spans = [2, 1, 1, 1]
+                @overview_layout_row_weights = [5f, 8f, 11f]
+            endif
+        endif
+    else if overview_h_ratios.len == 2 or overview_v_ratios.len == 2
+        oh = overview_h_ratios
+        if oh.len != 2
+            oh = [60f, 37f]
+        endif
+        ov = overview_v_ratios
+        if ov.len != 2
+            ov = [14f, 11f]
+        endif
+        @overview_layout_widths = normalize_weights(overview_layout_order, [oh[0].as_float, oh[1].as_float, oh[1].as_float, oh[0].as_float])
+        v0 = ov[0].as_float
+        v1 = ov[1].as_float
+        @overview_layout_row_weights = normalize_weights([0f, 1f, 2f], [v0 * 5f / 14f, v0 * 8f / 14f, v1])
+        if overview_layout_valid()
+            @overview_layout_custom = true
         endif
     endif
     @system_layout_custom = false
@@ -1341,11 +1604,13 @@ def save_settings()
     txt += "filter_text=" + filter_text + "\n"
     txt += "filter_user=" + filter_user + "\n"
     txt += "filter_invert=" + bit_text(filter_invert) + "\n"
-    if overview_h_ratios.len >= 2
-        txt += "overview_h_ratios=" + format("%.8f,%.8f", overview_h_ratios[0].as_float, overview_h_ratios[1].as_float) + "\n"
-    endif
-    if overview_v_ratios.len >= 2
-        txt += "overview_v_ratios=" + format("%.8f,%.8f", overview_v_ratios[0].as_float, overview_v_ratios[1].as_float) + "\n"
+    if overview_layout_custom and overview_layout_valid()
+        overview_sync_layout_from_tree()
+        txt += "overview_layout_order=" + format_token_list(overview_layout_order) + "\n"
+        txt += "overview_layout_widths=" + format_float_list(overview_layout_widths) + "\n"
+        txt += "overview_layout_breaks=" + format_int_list(overview_layout_breaks) + "\n"
+        txt += "overview_layout_spans=" + format_int_list(overview_layout_spans) + "\n"
+        txt += "overview_layout_row_weights=" + format_float_list(overview_layout_row_weights) + "\n"
     endif
     if system_layout_custom and sys_state_valid()
         system_sync_state_from_tree()
@@ -4226,62 +4491,68 @@ def layout_ui()
         rt::set(latency_stats, map(.hidden false, .width 35))
     endif
 
-    avail_v = page_h - 1
-    on avail_v < 2 do avail_v = 2
-    if not overview_v_custom or overview_v_ratios.len < 2
-        top_pct = 55
-        on compact_mode do top_pct = 42
-        default_top_h = (page_h * top_pct / 100).as_int
-        on default_top_h < 9 do default_top_h = 9
-        on default_top_h > page_h - 5 do default_top_h = page_h - 5
-        on default_top_h < 4 do default_top_h = 4
-        default_proc_h = page_h - default_top_h - 1
-        on default_proc_h < 3 do default_proc_h = 3
-        @overview_v_ratios = [default_top_h.as_float, default_proc_h.as_float]
-        rt::set(top_row, map(.flex 0, .height default_top_h, .expand false))
-        rt::set(overview_proc_panel, map(.flex 0, .height default_proc_h, .expand false))
-        top_h = default_top_h
-    else
-        rt::set(top_row, map(.flex overview_v_ratios[0]))
-        rt::set(overview_proc_panel, map(.flex overview_v_ratios[1]))
-        v_sum = overview_v_ratios[0].as_float + overview_v_ratios[1].as_float
-        top_h = (avail_v.as_float * overview_v_ratios[0].as_float / v_sum).as_int
-        on top_h < 1 do top_h = 1
-    endif
-
-    foreach p in detail_panels
-        rt::set(p, map(.x 1, .y 1, .width page_w, .height page_h))
+    avail_w = page_w - 1
+    on avail_w < 2 do avail_w = 2
+    ov_rows = overview_layout_row_weights.len
+    on ov_rows < 1 do ov_rows = 1
+    ov_rsum = 0f
+    foreach rwv in overview_layout_row_weights
+        ov_rsum += rwv.as_float
     endfor
+    if ov_rsum <= 0f
+        ov_rsum = 100f
+    endif
+    ov_avail_v = page_h - ov_rows + 1
+    on ov_avail_v < 2 do ov_avail_v = 2
+    ov_cpu_row = 0
+    ov_cpu_span = 1
+    ov_row = -1
+    for oi = 0 to overview_layout_order.len - 1
+        if overview_layout_breaks[oi] == 1
+            ov_row++
+        endif
+        if overview_layout_order[oi] == "cpu"
+            ov_cpu_row = ov_row
+            if oi < overview_layout_spans.len
+                ov_cpu_span = overview_layout_spans[oi].as_int
+            endif
+            break
+        endif
+    endfor
+    ov_span_weight = 0f
+    for rs = 0 to ov_cpu_span - 1
+        ri = ov_cpu_row + rs
+        if ri >= 0 and ri < overview_layout_row_weights.len
+            ov_span_weight += overview_layout_row_weights[ri].as_float
+        endif
+    endfor
+    ov_cpu_h = (ov_avail_v.as_float * ov_span_weight / ov_rsum).as_int
+    if ov_cpu_h < 1
+        ov_cpu_h = 1
+    endif
+    top_h = ov_cpu_h + ov_cpu_span - 1
+    ov_cpu_w = overview_weight_for("cpu", 60f)
+    ov_sys_w = overview_weight_for("sys", 37f)
+    ov_row1_sum = ov_cpu_w + ov_sys_w
+    if ov_row1_sum <= 0f
+        ov_row1_sum = 1f
+    endif
+    cpu_panel_w_est = (avail_w.as_float * ov_cpu_w / ov_row1_sum).as_int
+    on cpu_panel_w_est < 1 do cpu_panel_w_est = 1
+    side_w = avail_w - cpu_panel_w_est
+    on side_w < 1 do side_w = 1
+
+    apply_overview_layout()
     apply_system_layout()
     if docker_page != 0
         apply_docker_layout()
     endif
     apply_table_widths()
 
-    avail_w = page_w - 1
-    on avail_w < 2 do avail_w = 2
-    if not overview_h_custom or overview_h_ratios.len < 2
-        side_w = (page_w * 38 / 100).as_int
-        on side_w < 28 do side_w = 28
-        on side_w > 52 do side_w = 52
-        on page_w - side_w - 1 < 28 do side_w = page_w - 29
-        on side_w < 18 do side_w = 18
-        cpu_panel_w = avail_w - side_w
-        on cpu_panel_w < 1 do cpu_panel_w = 1
-        @overview_h_ratios = [cpu_panel_w.as_float, side_w.as_float]
-        rt::set(cpu_panel, map(.flex 0, .expand true))
-        rt::set(side_stack, map(.flex 0, .width side_w))
-        cpu_panel_w_est = cpu_panel_w
-    else
-        rt::set(cpu_panel, map(.flex overview_h_ratios[0]))
-        rt::set(side_stack, map(.flex overview_h_ratios[1]))
-        h_sum = overview_h_ratios[0].as_float + overview_h_ratios[1].as_float
-        cpu_panel_w_est = (avail_w.as_float * overview_h_ratios[0].as_float / h_sum).as_int
-        on cpu_panel_w_est < 1 do cpu_panel_w_est = 1
-        side_w = avail_w - cpu_panel_w_est
-    endif
     cpu_w = cpu_panel_w_est - 2
     cpu_h = top_h - 2
+    on cpu_w < 1 do cpu_w = 1
+    on cpu_h < 1 do cpu_h = 1
     core_cols = 1
     on cpu_w >= 42 do core_cols = 2
     rt::set(cpu_core_grid, map(.columns core_cols))
@@ -4305,14 +4576,6 @@ def layout_ui()
         rt::set(core_rows[i], map(.hidden hidden_row))
         rt::set(core_pct_labels[i], map(.hidden not show_totals))
     endfor
-
-    sys_h = 5
-    on compact_mode do sys_h = 4
-    if top_h < 8
-        sys_h = top_h - 2
-        on sys_h < 3 do sys_h = 3
-    endif
-    rt::set(sys_panel, map(.height sys_h))
 
     bar_w = 16
     if cols >= 110
@@ -5423,6 +5686,12 @@ overview_h_ratios = []
 overview_v_ratios = []
 overview_h_custom = false
 overview_v_custom = false
+overview_layout_order = ["cpu", "sys", "net", "proc"]
+overview_layout_widths = [60f, 37f, 37f, 60f]
+overview_layout_breaks = [1, 0, 1, 1]
+overview_layout_spans = [2, 1, 1, 1]
+overview_layout_row_weights = [5f, 8f, 11f]
+overview_layout_custom = false
 system_layout_custom = false
 system_panels = []
 system_panel_weights = []
@@ -5586,30 +5855,21 @@ try
         .selected 0
     ))
 
-    overview_page = add_widget(tabs, "container", map(
-        .layout "vertical",
+    overview_page = add_widget(tabs, "panel_area", map(
         .resizable true,
         .linked true,
+        .reorderable true,
+        .scrollable false,
         .padding 0,
         .spacing 1,
-        .expand false
+        .row_spacing 1
     ))
 
-    top_row = add_widget(overview_page, "container", map(
-        .layout "horizontal",
-        .resizable true,
-        .linked true,
-        .spacing 1,
-        .min_height 6,
-        .expand false
-    ))
-
-    cpu_panel = add_widget(top_row, "panel", map(
+    cpu_panel = add_widget(overview_page, "panel", map(
         .title "CPU",
         .layout "vertical",
         .spacing 0,
-        .min_width 28,
-        .expand true
+        .min_width 28
     ))
     cpu_chart = add_widget(cpu_panel, "chart", map(
         .chart "braille",
@@ -5669,29 +5929,20 @@ try
         core_pct_labels = core_pct_labels.append(pct_label)
     endfor
 
-    side_stack = add_widget(top_row, "container", map(
-        .layout "vertical",
-        .spacing 1,
-        .min_width 18,
-        .expand false
-    ))
-
-    sys_panel = add_widget(side_stack, "panel", map(
+    sys_panel = add_widget(overview_page, "panel", map(
         .title "Memory / Disk",
         .layout "vertical",
         .spacing 0,
-        .height 5,
-        .expand false
+        .min_width 18
     ))
     mem_bar = add_meter_row(sys_panel, "Mem", "bar_ok")
     swap_bar = add_meter_row(sys_panel, "Swap", "bar_ok")
     disk_bar = add_meter_row(sys_panel, "Disk", "bar_ok")
 
-    net_panel = add_widget(side_stack, "panel", map(
+    net_panel = add_widget(overview_page, "panel", map(
         .title "Network",
         .layout "vertical",
-        .spacing 0,
-        .expand true
+        .spacing 0
     ))
     net_label = add_widget(net_panel, "label", map(
         .height 1,
@@ -5727,8 +5978,7 @@ try
         .title "Processes",
         .layout "vertical",
         .spacing 0,
-        .min_height 3,
-        .expand true
+        .min_height 3
     ))
     overview_table = add_widget(overview_proc_panel, "table", map(
         .headers ["PID", "NAME", "CPU%", "MEM", "COMMAND"],
@@ -5740,12 +5990,12 @@ try
     ))
 
     # --- CPU detail page ---
-    cpu_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    cpu_page = add_widget(tabs, "panel_area", map(.padding 0, .spacing 0, .resizable true, .reorderable true))
     cpu_detail_panel = add_widget(cpu_page, "panel", map(
-        .x 1, .y 1, .width 78, .height 20,
         .title "CPU Details",
         .layout "vertical",
-        .spacing 0
+        .spacing 0,
+        .tile_break true
     ))
     cpu_warmup_label = add_widget(cpu_detail_panel, "label", map(
         .height 1,
@@ -5861,12 +6111,12 @@ try
     endfor
 
     # --- Memory detail page ---
-    mem_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    mem_page = add_widget(tabs, "panel_area", map(.padding 0, .spacing 0, .resizable true, .reorderable true))
     memory_panel = add_widget(mem_page, "panel", map(
-        .x 1, .y 1, .width 78, .height 20,
         .title "Memory Details",
         .layout "vertical",
-        .spacing 0
+        .spacing 0,
+        .tile_break true
     ))
     mem_row_total = add_stat_row(memory_panel, "Total", "mem_total_role", ["mem_total_role"])
     mem_row_free = add_stat_row(memory_panel, "Free", "mem_free_role", ["mem_free_role"])
@@ -5900,12 +6150,12 @@ try
     ))
 
     # --- Disks page ---
-    disks_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    disks_page = add_widget(tabs, "panel_area", map(.padding 0, .spacing 0, .resizable true, .reorderable true))
     disks_panel = add_widget(disks_page, "panel", map(
-        .x 1, .y 1, .width 78, .height 20,
         .title "Disks",
         .layout "vertical",
-        .spacing 0
+        .spacing 0,
+        .tile_break true
     ))
     disks_table = add_widget(disks_panel, "table", map(
         .headers ["PATH", "FS", "SIZE", "AVAIL", "USE%", "INODE", "MOUNT"],
@@ -5914,12 +6164,12 @@ try
     ))
 
     # --- Network detail page ---
-    net_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    net_page = add_widget(tabs, "panel_area", map(.padding 0, .spacing 0, .resizable true, .reorderable true))
     net_detail_panel = add_widget(net_page, "panel", map(
-        .x 1, .y 1, .width 78, .height 20,
         .title "Network",
         .layout "vertical",
-        .spacing 0
+        .spacing 0,
+        .tile_break true
     ))
     net_detail_label = add_widget(net_detail_panel, "label", map(
         .height 1,
@@ -5986,12 +6236,12 @@ try
     ))
 
     # --- Process detail page ---
-    proc_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    proc_page = add_widget(tabs, "panel_area", map(.padding 0, .spacing 0, .resizable true, .reorderable true))
     proc_detail_panel = add_widget(proc_page, "panel", map(
-        .x 1, .y 1, .width 78, .height 20,
         .title "Processes",
         .layout "vertical",
-        .spacing 0
+        .spacing 0,
+        .tile_break true
     ))
     proc_detail_table = add_widget(proc_detail_panel, "table", map(
         .headers ["ST", "PPID", "PID", "USER", "SYS", "THR", "COMMAND"],
@@ -6021,12 +6271,12 @@ try
     ))
 
     # --- System page ---
-    system_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    system_page = add_widget(tabs, "panel_area", map(.padding 0, .spacing 0, .resizable true, .reorderable true))
     system_panel = add_widget(system_page, "panel", map(
-        .x 1, .y 1, .width 78, .height 20,
         .title "System",
         .layout "vertical",
-        .spacing 0
+        .spacing 0,
+        .tile_break true
     ))
     system_area = add_widget(system_panel, "panel_area", map(
         .scrollable true,
@@ -6154,12 +6404,12 @@ try
     ))
 
     # --- Disk I/O page ---
-    io_page = add_widget(tabs, "container", map(.layout "absolute", .padding 0, .spacing 0, .expand false))
+    io_page = add_widget(tabs, "panel_area", map(.padding 0, .spacing 0, .resizable true, .reorderable true))
     io_panel = add_widget(io_page, "panel", map(
-        .x 1, .y 1, .width 78, .height 20,
         .title "Disk I/O",
         .layout "vertical",
-        .spacing 0
+        .spacing 0,
+        .tile_break true
     ))
     io_summary = add_widget(io_panel, "label", map(
         .height 1,
@@ -6224,11 +6474,11 @@ try
         .expand true
     ))
     smart_panel = add_widget(io_page, "panel", map(
-        .x 1, .y 1, .width 78, .height 20,
         .title "Disk SMART",
         .layout "vertical",
         .spacing 0,
-        .hidden true
+        .hidden true,
+        .tile_break true
     ))
     smart_header = add_widget(smart_panel, "label", map(
         .height 3,
@@ -6256,10 +6506,6 @@ try
         .text "Esc/v back  wheel scrolls table"
     ))
 
-    detail_panels = [
-        cpu_detail_panel, memory_panel, disks_panel,
-        net_detail_panel, proc_detail_panel, system_panel, io_panel, smart_panel
-    ]
     if docker_available
         build_docker_page()
     endif
@@ -7443,12 +7689,12 @@ try
                 rw = ev["widget"]
                 rratios = ev["ratios"]
                 if rratios != nil and rratios.len >= 2
-                    if rw == top_row
-                        @overview_h_ratios = [rratios[0].as_float, rratios[1].as_float]
-                        @overview_h_custom = true
-                    else if rw == overview_page
-                        @overview_v_ratios = [rratios[0].as_float, rratios[1].as_float]
-                        @overview_v_custom = true
+                    if rw == overview_page
+                        if kind == "resize_end"
+                            @overview_layout_custom = true
+                            overview_sync_layout_from_tree()
+                            layout_ui()
+                        endif
                     else if docker_page != 0 and rw == docker_page
                         if kind == "resize_end"
                             docker_sync_layout_from_tree()
@@ -7472,6 +7718,13 @@ try
                 mfw = mw
                 if key(ref ev, "from_widget")
                     mfw = ev["from_widget"].as_int
+                endif
+                if mw == overview_page or mfw == overview_page
+                    @overview_layout_custom = true
+                    overview_sync_layout_from_tree()
+                    layout_ui()
+                    rt::render()
+                    continue
                 endif
                 if docker_page != 0 and (mw == docker_page or mfw == docker_page)
                     docker_sync_layout_from_tree()

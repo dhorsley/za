@@ -193,12 +193,13 @@ language changes
       carrying source/target containers and dragged-child handles.
     - Added the `panel_area` widget for direct panel children laid out in
       implicit tiled rows without per-row container wrappers. Supports
-      `tile_break`, explicit scrollable row heights or weighted fit rows,
+      `tile_break`, `tile_row_span` row spans with aligned side columns,
+      explicit scrollable row heights or weighted fit rows,
       optional vertical scrolling, panel-edge horizontal/vertical resizing
       with `axis` resize events, and reorderable panel drops that join,
       reorder, wrap, or create rows using panel minimum-width fit checks while
       preserving the existing filled drop-target feedback.
-    - Selected table cells now ellipsize by default when clipped by a column
+    - Table cells now ellipsize by default when clipped by a column
       width, allowing later column widening or resizing to reveal the complete
       original value; `ellipsis false` opts out and cells should be supplied
       with full values.
@@ -210,6 +211,12 @@ language changes
       changes for `hscroll` tables, Escape cancel,
       `column_resize_start`/`column_resize`/`column_resize_end` events, and
       `resolved_column_widths` introspection through `rt::get()`.
+    - Added floating panels to `panel_area`: `floating`, `float_x`, `float_y`,
+      `float_width`, `float_height`, `float_z`, and `dock_modifier` options,
+      overlay rendering and topmost hit-testing above tiled rows, raise-on-click
+      z-ordering, free title dragging, edge/corner resizing, detach by dragging
+      outside the area, modifier-assisted docking with existing filled drop
+      feedback, and floating move/resize events plus `rt::get()` state.
     - Added asynchronous widget updates with coalescing and optional
       backpressure (`rt::submit`), application events (`rt::post`), event
       polling (`rt::poll`), focus control, and controlled terminal suspension

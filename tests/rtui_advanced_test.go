@@ -3000,3 +3000,294 @@ func TestRTUITableCellsEllipsizeByDefault(t *testing.T) {
 		t.Fatalf("ellipsis false still ellipsized table cell: %q", out)
 	}
 }
+
+func TestRTUIFloatingPanelsMoveResizeDockAndRaise(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 20)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	area, _ := rtuiSessionCreateWidget("panel_area")
+	if err := rtuiSessionSetWidget(area, map[string]any{
+		"x": 1, "y": 1, "width": 40, "height": 14,
+		"spacing": 1, "row_spacing": 0, "scrollable": false,
+		"resizable": true, "reorderable": true, "dock_modifier": "ctrl",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, area)
+	makePanel := func(title string, floating bool, opts map[string]any) (int, int) {
+		id, _ := rtuiSessionCreateWidget("panel")
+		base := map[string]any{
+			"title": title, "layout": "vertical", "spacing": 0,
+			"min_width": 6, "min_height": 3, "flex": 1,
+			"tile_break": true, "tile_row_weight": 1.0,
+		}
+		if floating {
+			base["floating"] = true
+			base["float_x"] = opts["fx"]
+			base["float_y"] = opts["fy"]
+			base["float_width"] = opts["fw"]
+			base["float_height"] = opts["fh"]
+			base["float_z"] = opts["fz"]
+		}
+		for k, v := range opts {
+			if k == "fx" || k == "fy" || k == "fw" || k == "fh" || k == "fz" {
+				continue
+			}
+			base[k] = v
+		}
+		if err := rtuiSessionSetWidget(id, base); err != nil {
+			t.Fatal(err)
+		}
+		rtuiSessionAddWidget(area, id)
+		label, _ := rtuiSessionCreateWidget("label")
+		rtuiSessionSetWidget(label, map[string]any{"text": title, "height": 1})
+		rtuiSessionAddWidget(id, label)
+		return id, label
+	}
+	alpha, _ := makePanel("Alpha", false, map[string]any{})
+	beta, _ := makePanel("Beta", false, map[string]any{})
+	fpanel, flabel := makePanel("Float", true, map[string]any{"fx": 5, "fy": 3, "fw": 12, "fh": 5, "fz": 1})
+	gpanel, _ := makePanel("Top", true, map[string]any{"fx": 9, "fy": 4, "fw": 10, "fh": 5, "fz": 2})
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	rect := func(id int) (int, int, int, int) {
+		g, _ := rtuiSessionGetWidget(id)
+		x, _ := g["allocated_x"].(int)
+		y, _ := g["allocated_y"].(int)
+		w, _ := g["allocated_width"].(int)
+		h, _ := g["allocated_height"].(int)
+		return x, y, w, h
+	}
+	ax, ay, aw, ah := rect(alpha)
+	bx, by, bw, _ := rect(beta)
+	fx, fy, fw, fh := rect(fpanel)
+	gx, gy, gw, gh := rect(gpanel)
+	if ay != 1 || by != 8 || aw != 40 || bw != 40 || ah != 7 {
+		t.Fatalf("tiled layout = alpha(%d,%d,%d,%d) beta(%d,%d,%d)", ax, ay, aw, ah, bx, by, bw)
+	}
+	if fx != 5 || fy != 3 || fw != 12 || fh != 5 {
+		t.Fatalf("float rect = %d,%d,%d,%d, want 5,3,12,5", fx, fy, fw, fh)
+	}
+	if gx != 9 || gy != 4 || gw != 10 || gh != 5 {
+		t.Fatalf("top float rect = %d,%d,%d,%d, want 9,4,10,5", gx, gy, gw, gh)
+	}
+	// Click an exposed part of the lower floating panel to raise it above Top.
+	fake.feedInput("\x1b[<0;7;7M")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x1b[<0;7;7m")
+	_, _ = rtuiSessionPoll(100)
+	gf, _ := rtuiSessionGetWidget(fpanel)
+	gg, _ := rtuiSessionGetWidget(gpanel)
+	fz, _ := gf["float_z"].(int)
+	gz, _ := gg["float_z"].(int)
+	if fz <= gz {
+		t.Fatalf("floating raise failed: float z=%d top z=%d", fz, gz)
+	}
+	if gg["floating"] != true || gf["floating"] != true {
+		t.Fatalf("floating state lost: f=%v g=%v", gf["floating"], gg["floating"])
+	}
+	// Drag Float by its title: free move updates its floating rect.
+	fake.feedInput("\x1b[<0;7;3M")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move_start" || ev["child"] != fpanel || ev["floating"] != true {
+		t.Fatalf("floating move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;9;4M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move" || ev["floating"] != true || ev["x"] != 7 || ev["y"] != 4 {
+		t.Fatalf("floating move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;9;4m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true || ev["floating"] != true || ev["x"] != 7 || ev["y"] != 4 {
+		t.Fatalf("floating move_end = %#v, %v", ev, err)
+	}
+	fx, fy, fw, fh = rect(fpanel)
+	if fx != 7 || fy != 4 || fw != 12 || fh != 5 {
+		t.Fatalf("float after move = %d,%d,%d,%d", fx, fy, fw, fh)
+	}
+	// Resize from the bottom-right corner: right and bottom edges both change.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(fx+fw-1) + ";" + fmt.Sprint(fy+fh-1) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_start" || ev["floating"] != true || ev["widget"] != fpanel || ev["edge"] != "rb" {
+		t.Fatalf("floating resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(fx+fw+1) + ";" + fmt.Sprint(fy+fh+1) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize" || ev["floating"] != true || ev["width"] != fw+2 || ev["height"] != fh+2 {
+		t.Fatalf("floating resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(fx+fw+1) + ";" + fmt.Sprint(fy+fh+1) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_end" || ev["floating"] != true || ev["width"] != fw+2 || ev["height"] != fh+2 {
+		t.Fatalf("floating resize_end = %#v, %v", ev, err)
+	}
+	fx, fy, fw, fh = rect(fpanel)
+	if fx != 7 || fy != 4 || fw != 14 || fh != 7 {
+		t.Fatalf("float after resize = %d,%d,%d,%d", fx, fy, fw, fh)
+	}
+	// Ctrl-drag Float onto tiled Alpha to redock into its implicit row.
+	fake.feedInput("\x1b[<0;9;4M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move_start" || ev["floating"] != true {
+		t.Fatalf("dock move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<48;15;2M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move" || ev["docking"] != true {
+		t.Fatalf("dock preview move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;15;2m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true || ev["docked"] != true || ev["floating"] != false || ev["child"] != fpanel {
+		t.Fatalf("dock move_end = %#v, %v", ev, err)
+	}
+	gf, _ = rtuiSessionGetWidget(fpanel)
+	if gf["floating"] != false {
+		t.Fatalf("Float still floating after dock: %#v", gf["floating"])
+	}
+	fx, fy, fw, fh = rect(fpanel)
+	bx, by, bw, _ = rect(beta)
+	ax, ay, aw, _ = rect(alpha)
+	if fy != ay || fx >= bx && ay == by {
+		t.Fatalf("docked Float did not join Alpha row: float(%d,%d,%d,%d) alpha(%d,%d,%d) beta(%d,%d,%d)", fx, fy, fw, fh, ax, ay, aw, bx, by, bw)
+	}
+	if ay != 1 || by != 8 {
+		t.Fatalf("tiled rows changed unexpectedly after dock: alpha y=%d beta y=%d", ay, by)
+	}
+	// Drag tiled Beta outside the panel area to detach it as a floating panel.
+	fake.feedInput("\x1b[<0;3;8M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move_start" || ev["floating"] != false {
+		t.Fatalf("undock move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;45;5M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move" || ev["undock"] != true {
+		t.Fatalf("undock move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;45;5m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true || ev["floating"] != true {
+		t.Fatalf("undock move_end = %#v, %v", ev, err)
+	}
+	gb, _ := rtuiSessionGetWidget(beta)
+	if gb["floating"] != true {
+		t.Fatalf("Beta did not become floating: %#v", gb["floating"])
+	}
+	// Escape via widget option returns it to tiled layout.
+	if err := rtuiSessionSetWidget(beta, map[string]any{"floating": false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	gb, _ = rtuiSessionGetWidget(beta)
+	if gb["floating"] != false {
+		t.Fatalf("Beta still floating after programmatic redock")
+	}
+	_ = flabel
+}
+
+func TestRTUIPanelAreaRowSpanMosaic(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(60, 20)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	area, _ := rtuiSessionCreateWidget("panel_area")
+	if err := rtuiSessionSetWidget(area, map[string]any{
+		"x": 1, "y": 1, "width": 45, "height": 14,
+		"spacing": 1, "row_spacing": 1, "scrollable": false,
+		"resizable": true, "reorderable": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, area)
+	mk := func(title string, flex float64, brk bool, span int, rowWeight float64) int {
+		id, _ := rtuiSessionCreateWidget("panel")
+		if err := rtuiSessionSetWidget(id, map[string]any{
+			"title": title, "layout": "vertical", "spacing": 0,
+			"min_width": 6, "min_height": 3, "flex": flex,
+			"tile_break": brk, "tile_row_span": span, "tile_row_weight": rowWeight,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rtuiSessionAddWidget(area, id)
+		return id
+	}
+	cpu := mk("CPU", 60, true, 2, 5)
+	sideTop := mk("SideTop", 37, false, 1, 5)
+	sideBottom := mk("SideBottom", 37, true, 1, 8)
+	proc := mk("Proc", 60, true, 1, 11)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	rect := func(id int) (int, int, int, int) {
+		g, _ := rtuiSessionGetWidget(id)
+		x, _ := g["allocated_x"].(int)
+		y, _ := g["allocated_y"].(int)
+		w, _ := g["allocated_width"].(int)
+		h, _ := g["allocated_height"].(int)
+		return x, y, w, h
+	}
+	cx, cy, cw, ch := rect(cpu)
+	sx, sy, sw, sh := rect(sideTop)
+	bx, by, bw, bh := rect(sideBottom)
+	px, py, pw, ph := rect(proc)
+	if cx != 1 || cy != 1 || cw != 27 || ch != 8 {
+		t.Fatalf("CPU span rect = %d,%d,%d,%d, want 1,1,27,8", cx, cy, cw, ch)
+	}
+	if sx != 29 || sy != 1 || sw != 17 || sh != 3 {
+		t.Fatalf("SideTop rect = %d,%d,%d,%d, want 29,1,17,3", sx, sy, sw, sh)
+	}
+	if bx != 29 || by != 5 || bw != 17 || bh != 4 {
+		t.Fatalf("SideBottom rect = %d,%d,%d,%d, want 29,5,17,4", bx, by, bw, bh)
+	}
+	if px != 1 || py != 10 || pw != 45 || ph != 5 {
+		t.Fatalf("Proc rect = %d,%d,%d,%d, want 1,10,45,5", px, py, pw, ph)
+	}
+	// Resize the stacked side column between SideTop and SideBottom.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sx+2) + ";" + fmt.Sprint(sy+sh-1) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_start" || ev["axis"] != "vertical" {
+		t.Fatalf("span vertical resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(sx+2) + ";" + fmt.Sprint(sy+sh) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "resize" || ev["axis"] != "vertical" {
+		t.Fatalf("span vertical resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sx+2) + ";" + fmt.Sprint(sy+sh) + "m")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "resize_end" {
+		t.Fatalf("span vertical resize_end = %#v, %v", ev, err)
+	}
+	_, cy, _, ch = rect(cpu)
+	_, sy, _, sh = rect(sideTop)
+	_, by, _, bh = rect(sideBottom)
+	if sy != 1 || sh != 4 || by != 6 || bh != 3 || ch != 8 || cy != 1 {
+		t.Fatalf("after vertical resize cpu h=%d, sideTop y=%d h=%d, sideBottom y=%d h=%d", ch, sy, sh, by, bh)
+	}
+	// Resize the CPU/side column boundary; SideBottom follows the shared column.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(cx+cw-1) + ";" + fmt.Sprint(cy) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "resize_start" || ev["axis"] != "horizontal" {
+		t.Fatalf("span horizontal resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(cx+cw+1) + ";" + fmt.Sprint(cy) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "resize" || ev["axis"] != "horizontal" {
+		t.Fatalf("span horizontal resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(cx+cw+1) + ";" + fmt.Sprint(cy) + "m")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "resize_end" {
+		t.Fatalf("span horizontal resize_end = %#v, %v", ev, err)
+	}
+	_, _, cw, _ = rect(cpu)
+	_, _, sw, _ = rect(sideTop)
+	_, _, bw, _ = rect(sideBottom)
+	if cw != 29 || sw != 15 || bw != 15 {
+		t.Fatalf("after horizontal resize cpu w=%d sideTop w=%d sideBottom w=%d, want 29,15,15", cw, sw, bw)
+	}
+}
