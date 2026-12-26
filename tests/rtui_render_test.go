@@ -697,3 +697,59 @@ func BenchmarkRTUIPollIdleTimeoutWakeups(b *testing.B) {
 	b.StopTimer()
 	b.ReportMetric(float64(term.wakes.Load())/float64(b.N), "wakes/op")
 }
+
+func BenchmarkRTUITableScrollSizes(b *testing.B) {
+	for _, rowsCount := range []int{100, 1000, 10000} {
+		for _, tree := range []bool{false, true} {
+			name := fmt.Sprintf("rows=%d/tree=%v", rowsCount, tree)
+			b.Run(name, func(b *testing.B) {
+				term, _ := newRTUIBenchSession(b, 100, 24)
+				rows := make([]any, rowsCount)
+				for i := range rows {
+					if tree {
+						rows[i] = map[string]any{
+							"cells":    []any{i, fmt.Sprintf("row-%d", i), i % 100},
+							"children": []any{map[string]any{"cells": []any{i, "child", 1}}},
+						}
+					} else {
+						rows[i] = []any{i, fmt.Sprintf("row-%d", i), i % 100}
+					}
+				}
+				table, err := rtuiSessionCreateWidget("table")
+				if err != nil {
+					b.Fatal(err)
+				}
+				opts := map[string]any{
+					"x": 1, "y": 1, "width": 80, "height": 20,
+					"headers": []any{"ID", "NAME", "PCT"},
+					"rows":    rows,
+				}
+				if tree {
+					opts["tree"] = true
+				}
+				if err := rtuiSessionSetWidget(table, opts); err != nil {
+					b.Fatal(err)
+				}
+				if err := rtuiSessionAddWidget(0, table); err != nil {
+					b.Fatal(err)
+				}
+				if err := rtuiSessionRender(); err != nil {
+					b.Fatal(err)
+				}
+				term.bytesWritten.Store(0)
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					if err := rtuiSessionSetWidget(table, map[string]any{"selected": i % rowsCount}); err != nil {
+						b.Fatal(err)
+					}
+					if err := rtuiSessionRender(); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.StopTimer()
+				b.ReportMetric(float64(term.bytesWritten.Load())/float64(b.N), "output-bytes/op")
+			})
+		}
+	}
+}

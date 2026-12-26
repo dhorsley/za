@@ -1,0 +1,8 @@
+# Test: Exhaustive CASE with multi-value clauses still errors when incomplete
+enum Status (pending, running, completed, failed)
+task_status = Status.running
+
+case task_status full
+is Status.pending, Status.running
+    println "pending or running"
+endcase

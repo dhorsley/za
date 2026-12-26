@@ -500,14 +500,21 @@ func rtuiCellsEqual(a, b rtuiCell) bool {
 }
 
 type rtuiRenderer struct {
-	width     int
-	height    int
-	desired   *rtuiBuffer
-	displayed *rtuiBuffer
-	invalid   bool
-	out       []byte
-	changed   []bool
-	focusID   int
+	width             int
+	height            int
+	desired           *rtuiBuffer
+	displayed         *rtuiBuffer
+	invalid           bool
+	out               []byte
+	changed           []bool
+	focusID           int
+	hoverID           int
+	pressedID         int
+	moveChildID       int
+	moveTargetChildID int
+	moveDropEdge      int
+	tableResizeID     int
+	tableResizeCol    int
 }
 
 func newRTUIRenderer(width, height int) *rtuiRenderer {

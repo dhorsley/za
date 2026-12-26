@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -121,6 +123,9 @@ func (s *rtuiSession) focusableWidgetsLocked() []*rtuiWidget {
 	} else {
 		walk(s.root)
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].tabIndex < out[j].tabIndex
+	})
 	return out
 }
 
@@ -234,12 +239,18 @@ func rtuiSessionFocused() (int, error) {
 
 func (t *rtuiTheme) widgetInteractiveStyle(r *rtuiRenderer, w *rtuiWidget) rtuiStyle {
 	focused := r != nil && r.focusID == w.id
+	hovered := r != nil && r.hoverID == w.id
+	pressed := r != nil && r.pressedID == w.id
 	role := w.styleRole
 	if !w.enabled {
 		role = "disabled"
 	} else if w.kind == "button" {
-		if focused {
+		if pressed {
+			role = "pressed"
+		} else if focused {
 			role = "button_focus"
+		} else if hovered {
+			role = "hover"
 		} else if role == "" {
 			role = "button"
 		}
@@ -502,6 +513,37 @@ func (s *rtuiSession) handleKeyEventLocked(ev map[string]any) map[string]any {
 		return s.handleMenubarKeyLocked(active, ev)
 	}
 	key, _ := ev["key"].(string)
+	if key == "escape" && s.tableResizeWidgetID != 0 {
+		w, ok := s.widgets[s.tableResizeWidgetID]
+		col := s.tableResizeColumn
+		widths := append([]int(nil), s.tableResizeBase...)
+		if ok && w != nil {
+			w.columnWidths = append([]int(nil), widths...)
+			w.cachedColumnWidths = nil
+			if col >= 0 && col < len(widths) {
+				s.clearTableResizeLocked()
+				s.renderDirty = true
+				return map[string]any{
+					"type": "column_resize_end", "widget": w.id, "column": col,
+					"width": widths[col], "widths": rtuiIntSliceAny(widths), "cancelled": true,
+				}
+			}
+		}
+		s.clearTableResizeLocked()
+		s.renderDirty = true
+		return ev
+	}
+	if len(s.keyBindings) > 0 {
+		spec := key
+		if key == "char" {
+			if ch, _ := ev["ch"].(string); ch != "" {
+				spec = "char:" + ch
+			}
+		}
+		if action, ok := s.keyBindings[spec]; ok {
+			return map[string]any{"type": "action", "binding": spec, "action": action}
+		}
+	}
 	if key == "tab" || key == "shift_tab" {
 		dir := 1
 		if key == "shift_tab" {
@@ -560,6 +602,1038 @@ func (s *rtuiSession) handleKeyEventLocked(ev map[string]any) map[string]any {
 	return ev
 }
 
+func rtuiFloatSliceAny(values []float64) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
+}
+
+func rtuiIntSliceAny(values []int) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
+}
+
+func rtuiIntSlicesEqual(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func rtuiPointInRect(x, y int, r rtuiRect) bool {
+	return x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h
+}
+
+func rtuiContainerRatiosFromSizes(w *rtuiWidget, visible []*rtuiWidget, sizes []int) []float64 {
+	total := 0
+	for _, sz := range sizes {
+		if sz > 0 {
+			total += sz
+		}
+	}
+	if total <= 0 {
+		return make([]float64, len(w.children))
+	}
+	ratios := make([]float64, len(w.children))
+	for ci := range w.children {
+		ratios[ci] = 1
+	}
+	for vi, child := range visible {
+		for ci, c := range w.children {
+			if c == child {
+				if vi < len(sizes) && sizes[vi] > 0 {
+					ratios[ci] = float64(sizes[vi]) / float64(total)
+				} else {
+					ratios[ci] = 0.0001
+				}
+				break
+			}
+		}
+	}
+	return ratios
+}
+
+func rtuiContainerStoreFlexSizes(visible []*rtuiWidget, sizes []int) {
+	for i, child := range visible {
+		if i >= len(sizes) {
+			break
+		}
+		if sizes[i] < 1 {
+			child.flex = 0.0001
+		} else {
+			child.flex = float64(sizes[i])
+		}
+	}
+}
+
+func rtuiFindEdgeResizeTarget(w *rtuiWidget, x, y int) (*rtuiWidget, int, bool) {
+	if w == nil || w.hidden {
+		return nil, 0, false
+	}
+	for _, child := range w.children {
+		if child.hidden || !rtuiPointInRect(x, y, child.rect) {
+			continue
+		}
+		if c, idx, ok := rtuiFindEdgeResizeTarget(child, x, y); ok {
+			return c, idx, true
+		}
+	}
+	if !w.resizable || w.kind == "splitter" || (w.layout != "horizontal" && w.layout != "vertical") {
+		return nil, 0, false
+	}
+	visible := rtuiSplitVisibleChildren(w)
+	for i := 0; i < len(visible)-1; i++ {
+		left := visible[i]
+		right := visible[i+1]
+		if w.layout == "horizontal" {
+			if x != left.rect.x+left.rect.w-1 && x != right.rect.x {
+				continue
+			}
+			yStart := left.rect.y
+			if right.rect.y > yStart {
+				yStart = right.rect.y
+			}
+			yEnd := left.rect.y + left.rect.h
+			if right.rect.y+right.rect.h < yEnd {
+				yEnd = right.rect.y + right.rect.h
+			}
+			if y >= yStart && y < yEnd {
+				return w, i, true
+			}
+		} else {
+			if y != left.rect.y+left.rect.h-1 && y != right.rect.y {
+				continue
+			}
+			xStart := left.rect.x
+			if right.rect.x > xStart {
+				xStart = right.rect.x
+			}
+			xEnd := left.rect.x + left.rect.w
+			if right.rect.x+right.rect.w < xEnd {
+				xEnd = right.rect.x + right.rect.w
+			}
+			if x >= xStart && x < xEnd {
+				return w, i, true
+			}
+		}
+	}
+	return nil, 0, false
+}
+
+func rtuiFindPanelAreaResizeTarget(w *rtuiWidget, x, y int) (*rtuiWidget, string, int, int, bool) {
+	if w == nil || w.hidden || !rtuiPointInRect(x, y, w.rect) {
+		return nil, "", 0, 0, false
+	}
+	for _, child := range w.children {
+		if child.hidden || !rtuiPointInRect(x, y, child.rect) {
+			continue
+		}
+		if area, axis, row, boundary, ok := rtuiFindPanelAreaResizeTarget(child, x, y); ok {
+			return area, axis, row, boundary, true
+		}
+	}
+	if w.kind != "panel_area" || !w.resizable {
+		return nil, "", 0, 0, false
+	}
+	rows := rtuiPanelRows(w)
+	for ri, row := range rows {
+		for ci := 0; ci < len(row.children)-1; ci++ {
+			left := row.children[ci]
+			right := row.children[ci+1]
+			if x != left.rect.x+left.rect.w-1 && x != right.rect.x {
+				continue
+			}
+			yStart := left.rect.y
+			if right.rect.y > yStart {
+				yStart = right.rect.y
+			}
+			yEnd := left.rect.y + left.rect.h
+			if right.rect.y+right.rect.h < yEnd {
+				yEnd = right.rect.y + right.rect.h
+			}
+			if y >= yStart && y < yEnd {
+				return w, "h", ri, ci, true
+			}
+		}
+	}
+	for ri := 0; ri < len(rows)-1; ri++ {
+		a := rows[ri]
+		b := rows[ri+1]
+		if len(a.children) == 0 || len(b.children) == 0 {
+			continue
+		}
+		aFirst, aLast := a.children[0], a.children[len(a.children)-1]
+		bFirst, bLast := b.children[0], b.children[len(b.children)-1]
+		bottom := aFirst.rect.y + aFirst.rect.h
+		top := bFirst.rect.y
+		if y != bottom-1 && !(top > bottom && y >= bottom && y <= top) {
+			continue
+		}
+		xStart := aFirst.rect.x
+		if bFirst.rect.x > xStart {
+			xStart = bFirst.rect.x
+		}
+		xEnd := aLast.rect.x + aLast.rect.w
+		if bLast.rect.x+bLast.rect.w < xEnd {
+			xEnd = bLast.rect.x + bLast.rect.w
+		}
+		if x >= xStart && x < xEnd {
+			return w, "v", ri, ri, true
+		}
+	}
+	return nil, "", 0, 0, false
+}
+
+func rtuiPanelAreaSizes(rows []rtuiTileRow, axis string) []int {
+	if axis == "v" {
+		sizes := make([]int, len(rows))
+		for i, row := range rows {
+			if len(row.children) > 0 {
+				sizes[i] = row.children[0].rect.h
+			}
+			if sizes[i] <= 0 {
+				sizes[i] = rtuiPanelRowHeight(row, 1)
+			}
+		}
+		return sizes
+	}
+	return nil
+}
+
+func rtuiPanelNormalized(values []int) []float64 {
+	out := make([]float64, len(values))
+	total := 0
+	for _, v := range values {
+		if v > 0 {
+			total += v
+		}
+	}
+	if total <= 0 {
+		return out
+	}
+	for i, v := range values {
+		if v > 0 {
+			out[i] = float64(v) / float64(total)
+		} else {
+			out[i] = 0.0001
+		}
+	}
+	return out
+}
+
+func rtuiPanelApplyResizeDelta(base []int, divider, delta int, mins, maxs []int, linked bool) []int {
+	n := len(base)
+	sizes := append([]int(nil), base...)
+	if divider < 0 || divider >= n-1 || len(sizes) != n {
+		return sizes
+	}
+	left := sizes[divider]
+	right := sizes[divider+1]
+	leftNew := left + delta
+	rightNew := right - delta
+	if leftNew < mins[divider] {
+		leftNew = mins[divider]
+	}
+	if maxs[divider] > 0 && leftNew > maxs[divider] {
+		leftNew = maxs[divider]
+	}
+	if rightNew < mins[divider+1] {
+		rightNew = mins[divider+1]
+	}
+	if maxs[divider+1] > 0 && rightNew > maxs[divider+1] {
+		rightNew = maxs[divider+1]
+	}
+	sizes[divider] = leftNew
+	sizes[divider+1] = rightNew
+	remaining := (left + right) - (leftNew + rightNew)
+	if linked && remaining != 0 {
+		if remaining > 0 {
+			for i := divider + 2; i < n && remaining > 0; i++ {
+				room := sizes[i] - mins[i]
+				if room <= 0 {
+					continue
+				}
+				move := remaining
+				if move > room {
+					move = room
+				}
+				sizes[i] -= move
+				sizes[divider] += move
+				remaining -= move
+			}
+		} else {
+			need := -remaining
+			for i := divider - 1; i >= 0 && need > 0; i-- {
+				room := sizes[i] - mins[i]
+				if room <= 0 {
+					continue
+				}
+				move := need
+				if move > room {
+					move = room
+				}
+				sizes[i] -= move
+				sizes[divider+1] += move
+				need -= move
+			}
+		}
+	}
+	return sizes
+}
+
+func rtuiMoveModifierMatches(ev map[string]any, modifier string) bool {
+	switch strings.ToLower(strings.TrimSpace(modifier)) {
+	case "none":
+		return true
+	case "ctrl":
+		v, _ := ev["ctrl"].(bool)
+		return v
+	case "shift":
+		v, _ := ev["shift"].(bool)
+		return v
+	default:
+		v, _ := ev["alt"].(bool)
+		return v
+	}
+}
+
+const (
+	rtuiDropEdgeNone = iota
+	rtuiDropEdgeLeft
+	rtuiDropEdgeRight
+	rtuiDropEdgeTop
+	rtuiDropEdgeBottom
+)
+
+func rtuiDropEdgeFor(w *rtuiWidget, after bool) int {
+	if w != nil && w.layout == "vertical" {
+		if after {
+			return rtuiDropEdgeBottom
+		}
+		return rtuiDropEdgeTop
+	}
+	if after {
+		return rtuiDropEdgeRight
+	}
+	return rtuiDropEdgeLeft
+}
+
+func rtuiFindPanelMoveTarget(w *rtuiWidget, x, y int, ev map[string]any) (*rtuiWidget, int, *rtuiWidget, bool) {
+	if w == nil || w.hidden {
+		return nil, 0, nil, false
+	}
+	for _, child := range w.children {
+		if child.hidden || !rtuiPointInRect(x, y, child.rect) {
+			continue
+		}
+		if c, idx, target, ok := rtuiFindPanelMoveTarget(child, x, y, ev); ok {
+			return c, idx, target, true
+		}
+	}
+	if !w.reorderable || (w.layout != "horizontal" && w.layout != "vertical" && w.kind != "panel_area") {
+		return nil, 0, nil, false
+	}
+	modifierOK := rtuiMoveModifierMatches(ev, w.moveModifier)
+	for idx, child := range w.children {
+		if child.hidden || !child.movable || !rtuiPointInRect(x, y, child.rect) {
+			continue
+		}
+		titleHit := child.kind == "panel" && child.title != "" && y == child.rect.y
+		if modifierOK || titleHit {
+			return w, idx, child, true
+		}
+	}
+	return nil, 0, nil, false
+}
+
+func rtuiMoveEdgeStrip(extent int) int {
+	strip := extent / 4
+	if strip < 2 {
+		strip = 2
+	}
+	if strip > 16 {
+		strip = 16
+	}
+	if extent > 0 && strip > extent/2 {
+		strip = extent / 2
+	}
+	if strip < 1 {
+		strip = 1
+	}
+	return strip
+}
+
+func rtuiPointInRectMargin(x, y int, r rtuiRect, margin int) bool {
+	return x >= r.x-margin && x < r.x+r.w+margin && y >= r.y && y < r.y+r.h
+}
+
+func rtuiMoveDropPosition(w *rtuiWidget, moved *rtuiWidget, x, y int) (int, int, int) {
+	if w == nil {
+		return 0, 0, 0
+	}
+	visible := rtuiSplitVisibleChildren(w)
+	if len(visible) == 0 {
+		return 0, 0, 0
+	}
+	movedIdx := -1
+	for i, child := range visible {
+		if child == moved {
+			movedIdx = i
+			break
+		}
+	}
+	var hover *rtuiWidget
+	hoverIdx := -1
+	for i, child := range visible {
+		if child == moved || child.hidden {
+			continue
+		}
+		if rtuiPointInRect(x, y, child.rect) {
+			hover = child
+			hoverIdx = i
+			break
+		}
+	}
+	if hover == nil {
+		for i, child := range visible {
+			if child == moved || child.hidden {
+				continue
+			}
+			if w.layout == "vertical" {
+				if y >= child.rect.y && y < child.rect.y+child.rect.h {
+					hover = child
+					hoverIdx = i
+					break
+				}
+			} else if x >= child.rect.x && x < child.rect.x+child.rect.w {
+				hover = child
+				hoverIdx = i
+				break
+			}
+		}
+	}
+	if hover != nil {
+		idx := hoverIdx
+		strip := rtuiMoveEdgeStrip(hover.rect.w)
+		after := x >= hover.rect.x+hover.rect.w-strip
+		if after {
+			idx++
+		}
+		if movedIdx >= 0 && movedIdx < idx {
+			idx--
+		}
+		return idx, hover.id, rtuiDropEdgeFor(w, after)
+	}
+	if movedIdx >= 0 && rtuiPointInRect(x, y, moved.rect) {
+		return movedIdx, 0, rtuiDropEdgeNone
+	}
+	remaining := make([]*rtuiWidget, 0, len(visible))
+	for _, child := range visible {
+		if child != moved {
+			remaining = append(remaining, child)
+		}
+	}
+	target := 0
+	for _, child := range remaining {
+		if w.layout == "vertical" {
+			center := child.rect.y + child.rect.h/2
+			if y > center {
+				target++
+			}
+		} else {
+			center := child.rect.x + child.rect.w/2
+			if x > center {
+				target++
+			}
+		}
+	}
+	targetID := 0
+	edge := rtuiDropEdgeNone
+	if len(remaining) > 0 {
+		if target >= len(remaining) {
+			targetID = remaining[len(remaining)-1].id
+			edge = rtuiDropEdgeFor(w, true)
+		} else {
+			targetID = remaining[target].id
+			edge = rtuiDropEdgeFor(w, false)
+		}
+	}
+	return target, targetID, edge
+}
+
+func rtuiMoveMinimumWidth(child *rtuiWidget) int {
+	if child == nil {
+		return 1
+	}
+	if child.minWidth > 0 {
+		return child.minWidth
+	}
+	switch child.kind {
+	case "panel", "container", "scroll_view", "splitter", "modal", "grid", "dock":
+		return 12
+	}
+	return 4
+}
+
+func rtuiMoveInsertFits(w *rtuiWidget, moved *rtuiWidget, insertIdx int, theme *rtuiTheme) bool {
+	if w == nil || moved == nil || theme == nil || w.layout != "horizontal" {
+		return true
+	}
+	visible := rtuiSplitVisibleChildren(w)
+	total := 0
+	inserted := false
+	count := 0
+	for _, child := range visible {
+		if child == moved {
+			continue
+		}
+		if !inserted && count == insertIdx {
+			total += rtuiMoveMinimumWidth(moved)
+			count++
+			inserted = true
+		}
+		total += rtuiMoveMinimumWidth(child)
+		count++
+	}
+	if !inserted {
+		total += rtuiMoveMinimumWidth(moved)
+		count++
+	}
+	if count > 1 {
+		spacing := w.spacing
+		if spacing < 0 {
+			spacing = 0
+		}
+		total += spacing * (count - 1)
+	}
+	content := w.contentRect(theme)
+	return total <= content.w
+}
+
+func rtuiMoveInsertIdxForTarget(target, moved *rtuiWidget, fullIdx int) int {
+	if target == nil || moved == nil || moved.parent != target {
+		return fullIdx
+	}
+	visible := rtuiSplitVisibleChildren(target)
+	movedIdx := -1
+	for i, child := range visible {
+		if child == moved {
+			movedIdx = i
+			break
+		}
+	}
+	if movedIdx >= 0 && movedIdx < fullIdx {
+		return fullIdx - 1
+	}
+	return fullIdx
+}
+
+func rtuiMoveWrapDestination(row, moved *rtuiWidget, theme *rtuiTheme) (*rtuiWidget, int, int, int, bool) {
+	if row == nil || moved == nil || theme == nil {
+		return nil, 0, 0, 0, false
+	}
+	parent := row.parent
+	if parent == nil || !parent.reorderable || parent.layout != "vertical" {
+		return nil, 0, 0, 0, false
+	}
+	visible := rtuiSplitVisibleChildren(parent)
+	rowPos := -1
+	for i, child := range visible {
+		if child == row {
+			rowPos = i
+			break
+		}
+	}
+	if rowPos < 0 {
+		return nil, 0, 0, 0, false
+	}
+	for j := rowPos + 1; j < len(visible); j++ {
+		sib := visible[j]
+		if sib == moved || sib.hidden {
+			continue
+		}
+		if sib.reorderable && sib.layout == "horizontal" {
+			if rtuiMoveInsertFits(sib, moved, 0, theme) {
+				targetID := 0
+				for _, child := range rtuiSplitVisibleChildren(sib) {
+					if child != moved {
+						targetID = child.id
+						break
+					}
+				}
+				if targetID == 0 {
+					targetID = sib.id
+				}
+				return sib, 0, targetID, rtuiDropEdgeFor(sib, false), true
+			}
+			continue
+		}
+		idx := rtuiMoveInsertIdxForTarget(parent, moved, j)
+		return parent, idx, sib.id, rtuiDropEdgeFor(parent, false), true
+	}
+	idx := rtuiMoveInsertIdxForTarget(parent, moved, len(visible))
+	return parent, idx, row.id, rtuiDropEdgeFor(parent, true), true
+}
+
+func rtuiFindMoveDestination(w *rtuiWidget, moved *rtuiWidget, x, y int, theme *rtuiTheme, margin int) (*rtuiWidget, int, int, int, bool) {
+	if w == nil || w.hidden || !rtuiPointInRectMargin(x, y, w.rect, margin) {
+		return nil, 0, 0, 0, false
+	}
+	for _, child := range w.children {
+		if child.hidden || child == moved || !rtuiPointInRectMargin(x, y, child.rect, margin) {
+			continue
+		}
+		if c, idx, targetID, edge, ok := rtuiFindMoveDestination(child, moved, x, y, theme, margin); ok {
+			return c, idx, targetID, edge, true
+		}
+	}
+	if w.kind == "panel_area" {
+		if w.reorderable {
+			if idx, targetID, edge, ok := rtuiPanelDropPlan(w, moved, x, y, theme, margin); ok {
+				return w, idx, targetID, edge, true
+			}
+		}
+		return nil, 0, 0, 0, false
+	}
+	if w.reorderable && (w.layout == "horizontal" || w.layout == "vertical") {
+		idx, targetID, edge := rtuiMoveDropPosition(w, moved, x, y)
+		if w.layout == "horizontal" && theme != nil && !rtuiMoveInsertFits(w, moved, idx, theme) {
+			if fallback, fallbackIdx, fallbackTarget, fallbackEdge, ok := rtuiMoveWrapDestination(w, moved, theme); ok {
+				return fallback, fallbackIdx, fallbackTarget, fallbackEdge, true
+			}
+		}
+		return w, idx, targetID, edge, true
+	}
+	return nil, 0, 0, 0, false
+}
+
+func rtuiPanelChildFlatIndex(rows []rtuiTileRow, target *rtuiWidget, after bool, moved *rtuiWidget) int {
+	idx := 0
+	for _, row := range rows {
+		for _, child := range row.children {
+			if child == moved {
+				continue
+			}
+			if child == target {
+				if after {
+					return idx + 1
+				}
+				return idx
+			}
+			idx++
+		}
+	}
+	return idx
+}
+
+func rtuiPanelRowFits(row rtuiTileRow, moved *rtuiWidget, contentW, spacing int) bool {
+	if moved == nil {
+		return false
+	}
+	count := 0
+	total := 0
+	for _, child := range row.children {
+		if child == moved {
+			continue
+		}
+		total += rtuiMoveMinimumWidth(child)
+		count++
+	}
+	total += rtuiMoveMinimumWidth(moved)
+	count++
+	if count > 1 {
+		if spacing < 0 {
+			spacing = 0
+		}
+		total += spacing * (count - 1)
+	}
+	return total <= contentW
+}
+
+func rtuiPanelDropPlan(w *rtuiWidget, moved *rtuiWidget, x, y int, theme *rtuiTheme, margin int) (int, int, int, bool) {
+	if w == nil || moved == nil || theme == nil {
+		return 0, 0, 0, false
+	}
+	rows := rtuiPanelRows(w)
+	if len(rows) == 0 {
+		return 0, w.id, rtuiDropEdgeBottom, true
+	}
+	content := w.contentRect(theme)
+	spacing := w.spacing
+	if spacing < 0 {
+		spacing = 0
+	}
+	if rtuiPointInRect(x, y, moved.rect) {
+		idx := 0
+		for _, child := range rtuiSplitVisibleChildren(w) {
+			if child == moved {
+				return idx, 0, 0, true
+			}
+			idx++
+		}
+		return 0, 0, 0, true
+	}
+	targetRow := -1
+	target := (*rtuiWidget)(nil)
+	for ri := range rows {
+		for _, child := range rows[ri].children {
+			if child == moved {
+				continue
+			}
+			if rtuiPointInRect(x, y, child.rect) || (margin > 0 && rtuiPointInRectMargin(x, y, child.rect, margin)) {
+				targetRow = ri
+				target = child
+				break
+			}
+		}
+		if target != nil {
+			break
+		}
+	}
+	if target != nil {
+		strip := rtuiMoveEdgeStrip(target.rect.w)
+		after := x >= target.rect.x+target.rect.w-strip
+		if rtuiPanelRowFits(rows[targetRow], moved, content.w, spacing) {
+			edge := rtuiDropEdgeLeft
+			if after {
+				edge = rtuiDropEdgeRight
+			}
+			return rtuiPanelChildFlatIndex(rows, target, after, moved), target.id, edge, true
+		}
+		for j := targetRow + 1; j < len(rows); j++ {
+			if !rtuiPanelRowFits(rows[j], moved, content.w, spacing) {
+				continue
+			}
+			first := (*rtuiWidget)(nil)
+			for _, child := range rows[j].children {
+				if child != moved {
+					first = child
+					break
+				}
+			}
+			if first == nil {
+				continue
+			}
+			return rtuiPanelChildFlatIndex(rows, first, false, moved), first.id, rtuiDropEdgeLeft, true
+		}
+		last := target
+		for _, child := range rows[targetRow].children {
+			if child != moved {
+				last = child
+			}
+		}
+		return rtuiPanelChildFlatIndex(rows, last, true, moved), last.id, rtuiDropEdgeBottom, true
+	}
+	// Empty area inside a row band: append to that row if it fits, otherwise
+	// create a new row after it.
+	for _, row := range rows {
+		if len(row.children) == 0 {
+			continue
+		}
+		ry := row.children[0].rect.y
+		rh := row.children[0].rect.h
+		if y < ry || y >= ry+rh {
+			continue
+		}
+		last := (*rtuiWidget)(nil)
+		for _, child := range row.children {
+			if child != moved {
+				last = child
+			}
+		}
+		if last == nil {
+			continue
+		}
+		if rtuiPanelRowFits(row, moved, content.w, spacing) && x >= last.rect.x {
+			return rtuiPanelChildFlatIndex(rows, last, true, moved), last.id, rtuiDropEdgeRight, true
+		}
+		return rtuiPanelChildFlatIndex(rows, last, true, moved), last.id, rtuiDropEdgeBottom, true
+	}
+	// Pointer is above, between, or below rows: insert as a new row at the
+	// nearest row boundary.
+	insertRow := len(rows)
+	for ri, row := range rows {
+		if len(row.children) == 0 {
+			continue
+		}
+		first := row.children[0]
+		center := first.rect.y + first.rect.h/2
+		if y < center {
+			insertRow = ri
+			break
+		}
+	}
+	if insertRow <= 0 {
+		firstRow := 0
+		for firstRow < len(rows) && len(rows[firstRow].children) == 0 {
+			firstRow++
+		}
+		if firstRow >= len(rows) {
+			return 0, w.id, rtuiDropEdgeTop, true
+		}
+		first := rows[firstRow].children[0]
+		if first == moved && len(rows[firstRow].children) > 1 {
+			first = rows[firstRow].children[1]
+		}
+		if first == moved {
+			return 0, w.id, rtuiDropEdgeTop, true
+		}
+		return rtuiPanelChildFlatIndex(rows, first, false, moved), first.id, rtuiDropEdgeTop, true
+	}
+	if insertRow >= len(rows) {
+		lastRow := len(rows) - 1
+		for lastRow >= 0 && len(rows[lastRow].children) == 0 {
+			lastRow--
+		}
+		if lastRow < 0 {
+			return 0, w.id, rtuiDropEdgeBottom, true
+		}
+		last := rows[lastRow].children[len(rows[lastRow].children)-1]
+		if last == moved && len(rows[lastRow].children) > 1 {
+			last = rows[lastRow].children[len(rows[lastRow].children)-2]
+		}
+		if last == moved {
+			return 0, w.id, rtuiDropEdgeBottom, true
+		}
+		return rtuiPanelChildFlatIndex(rows, last, true, moved), last.id, rtuiDropEdgeBottom, true
+	}
+	first := rows[insertRow].children[0]
+	if first == moved && len(rows[insertRow].children) > 1 {
+		first = rows[insertRow].children[1]
+	}
+	if first == moved {
+		return 0, w.id, rtuiDropEdgeTop, true
+	}
+	return rtuiPanelChildFlatIndex(rows, first, false, moved), first.id, rtuiDropEdgeTop, true
+}
+
+func rtuiPanelMoveChild(area, moved *rtuiWidget, targetID int, edge, fallbackIdx int) bool {
+	if area == nil || moved == nil || area.kind != "panel_area" {
+		return false
+	}
+	oldOrder := make([]int, 0, len(area.children))
+	oldBreaks := make([]bool, 0, len(area.children))
+	for _, child := range area.children {
+		if child.hidden {
+			continue
+		}
+		oldOrder = append(oldOrder, child.id)
+		oldBreaks = append(oldBreaks, child.tileBreak)
+	}
+	rows := rtuiPanelRows(area)
+	srcHeight := moved.tileRowHeight
+	srcWeight := moved.tileRowWeight
+	if srcWeight <= 0 {
+		srcWeight = 1
+	}
+	removed := false
+	for ri := range rows {
+		for ci, child := range rows[ri].children {
+			if child != moved {
+				continue
+			}
+			if srcHeight == 0 {
+				srcHeight = rows[ri].height
+			}
+			rows[ri].children = append(rows[ri].children[:ci], rows[ri].children[ci+1:]...)
+			if len(rows[ri].children) == 0 {
+				rows = append(rows[:ri], rows[ri+1:]...)
+			}
+			removed = true
+			break
+		}
+		if removed {
+			break
+		}
+	}
+	if !removed && moved.parent != area {
+		removed = true
+	}
+	targetRow, targetCol := -1, -1
+	if targetID != 0 {
+		for ri := range rows {
+			for ci, child := range rows[ri].children {
+				if child.id == targetID && child != moved {
+					targetRow, targetCol = ri, ci
+					break
+				}
+			}
+			if targetRow >= 0 {
+				break
+			}
+		}
+	}
+	newRow := func(children []*rtuiWidget, height int, weight float64) rtuiTileRow {
+		if weight <= 0 {
+			weight = 1
+		}
+		return rtuiTileRow{children: children, height: height, weight: weight}
+	}
+	if targetRow < 0 {
+		// No surviving target: insert at the flat fallback position as a new row.
+		row := newRow([]*rtuiWidget{moved}, srcHeight, srcWeight)
+		flat := 0
+		placed := false
+		for ri := range rows {
+			next := flat + len(rows[ri].children)
+			if !placed && fallbackIdx <= next {
+				rows = append(rows[:ri], append([]rtuiTileRow{row}, rows[ri:]...)...)
+				placed = true
+				break
+			}
+			flat = next
+		}
+		if !placed {
+			rows = append(rows, row)
+		}
+	} else {
+		rowHeight := rows[targetRow].height
+		rowWeight := rows[targetRow].weight
+		switch edge {
+		case rtuiDropEdgeLeft:
+			rows[targetRow].children = append(rows[targetRow].children, nil)
+			copy(rows[targetRow].children[targetCol+1:], rows[targetRow].children[targetCol:])
+			rows[targetRow].children[targetCol] = moved
+			moved.tileRowHeight = rowHeight
+			moved.tileRowWeight = rowWeight
+		case rtuiDropEdgeRight:
+			rows[targetRow].children = append(rows[targetRow].children, nil)
+			copy(rows[targetRow].children[targetCol+2:], rows[targetRow].children[targetCol+1:])
+			rows[targetRow].children[targetCol+1] = moved
+			moved.tileRowHeight = rowHeight
+			moved.tileRowWeight = rowWeight
+		case rtuiDropEdgeTop:
+			row := newRow([]*rtuiWidget{moved}, srcHeight, srcWeight)
+			rows = append(rows[:targetRow], append([]rtuiTileRow{row}, rows[targetRow:]...)...)
+		default:
+			row := newRow([]*rtuiWidget{moved}, srcHeight, srcWeight)
+			idx := targetRow + 1
+			rows = append(rows[:idx], append([]rtuiTileRow{row}, rows[idx:]...)...)
+		}
+	}
+	moved.parent = area
+	rtuiPanelApplyRows(area, rows)
+	newOrder := make([]int, 0, len(area.children))
+	newBreaks := make([]bool, 0, len(area.children))
+	for _, child := range area.children {
+		if child.hidden {
+			continue
+		}
+		newOrder = append(newOrder, child.id)
+		newBreaks = append(newBreaks, child.tileBreak)
+	}
+	if len(oldOrder) != len(newOrder) {
+		return true
+	}
+	for i := range oldOrder {
+		if oldOrder[i] != newOrder[i] || oldBreaks[i] != newBreaks[i] {
+			return true
+		}
+	}
+	return moved.tileRowHeight != srcHeight || moved.tileRowWeight != srcWeight
+}
+
+func rtuiMoveChildToContainer(moved *rtuiWidget, target *rtuiWidget, targetVisible int) bool {
+	if moved == nil || target == nil || moved.parent == nil {
+		return false
+	}
+	source := moved.parent
+	if source == target {
+		return rtuiReorderVisibleChild(target, moved, targetVisible)
+	}
+	insertAt := len(target.children)
+	visIdx := 0
+	for i, child := range target.children {
+		if child.hidden {
+			continue
+		}
+		if visIdx == targetVisible {
+			insertAt = i
+			break
+		}
+		visIdx++
+	}
+	removed := false
+	for i, child := range source.children {
+		if child == moved {
+			source.children = append(source.children[:i], source.children[i+1:]...)
+			removed = true
+			break
+		}
+	}
+	if !removed {
+		return false
+	}
+	moved.parent = target
+	if insertAt > len(target.children) {
+		insertAt = len(target.children)
+	}
+	target.children = append(target.children, nil)
+	copy(target.children[insertAt+1:], target.children[insertAt:])
+	target.children[insertAt] = moved
+	return true
+}
+
+func rtuiReorderVisibleChild(w *rtuiWidget, moved *rtuiWidget, targetVisible int) bool {
+	if w == nil || moved == nil {
+		return false
+	}
+	from := -1
+	for i, child := range w.children {
+		if child == moved {
+			from = i
+			break
+		}
+	}
+	if from < 0 {
+		return false
+	}
+	remaining := make([]*rtuiWidget, 0, len(w.children)-1)
+	remaining = append(remaining, w.children[:from]...)
+	remaining = append(remaining, w.children[from+1:]...)
+	insertAt := len(remaining)
+	visIdx := 0
+	for i, child := range remaining {
+		if child.hidden {
+			continue
+		}
+		if visIdx == targetVisible {
+			insertAt = i
+			break
+		}
+		visIdx++
+	}
+	out := make([]*rtuiWidget, 0, len(w.children))
+	out = append(out, remaining[:insertAt]...)
+	out = append(out, moved)
+	out = append(out, remaining[insertAt:]...)
+	// Verify visible order changed before mutating.
+	same := len(out) == len(w.children)
+	if same {
+		for i := range out {
+			if out[i] != w.children[i] {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return false
+	}
+	w.children = out
+	return true
+}
+
 func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 	action, _ := ev["action"].(string)
 	row, _ := rtuiIntFromAny(ev["row"])
@@ -574,9 +1648,393 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 			return result
 		}
 	}
+	if s.tableResizeWidgetID != 0 && (action == "move" || action == "release") {
+		w, ok := s.widgets[s.tableResizeWidgetID]
+		col := s.tableResizeColumn
+		if ok && w != nil && w.kind == "table" && w.resizableColumns {
+			if action == "move" {
+				widths := rtuiTableResizeWidths(w, s.theme, col, x-s.tableResizeStartX, s.tableResizeBase)
+				if widths != nil && !rtuiIntSlicesEqual(w.columnWidths, widths) {
+					w.columnWidths = widths
+					w.cachedColumnWidths = nil
+					s.renderDirty = true
+					return map[string]any{
+						"type": "column_resize", "widget": w.id, "column": col,
+						"width": widths[col], "widths": rtuiIntSliceAny(widths),
+					}
+				}
+				return ev
+			}
+			widths := append([]int(nil), w.columnWidths...)
+			width := 0
+			if col >= 0 && col < len(widths) {
+				width = widths[col]
+			}
+			s.clearTableResizeLocked()
+			s.renderDirty = true
+			return map[string]any{
+				"type": "column_resize_end", "widget": w.id, "column": col,
+				"width": width, "widths": rtuiIntSliceAny(widths),
+			}
+		}
+		s.clearTableResizeLocked()
+		s.renderDirty = true
+	}
+	if s.moveWidgetID != 0 && s.moveChildID != 0 && (action == "move" || action == "release") {
+		source, sourceOK := s.widgets[s.moveWidgetID]
+		movedChild, childOK := s.widgets[s.moveChildID]
+		if sourceOK && childOK && source != nil && movedChild != nil && source.reorderable {
+			if action == "move" {
+				dest, to, targetID, edge, ok := rtuiFindMoveDestination(s.root, movedChild, x, y, s.theme, 0)
+				if !ok {
+					dest, to, targetID, edge, ok = rtuiFindMoveDestination(s.root, movedChild, x, y, s.theme, 2)
+				}
+				if !ok {
+					if s.moveTargetWidgetID != 0 || s.moveTargetChildID != 0 || s.moveDropEdge != 0 {
+						s.moveTargetWidgetID = 0
+						s.moveTargetChildID = 0
+						s.moveDropEdge = 0
+						s.renderDirty = true
+						return map[string]any{"type": "move", "widget": source.id, "from_widget": source.id, "child": movedChild.id, "index": s.moveTargetIdx, "to": s.moveTargetIdx, "from": s.moveChildIndex}
+					}
+					return ev
+				}
+				containerChanged := dest.id != s.moveTargetWidgetID || to != s.moveTargetIdx
+				targetChanged := targetID != s.moveTargetChildID || edge != s.moveDropEdge
+				s.moveTargetWidgetID = dest.id
+				s.moveTargetIdx = to
+				s.moveTargetChildID = targetID
+				s.moveDropEdge = edge
+				if containerChanged || targetChanged {
+					s.renderDirty = true
+					return map[string]any{"type": "move", "widget": dest.id, "from_widget": source.id, "child": movedChild.id, "index": to, "to": to, "from": s.moveChildIndex, "drop_edge": edge}
+				}
+				return ev
+			}
+			from := s.moveChildIndex
+			to := s.moveTargetIdx
+			target := source
+			if s.moveTargetWidgetID != 0 {
+				if t, ok := s.widgets[s.moveTargetWidgetID]; ok && t != nil {
+					target = t
+				} else {
+					to = -1
+				}
+			}
+			moved := false
+			if to >= 0 && s.moveTargetWidgetID != 0 && target != nil && target.reorderable {
+				if target.kind == "panel_area" {
+					if s.moveTargetChildID != 0 {
+						moved = rtuiPanelMoveChild(target, movedChild, s.moveTargetChildID, s.moveDropEdge, to)
+					}
+				} else {
+					moved = rtuiMoveChildToContainer(movedChild, target, to)
+				}
+			} else if to < 0 {
+				to = from
+			}
+			sourceID := source.id
+			targetID := target.id
+			childID := movedChild.id
+			s.clearMoveStateLocked()
+			s.renderDirty = true
+			return map[string]any{"type": "move_end", "widget": targetID, "from_widget": sourceID, "child": childID, "from": from, "to": to, "moved": moved, "index": to}
+		}
+		s.clearMoveStateLocked()
+		s.renderDirty = true
+	}
+	if s.resizeWidgetID != 0 && s.resizeTileAxis != "" && (action == "move" || action == "release") {
+		area, ok := s.widgets[s.resizeWidgetID]
+		if ok && area != nil && area.kind == "panel_area" && area.resizable {
+			rows := rtuiPanelRows(area)
+			if s.resizeTileAxis == "h" && s.resizeTileRow >= 0 && s.resizeTileRow < len(rows) {
+				row := rows[s.resizeTileRow]
+				if len(row.children) > 1 && s.resizeDivider >= 0 && s.resizeDivider < len(row.children)-1 && len(s.resizeBase) == len(row.children) {
+					if action == "move" {
+						delta := x - s.resizeStartX
+						mins := make([]int, len(row.children))
+						maxs := make([]int, len(row.children))
+						for i, ch := range row.children {
+							mins[i] = ch.minWidth
+							if mins[i] < 3 {
+								mins[i] = 3
+							}
+							maxs[i] = ch.maxWidth
+						}
+						newSizes := rtuiPanelApplyResizeDelta(s.resizeBase, s.resizeDivider, delta, mins, maxs, area.linked)
+						rtuiContainerStoreFlexSizes(row.children, newSizes)
+						s.renderDirty = true
+						return map[string]any{
+							"type": "resize", "widget": area.id, "index": s.resizeDivider,
+							"axis": "horizontal", "row": s.resizeTileRow,
+							"ratios": rtuiFloatSliceAny(rtuiPanelNormalized(newSizes)),
+							"sizes":  rtuiIntSliceAny(newSizes),
+						}
+					}
+					current := make([]int, len(row.children))
+					for i, ch := range row.children {
+						current[i] = ch.rect.w
+					}
+					s.resizeWidgetID = 0
+					s.resizeBase = nil
+					s.resizeTileAxis = ""
+					s.resizeTileRow = 0
+					s.renderDirty = true
+					return map[string]any{
+						"type": "resize_end", "widget": area.id, "index": s.resizeDivider,
+						"axis": "horizontal", "ratios": rtuiFloatSliceAny(rtuiPanelNormalized(current)),
+						"sizes": rtuiIntSliceAny(current),
+					}
+				}
+			} else if s.resizeTileAxis == "v" && s.resizeDivider >= 0 && s.resizeDivider < len(rows)-1 && len(s.resizeBase) == len(rows) {
+				if action == "move" {
+					delta := y - s.resizeStartY
+					mins := make([]int, len(rows))
+					maxs := make([]int, len(rows))
+					for i, row := range rows {
+						mins[i] = rtuiPanelRowMinHeight(row)
+					}
+					newSizes := rtuiPanelApplyResizeDelta(s.resizeBase, s.resizeDivider, delta, mins, maxs, false)
+					if area.scrollable {
+						for i := range rows {
+							rows[i].height = newSizes[i]
+						}
+					} else {
+						for i := range rows {
+							rows[i].weight = float64(newSizes[i])
+						}
+					}
+					rtuiPanelApplyRows(area, rows)
+					s.renderDirty = true
+					return map[string]any{
+						"type": "resize", "widget": area.id, "index": s.resizeDivider,
+						"axis": "vertical", "ratios": rtuiFloatSliceAny(rtuiPanelNormalized(newSizes)),
+						"sizes": rtuiIntSliceAny(newSizes),
+					}
+				}
+				current := rtuiPanelAreaSizes(rows, "v")
+				s.resizeWidgetID = 0
+				s.resizeBase = nil
+				s.resizeTileAxis = ""
+				s.resizeTileRow = 0
+				s.renderDirty = true
+				return map[string]any{
+					"type": "resize_end", "widget": area.id, "index": s.resizeDivider,
+					"axis": "vertical", "ratios": rtuiFloatSliceAny(rtuiPanelNormalized(current)),
+					"sizes": rtuiIntSliceAny(current),
+				}
+			}
+		}
+		s.resizeWidgetID = 0
+		s.resizeBase = nil
+		s.resizeTileAxis = ""
+		s.resizeTileRow = 0
+		s.renderDirty = true
+	}
+	if s.resizeWidgetID != 0 && (action == "move" || action == "release") {
+		if w, ok := s.widgets[s.resizeWidgetID]; ok && w.resizable && (w.kind == "splitter" || w.layout == "horizontal" || w.layout == "vertical") {
+			visible := rtuiSplitVisibleChildren(w)
+			isSplitter := w.kind == "splitter"
+			vertical := w.orientation == "vertical"
+			if !isSplitter {
+				vertical = w.layout == "vertical"
+			}
+			if action == "move" {
+				delta := x - s.resizeStartX
+				if vertical {
+					delta = y - s.resizeStartY
+				}
+				newSizes := rtuiSplitApplyDelta(w, s.resizeBase, s.resizeDivider, delta, w.linked)
+				var ratios []float64
+				if isSplitter {
+					rtuiSplitStoreSizes(w, visible, newSizes)
+					ratios = w.splitRatios
+				} else {
+					rtuiContainerStoreFlexSizes(visible, newSizes)
+					ratios = rtuiContainerRatiosFromSizes(w, visible, newSizes)
+				}
+				s.renderDirty = true
+				return map[string]any{
+					"type": "resize", "widget": w.id, "index": s.resizeDivider,
+					"ratios": rtuiFloatSliceAny(ratios),
+					"sizes":  rtuiIntSliceAny(newSizes),
+				}
+			}
+			var ratios []float64
+			var sizes []int
+			if isSplitter {
+				ratios = w.splitRatios
+				sizes = rtuiSplitCurrentSizes(w, visible)
+			} else {
+				sizes = rtuiSplitCurrentSizes(w, visible)
+				ratios = rtuiContainerRatiosFromSizes(w, visible, sizes)
+			}
+			s.resizeWidgetID = 0
+			s.resizeBase = nil
+			s.renderDirty = true
+			return map[string]any{
+				"type": "resize_end", "widget": w.id, "index": s.resizeDivider,
+				"ratios": rtuiFloatSliceAny(ratios), "sizes": rtuiIntSliceAny(sizes),
+			}
+		}
+		s.resizeWidgetID = 0
+		s.resizeBase = nil
+		s.resizeTileAxis = ""
+		s.resizeTileRow = 0
+	}
+	if action == "move" && s.dragWidgetID != 0 {
+		if w, ok := s.widgets[s.dragWidgetID]; ok && w.enabled && !w.hidden {
+			pos := s.inputPositionAtPointLocked(w, x, y)
+			if rtuiInputMoveCursor(w, pos, true) {
+				s.renderDirty = true
+				return rtuiInputCursorEvent(w)
+			}
+			return ev
+		}
+	}
+	if action == "release" {
+		if s.dragWidgetID != 0 {
+			s.dragWidgetID = 0
+			return ev
+		}
+		if s.pressedID != 0 {
+			s.pressedID = 0
+			s.renderDirty = true
+		}
+		if hit := s.widgetAtLocked(x, y); hit != nil && hit != s.root && hit.enabled && !hit.hidden {
+			if s.hoverID != hit.id {
+				s.hoverID = hit.id
+				s.renderDirty = true
+			}
+		} else if s.hoverID != 0 {
+			s.hoverID = 0
+			s.renderDirty = true
+		}
+		return ev
+	}
+	if action == "move" {
+		if s.dragWidgetID == 0 {
+			newHover := 0
+			if hit := s.widgetAtLocked(x, y); hit != nil && hit != s.root && hit.enabled && !hit.hidden {
+				newHover = hit.id
+			}
+			if newHover != s.hoverID {
+				s.hoverID = newHover
+				s.renderDirty = true
+			}
+		}
+		return ev
+	}
+	if action == "press" && button == 1 {
+		if area, axis, rowIdx, boundary, ok := rtuiFindPanelAreaResizeTarget(s.root, x, y); ok && area != nil {
+			rows := rtuiPanelRows(area)
+			var sizes []int
+			if axis == "h" && rowIdx >= 0 && rowIdx < len(rows) {
+				row := rows[rowIdx]
+				sizes = make([]int, len(row.children))
+				for i, ch := range row.children {
+					sizes[i] = ch.rect.w
+				}
+			} else if axis == "v" {
+				sizes = rtuiPanelAreaSizes(rows, "v")
+			}
+			if len(sizes) > 0 {
+				s.resizeWidgetID = area.id
+				s.resizeDivider = boundary
+				s.resizeStartX = x
+				s.resizeStartY = y
+				s.resizeBase = sizes
+				s.resizeTileAxis = axis
+				s.resizeTileRow = rowIdx
+				s.renderDirty = true
+				axisName := "vertical"
+				if axis == "h" {
+					axisName = "horizontal"
+				}
+				return map[string]any{
+					"type": "resize_start", "widget": area.id, "index": boundary,
+					"axis": axisName, "ratios": rtuiFloatSliceAny(rtuiPanelNormalized(sizes)),
+					"sizes": rtuiIntSliceAny(sizes),
+				}
+			}
+		}
+		if container, childIdx, child, ok := rtuiFindPanelMoveTarget(s.root, x, y, ev); ok && container != nil && child != nil {
+			s.moveWidgetID = container.id
+			s.moveChildID = child.id
+			s.moveChildIndex = childIdx
+			s.moveTargetWidgetID = container.id
+			s.moveTargetChildID = 0
+			s.moveDropEdge = 0
+			visIdx := 0
+			for i, c := range container.children {
+				if c.hidden {
+					continue
+				}
+				if i == childIdx {
+					break
+				}
+				visIdx++
+			}
+			s.moveTargetIdx = visIdx
+			s.renderDirty = true
+			return map[string]any{"type": "move_start", "widget": container.id, "from_widget": container.id, "child": child.id, "index": childIdx, "from": childIdx, "to": visIdx}
+		}
+		if container, idx, ok := rtuiFindEdgeResizeTarget(s.root, x, y); ok && container != nil {
+			visible := rtuiSplitVisibleChildren(container)
+			sizes := rtuiSplitCurrentSizes(container, visible)
+			ratios := rtuiContainerRatiosFromSizes(container, visible, sizes)
+			s.resizeWidgetID = container.id
+			s.resizeDivider = idx
+			s.resizeStartX = x
+			s.resizeStartY = y
+			s.resizeBase = sizes
+			s.renderDirty = true
+			return map[string]any{
+				"type": "resize_start", "widget": container.id, "index": idx,
+				"ratios": rtuiFloatSliceAny(ratios), "sizes": rtuiIntSliceAny(sizes),
+			}
+		}
+		if hit := s.widgetAtLocked(x, y); hit != nil && hit.kind == "table" && hit.enabled && !hit.hidden && hit.resizableColumns {
+			if col := rtuiTableResizeColumnAt(hit, s.theme, x, y); col >= 0 {
+				base := append([]int(nil), rtuiTableColumnWidths(hit)...)
+				if col >= 0 && col < len(base) {
+					hit.columnWidths = append([]int(nil), base...)
+					hit.cachedColumnWidths = nil
+					s.tableResizeWidgetID = hit.id
+					s.tableResizeColumn = col
+					s.tableResizeStartX = x
+					s.tableResizeBase = append([]int(nil), base...)
+					s.renderDirty = true
+					return map[string]any{
+						"type": "column_resize_start", "widget": hit.id, "column": col,
+						"width": base[col], "widths": rtuiIntSliceAny(base),
+					}
+				}
+			}
+		}
+	}
 	hit := s.widgetAtLocked(x, y)
 	if hit == nil || hit == s.root || !hit.enabled || hit.hidden {
+		if s.hoverID != 0 {
+			s.hoverID = 0
+			s.renderDirty = true
+		}
 		return ev
+	}
+	clickCount := 1
+	if action == "press" && button == 1 {
+		now := time.Now()
+		if s.lastClickID == hit.id && now.Sub(s.lastClickTime) <= 450*time.Millisecond {
+			clickCount = 2
+		} else {
+			clickCount = 1
+		}
+		s.lastClickID = hit.id
+		s.lastClickTime = now
+		s.pressedID = hit.id
+		s.hoverID = hit.id
+		s.renderDirty = true
+		ev["click_count"] = clickCount
 	}
 	var focusEv map[string]any
 	if hit.focusable {
@@ -633,6 +2091,9 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 		}
 	}
 	if actionEv != nil {
+		if cc, ok := ev["click_count"]; ok {
+			actionEv["click_count"] = cc
+		}
 		if focusEv != nil {
 			s.enqueueEventLocked(focusEv)
 		}
@@ -933,7 +2394,67 @@ func rtuiInputSetSelection(w *rtuiWidget, selected bool) {
 	}
 }
 
-func rtuiInputDeleteRange(w *rtuiWidget, lo, hi int) bool {
+func rtuiEditSnapshotOf(w *rtuiWidget) rtuiEditSnapshot {
+	return rtuiEditSnapshot{text: w.text, cursor: w.inputCursor, selectStart: w.inputSelect}
+}
+
+func rtuiInputPushUndo(w *rtuiWidget) {
+	if len(w.undoStack) >= 100 {
+		copy(w.undoStack, w.undoStack[1:])
+		w.undoStack = w.undoStack[:len(w.undoStack)-1]
+	}
+	w.undoStack = append(w.undoStack, rtuiEditSnapshotOf(w))
+	w.redoStack = nil
+}
+
+func rtuiInputRestoreSnapshot(w *rtuiWidget, snap rtuiEditSnapshot) {
+	w.text = snap.text
+	w.inputCursor = snap.cursor
+	w.inputSelect = snap.selectStart
+}
+
+func rtuiInputUndo(w *rtuiWidget, redo bool) bool {
+	if redo {
+		if len(w.redoStack) == 0 {
+			return false
+		}
+		current := rtuiEditSnapshotOf(w)
+		snap := w.redoStack[len(w.redoStack)-1]
+		w.redoStack = w.redoStack[:len(w.redoStack)-1]
+		w.undoStack = append(w.undoStack, current)
+		rtuiInputRestoreSnapshot(w, snap)
+		return true
+	}
+	if len(w.undoStack) == 0 {
+		return false
+	}
+	current := rtuiEditSnapshotOf(w)
+	snap := w.undoStack[len(w.undoStack)-1]
+	w.undoStack = w.undoStack[:len(w.undoStack)-1]
+	w.redoStack = append(w.redoStack, current)
+	rtuiInputRestoreSnapshot(w, snap)
+	return true
+}
+
+func rtuiInputSelectedText(w *rtuiWidget) string {
+	lo, hi, ok := rtuiInputSelectionRange(w)
+	if !ok {
+		return ""
+	}
+	runes := []rune(w.text)
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > len(runes) {
+		hi = len(runes)
+	}
+	if lo >= hi {
+		return ""
+	}
+	return string(runes[lo:hi])
+}
+
+func rtuiInputDeleteRangeRaw(w *rtuiWidget, lo, hi int) bool {
 	runes := []rune(w.text)
 	if lo < 0 {
 		lo = 0
@@ -952,6 +2473,22 @@ func rtuiInputDeleteRange(w *rtuiWidget, lo, hi int) bool {
 	return true
 }
 
+func rtuiInputDeleteRange(w *rtuiWidget, lo, hi int) bool {
+	runes := []rune(w.text)
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > len(runes) {
+		hi = len(runes)
+	}
+	if lo >= hi {
+		w.inputSelect = -1
+		return false
+	}
+	rtuiInputPushUndo(w)
+	return rtuiInputDeleteRangeRaw(w, lo, hi)
+}
+
 func rtuiInputDeleteSelection(w *rtuiWidget) bool {
 	lo, hi, ok := rtuiInputSelectionRange(w)
 	if !ok {
@@ -966,10 +2503,18 @@ func rtuiInputInsertText(w *rtuiWidget, text string, multiline bool) bool {
 	} else {
 		text = rtuiSanitizeSingleLine(text)
 	}
-	if text == "" && w.inputSelect < 0 {
+	lo, hi, hasSel := rtuiInputSelectionRange(w)
+	if text == "" && !hasSel {
 		return false
 	}
-	changed := rtuiInputDeleteSelection(w)
+	rtuiInputPushUndo(w)
+	changed := false
+	if hasSel {
+		changed = rtuiInputDeleteRangeRaw(w, lo, hi)
+	}
+	if text == "" {
+		return changed
+	}
 	runes := []rune(w.text)
 	insert := []rune(text)
 	if w.maxLength > 0 {
@@ -1119,6 +2664,38 @@ func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key
 		w.inputCursor = lenRunes
 		s.renderDirty = true
 		return rtuiInputCursorEvent(w), true
+	case "ctrl_z":
+		if rtuiInputUndo(w, false) {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
+	case "ctrl_y":
+		if rtuiInputUndo(w, true) {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
+	case "ctrl_c":
+		if txt := rtuiInputSelectedText(w); txt != "" {
+			s.setClipboardLocked(txt)
+			return rtuiInputCursorEvent(w), true
+		}
+		return ev, true
+	case "ctrl_x":
+		if txt := rtuiInputSelectedText(w); txt != "" {
+			s.setClipboardLocked(txt)
+			rtuiInputDeleteSelection(w)
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
+	case "ctrl_v":
+		if s.clipboard != "" && rtuiInputInsertText(w, s.clipboard, false) {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
 	case "ctrl_u":
 		if w.inputCursor > 0 {
 			rtuiInputDeleteRange(w, 0, w.inputCursor)
@@ -1260,6 +2837,38 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 		w.inputCursor = len([]rune(w.text))
 		s.renderDirty = true
 		return rtuiInputCursorEvent(w), true
+	case "ctrl_z":
+		if rtuiInputUndo(w, false) {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
+	case "ctrl_y":
+		if rtuiInputUndo(w, true) {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
+	case "ctrl_c":
+		if txt := rtuiInputSelectedText(w); txt != "" {
+			s.setClipboardLocked(txt)
+			return rtuiInputCursorEvent(w), true
+		}
+		return ev, true
+	case "ctrl_x":
+		if txt := rtuiInputSelectedText(w); txt != "" {
+			s.setClipboardLocked(txt)
+			rtuiInputDeleteSelection(w)
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
+	case "ctrl_v":
+		if s.clipboard != "" && rtuiInputInsertText(w, s.clipboard, true) {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
 	case "ctrl_s":
 		s.renderDirty = true
 		return map[string]any{"type": "submit", "widget": w.id, "value": w.text, "text": w.text}, true
@@ -1267,6 +2876,20 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 		return map[string]any{"type": "cancel", "widget": w.id, "value": w.text, "text": w.text}, true
 	}
 	return ev, false
+}
+
+func rtuiTableSelectedRowIndices(w *rtuiWidget) []int {
+	if w == nil || len(w.selectedRows) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(w.selectedRows))
+	for idx, on := range w.selectedRows {
+		if on {
+			out = append(out, idx)
+		}
+	}
+	sort.Ints(out)
+	return out
 }
 
 func rtuiTableSelectEvent(w *rtuiWidget) map[string]any {
@@ -1297,6 +2920,9 @@ func rtuiTableSelectEvent(w *rtuiWidget) map[string]any {
 	if treeRow {
 		ev["depth"] = depth
 		ev["expanded"] = expanded
+	}
+	if w.multiSelect {
+		ev["selected_rows"] = rtuiTableSelectedRowIndices(w)
 	}
 	if id, ok := rtuiTableRowID(row); ok {
 		ev["id"] = id
@@ -1335,6 +2961,60 @@ func (s *rtuiSession) handleTableKeyLocked(w *rtuiWidget, ev map[string]any, key
 	page := content.h - rtuiTableHeaderRows(w)
 	if page < 1 {
 		page = 1
+	}
+	if key == "ctrl_c" {
+		idxs := rtuiTableSelectedRowIndices(w)
+		if len(idxs) == 0 && w.selected >= 0 && w.selected < n {
+			idxs = []int{w.selected}
+		}
+		if len(idxs) == 0 {
+			return ev, true
+		}
+		lines := make([]string, 0, len(idxs))
+		for _, ri := range idxs {
+			if ri < 0 || ri >= n {
+				continue
+			}
+			cells := rows[ri].cells
+			parts := make([]string, len(cells))
+			for ci, cell := range cells {
+				parts[ci] = fmt.Sprint(cell)
+			}
+			lines = append(lines, strings.Join(parts, "\t"))
+		}
+		text := strings.Join(lines, "\n")
+		s.setClipboardLocked(text)
+		return map[string]any{"type": "copy", "widget": w.id, "text": text, "rows": idxs}, true
+	}
+	if w.hscroll && !w.tree && (key == "left" || key == "right") {
+		widths := rtuiTableColumnWidths(w)
+		totalW := 0
+		for i, cw := range widths {
+			totalW += cw
+			if i < len(widths)-1 {
+				totalW += 3
+			}
+		}
+		maxX := totalW - content.w
+		if maxX < 0 {
+			maxX = 0
+		}
+		oldX := w.scrollX
+		if key == "left" {
+			w.scrollX -= 2
+		} else {
+			w.scrollX += 2
+		}
+		if w.scrollX < 0 {
+			w.scrollX = 0
+		}
+		if w.scrollX > maxX {
+			w.scrollX = maxX
+		}
+		if w.scrollX != oldX {
+			s.renderDirty = true
+		}
+		return map[string]any{"type": "scroll", "widget": w.id, "scroll_x": w.scrollX}, true
 	}
 	switch key {
 	case "up":
@@ -1433,6 +3113,9 @@ func (s *rtuiSession) handleTableKeyLocked(w *rtuiWidget, ev map[string]any, key
 	}
 	if idx != old {
 		w.selected = idx
+		if w.multiSelect {
+			w.selectedRows = map[int]bool{idx: true}
+		}
 		s.renderDirty = true
 		return rtuiTableSelectEvent(w), true
 	}
@@ -1572,7 +3255,7 @@ func (s *rtuiSession) handleTreeKeyLocked(w *rtuiWidget, ev map[string]any, key 
 }
 
 func (s *rtuiSession) adjustScrollViewLocked(sv *rtuiWidget, delta int) bool {
-	if sv == nil || sv.kind != "scroll_view" {
+	if sv == nil || (sv.kind != "scroll_view" && !(sv.kind == "panel_area" && sv.scrollable)) {
 		return false
 	}
 	old := sv.scroll
@@ -1592,7 +3275,7 @@ func (s *rtuiSession) adjustScrollViewLocked(sv *rtuiWidget, delta int) bool {
 
 func (s *rtuiSession) scrollAncestorLocked(w *rtuiWidget) *rtuiWidget {
 	for p := w; p != nil; p = p.parent {
-		if p.kind == "scroll_view" {
+		if p.kind == "scroll_view" || (p.kind == "panel_area" && p.scrollable) {
 			return p
 		}
 	}
@@ -1660,6 +3343,59 @@ func (s *rtuiSession) handleMarkdownScrollLocked(w *rtuiWidget, delta int, absol
 	return map[string]any{"type": "scroll", "widget": w.id, "scroll": w.scroll}, true
 }
 
+func rtuiSliderClamp(w *rtuiWidget) {
+	if w.max <= w.min {
+		w.value = w.min
+		return
+	}
+	if w.value < w.min {
+		w.value = w.min
+	}
+	if w.value > w.max {
+		w.value = w.max
+	}
+}
+
+func rtuiSliderSetValue(w *rtuiWidget, v float64) bool {
+	old := w.value
+	w.value = v
+	rtuiSliderClamp(w)
+	return w.value != old
+}
+
+func (s *rtuiSession) handleSliderKeyLocked(w *rtuiWidget, ev map[string]any, key string) (map[string]any, bool) {
+	step := w.step
+	if step <= 0 {
+		step = 1
+	}
+	page := (w.max - w.min) / 10.0
+	if page <= 0 {
+		page = step
+	}
+	changed := false
+	switch key {
+	case "left", "down":
+		changed = rtuiSliderSetValue(w, w.value-step)
+	case "right", "up":
+		changed = rtuiSliderSetValue(w, w.value+step)
+	case "page_up":
+		changed = rtuiSliderSetValue(w, w.value+page)
+	case "page_down":
+		changed = rtuiSliderSetValue(w, w.value-page)
+	case "home":
+		changed = rtuiSliderSetValue(w, w.min)
+	case "end":
+		changed = rtuiSliderSetValue(w, w.max)
+	default:
+		return ev, false
+	}
+	if changed {
+		s.renderDirty = true
+		return map[string]any{"type": "change", "widget": w.id, "value": w.value}, true
+	}
+	return ev, true
+}
+
 func (s *rtuiSession) handleAdvancedKeyLocked(w *rtuiWidget, ev map[string]any, key, ch string, space bool) (map[string]any, bool) {
 	switch w.kind {
 	case "file_selector", "fuzzy_selector", "command_palette":
@@ -1670,6 +3406,8 @@ func (s *rtuiSession) handleAdvancedKeyLocked(w *rtuiWidget, ev map[string]any, 
 		return s.handleTextAreaKeyLocked(w, ev, key, ch)
 	case "table":
 		return s.handleTableKeyLocked(w, ev, key)
+	case "slider":
+		return s.handleSliderKeyLocked(w, ev, key)
 	case "menu":
 		content := w.contentRect(s.theme)
 		page := content.h
@@ -1751,7 +3489,10 @@ func (s *rtuiSession) handleAdvancedKeyLocked(w *rtuiWidget, ev map[string]any, 
 			w.scroll = start
 			return map[string]any{"type": "scroll", "widget": w.id, "scroll": w.scroll, "follow": true}, true
 		}
-	case "scroll_view":
+	case "scroll_view", "panel_area":
+		if w.kind == "panel_area" && !w.scrollable {
+			break
+		}
 		content := w.contentRect(s.theme)
 		page := content.h
 		if page < 1 {
@@ -1799,6 +3540,9 @@ func (s *rtuiSession) handleAdvancedKeyLocked(w *rtuiWidget, ev map[string]any, 
 			return s.handleMarkdownScrollLocked(w, 0, true)
 		case "end":
 			return s.handleMarkdownScrollLocked(w, 1<<30, false)
+		case "ctrl_c":
+			s.setClipboardLocked(w.text)
+			return map[string]any{"type": "copy", "widget": w.id, "text": w.text}, true
 		}
 	}
 	if (key == "page_up" || key == "page_down") && w.kind != "tabs" && w.kind != "table" && w.kind != "log_view" {
@@ -1875,6 +3619,30 @@ func (s *rtuiSession) inputCursorFromPointLocked(w *rtuiWidget, x int) int {
 	return rtuiTextDisplayColToRune(w.text, displayCol)
 }
 
+func (s *rtuiSession) inputPositionAtPointLocked(w *rtuiWidget, x, y int) int {
+	if w == nil {
+		return 0
+	}
+	switch w.kind {
+	case "input":
+		return s.inputCursorFromPointLocked(w, x)
+	case "text_area":
+		content := w.contentRect(s.theme)
+		lines := strings.Split(w.text, "\n")
+		line := w.scroll + (y - content.y)
+		if line < 0 {
+			line = 0
+		}
+		if line >= len(lines) {
+			line = len(lines) - 1
+		}
+		displayCol := w.scrollX + (x - content.x)
+		runeCol := rtuiTextDisplayColToRune(lines[line], displayCol)
+		return rtuiTextAreaCursorLineCol(w.text, line, runeCol)
+	}
+	return w.inputCursor
+}
+
 func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]any, action string, button, x, y int) (map[string]any, bool) {
 	if action == "wheel_up" || action == "wheel_down" {
 		delta := -3
@@ -1928,6 +3696,50 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		return nil, false
 	}
 	switch hit.kind {
+	case "splitter":
+		if !hit.resizable {
+			return nil, false
+		}
+		idx := rtuiSplitDividerAtPoint(hit, x, y)
+		if idx < 0 {
+			return nil, false
+		}
+		visible := rtuiSplitVisibleChildren(hit)
+		s.resizeWidgetID = hit.id
+		s.resizeDivider = idx
+		s.resizeStartX = x
+		s.resizeStartY = y
+		s.resizeBase = rtuiSplitCurrentSizes(hit, visible)
+		s.renderDirty = true
+		return map[string]any{
+			"type": "resize_start", "widget": hit.id, "index": idx,
+			"ratios": rtuiFloatSliceAny(hit.splitRatios),
+			"sizes":  rtuiIntSliceAny(s.resizeBase),
+		}, true
+	case "slider":
+		content := hit.contentRect(s.theme)
+		ratio := 0.0
+		if hit.orientation == "vertical" {
+			if content.h > 1 {
+				ratio = float64(content.y+content.h-1-y) / float64(content.h-1)
+			}
+		} else if content.w > 1 {
+			ratio = float64(x-content.x) / float64(content.w-1)
+		}
+		if ratio < 0 {
+			ratio = 0
+		}
+		if ratio > 1 {
+			ratio = 1
+		}
+		v := hit.min + ratio*(hit.max-hit.min)
+		if hit.step > 0 {
+			v = hit.min + math.Round((v-hit.min)/hit.step)*hit.step
+		}
+		if rtuiSliderSetValue(hit, v) {
+			s.renderDirty = true
+		}
+		return map[string]any{"type": "change", "widget": hit.id, "value": hit.value}, true
 	case "file_selector", "fuzzy_selector", "command_palette":
 		if ev, handled := s.handleStage7MouseLocked(hit, ev, action, button, x, y); handled {
 			return ev, true
@@ -1938,23 +3750,16 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if rtuiInputMoveCursor(hit, pos, false) {
 			s.renderDirty = true
 		}
+		hit.inputSelect = hit.inputCursor
+		s.dragWidgetID = hit.id
 		return rtuiInputCursorEvent(hit), true
 	case "text_area":
-		content := hit.contentRect(s.theme)
-		lines := strings.Split(hit.text, "\n")
-		line := hit.scroll + (y - content.y)
-		if line < 0 {
-			line = 0
-		}
-		if line >= len(lines) {
-			line = len(lines) - 1
-		}
-		displayCol := hit.scrollX + (x - content.x)
-		runeCol := rtuiTextDisplayColToRune(lines[line], displayCol)
-		pos := rtuiTextAreaCursorLineCol(hit.text, line, runeCol)
+		pos := s.inputPositionAtPointLocked(hit, x, y)
 		if rtuiInputMoveCursor(hit, pos, false) {
 			s.renderDirty = true
 		}
+		hit.inputSelect = hit.inputCursor
+		s.dragWidgetID = hit.id
 		return rtuiInputCursorEvent(hit), true
 	case "table":
 		content := hit.contentRect(s.theme)
@@ -2000,6 +3805,21 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 				}
 			}
 			hit.selected = idx
+			if hit.multiSelect {
+				if hit.selectedRows == nil {
+					hit.selectedRows = map[int]bool{}
+				}
+				ctrl, _ := ev["ctrl"].(bool)
+				if ctrl {
+					if hit.selectedRows[idx] {
+						delete(hit.selectedRows, idx)
+					} else {
+						hit.selectedRows[idx] = true
+					}
+				} else {
+					hit.selectedRows = map[int]bool{idx: true}
+				}
+			}
 			s.renderDirty = true
 			return rtuiTableSelectEvent(hit), true
 		}
@@ -2076,7 +3896,10 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 			return s.handleMarkdownScrollLocked(hit, -page, false)
 		}
 		return s.handleMarkdownScrollLocked(hit, page, false)
-	case "scroll_view":
+	case "scroll_view", "panel_area":
+		if hit.kind == "panel_area" && !hit.scrollable {
+			return nil, false
+		}
 		content := hit.contentRect(s.theme)
 		if y < content.y+content.h/2 {
 			s.adjustScrollViewLocked(hit, -1)

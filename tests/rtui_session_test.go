@@ -351,7 +351,9 @@ func TestRTUIStdlibRegistration(t *testing.T) {
 		"open", "close", "size", "clear", "put", "render", "invalidate",
 		"color_rgb", "color_index", "theme_default", "theme_set", "theme_get",
 		"create", "set", "get", "add", "remove", "poll", "focus", "focused", "post", "submit", "append",
-		"theme_from_tui", "suspend", "resume",
+		"theme_from_tui", "suspend", "resume", "from_md",
+		"clipboard_set", "clipboard_get", "set_title", "notify", "synchronized_output",
+		"bind_key", "unbind_key",
 	}
 	for _, name := range names {
 		if cat.functions[name] == nil {

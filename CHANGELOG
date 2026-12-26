@@ -162,8 +162,54 @@ language changes
       `md2ansi()` keeps the existing `[#...]` tag output, while the new RTUI
       backend powers `rt::from_md(markdown)` and a scrollable `markdown` widget
       with theme-role styling, word wrapping, headings, inline emphasis/code/
-      links, lists, blockquotes, fenced code blocks, horizontal rules, and
-      keyboard/wheel scrolling.
+      links, lists, blockquotes, fenced code blocks, pipe tables, horizontal
+      rules, and keyboard/wheel scrolling.
+    - Added layout and styling extensions: `max_width`/`max_height`, flex
+      weights, percentage sizing, stable `tab_index` focus ordering, label
+      `wrap`/`ellipsis`, table `column_widths`/`hscroll`/`multi_select`,
+      hover/pressed button roles, click-count mouse metadata, and non-tree
+      table rendering/caching fast paths with large-table benchmarks.
+    - Added input editing improvements: per-widget undo/redo history, masked
+      input display, mouse-drag selection, and RTUI clipboard copy/cut/paste
+      with OSC 52 emission and `rt::clipboard_set`/`rt::clipboard_get`.
+    - Added `slider` and `spinner` widgets, `rt::bind_key`/`rt::unbind_key`,
+      terminal integration (`rt::set_title`, `rt::notify`,
+      `rt::synchronized_output`), and accessibility metadata options
+      (`accessible_role`, `accessible_label`, `accessible_description`, `dir`).
+    - Added an opt-in `splitter` tiling layout with N weighted children,
+      draggable dividers, linked neighbor redistribution, min/max constraints,
+      runtime `resizable` toggling without geometry jumps, and
+      `resize_start`/`resize`/`resize_end` events; existing layouts remain
+      unchanged unless explicitly opted in.
+    - Added opt-in panel-edge resizing on existing horizontal/vertical
+      containers without inserted divider cells or glyphs, plus opt-in panel
+      reordering (`reorderable`, `move_modifier`, `movable`) by title-bar drag
+      or modifier drag with tree-aware cross-container reparenting, default
+      before/left placement with trailing-edge after/right drops, min-width
+      row-fit wrapping to the next row below, empty trailing-space append
+      targeting, visible pickup feedback and filled `drop_target` drop-position
+      rectangles, `rt::get()` child handle lists, and
+      `move_start`/`move`/`move_end` events
+      carrying source/target containers and dragged-child handles.
+    - Added the `panel_area` widget for direct panel children laid out in
+      implicit tiled rows without per-row container wrappers. Supports
+      `tile_break`, explicit scrollable row heights or weighted fit rows,
+      optional vertical scrolling, panel-edge horizontal/vertical resizing
+      with `axis` resize events, and reorderable panel drops that join,
+      reorder, wrap, or create rows using panel minimum-width fit checks while
+      preserving the existing filled drop-target feedback.
+    - Selected table cells now ellipsize by default when clipped by a column
+      width, allowing later column widening or resizing to reveal the complete
+      original value; `ellipsis false` opts out and cells should be supplied
+      with full values.
+    - Added interactive table column resizing: `resizable_columns` (default
+      true, opt-out available) enables dragging header separators or the
+      trailing header space after the last column with active highlight,
+      minimum-width clamping, growth into unused table width before
+      compensating by shrinking columns to the right, independent width
+      changes for `hscroll` tables, Escape cancel,
+      `column_resize_start`/`column_resize`/`column_resize_end` events, and
+      `resolved_column_widths` introspection through `rt::get()`.
     - Added asynchronous widget updates with coalescing and optional
       backpressure (`rt::submit`), application events (`rt::post`), event
       polling (`rt::poll`), focus control, and controlled terminal suspension

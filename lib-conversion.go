@@ -1105,6 +1105,7 @@ const (
 	mdBlockList
 	mdBlockQuote
 	mdBlockRule
+	mdBlockTable
 )
 
 type mdSpan struct {
@@ -1136,6 +1137,8 @@ type mdBlock struct {
 	Items         []mdListItem
 	QuotePrefixes []string
 	QuoteLines    [][]mdSpan
+	TableHeader   []string
+	TableRows     [][]string
 }
 
 func mdAppendSpan(out []mdSpan, sp mdSpan) []mdSpan {
@@ -1386,6 +1389,45 @@ func mdQuoteParts(line string) (marker string, content string, ok bool) {
 	return line[:indentLen+j], t[j:], true
 }
 
+func mdTableParts(line string) ([]string, bool) {
+	t := strings.TrimSpace(line)
+	if len(t) < 2 || !strings.Contains(t, "|") {
+		return nil, false
+	}
+	t = strings.TrimPrefix(t, "|")
+	t = strings.TrimSuffix(t, "|")
+	parts := strings.Split(t, "|")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts, true
+}
+
+func mdTableSeparator(line string) bool {
+	parts, ok := mdTableParts(line)
+	if !ok || len(parts) == 0 {
+		return false
+	}
+	for _, cell := range parts {
+		cell = strings.TrimSpace(cell)
+		if strings.HasPrefix(cell, ":") {
+			cell = cell[1:]
+		}
+		if strings.HasSuffix(cell, ":") {
+			cell = cell[:len(cell)-1]
+		}
+		if len(cell) < 3 {
+			return false
+		}
+		for i := 0; i < len(cell); i++ {
+			if cell[i] != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func parseMarkdownDocument(src string) []mdBlock {
 	src = strings.ReplaceAll(src, "\r\n", "\n")
 	src = strings.ReplaceAll(src, "\r", "\n")
@@ -1403,7 +1445,8 @@ func parseMarkdownDocument(src string) []mdBlock {
 	inCode := false
 	codeInfo := ""
 	codeLines := make([]string, 0)
-	for _, line := range lines {
+	for li := 0; li < len(lines); li++ {
+		line := lines[li]
 		trimmedLeft := strings.TrimLeft(line, " \t")
 		if inCode {
 			if strings.HasPrefix(trimmedLeft, "```") && strings.TrimSpace(trimmedLeft[3:]) == "" {
@@ -1441,6 +1484,31 @@ func parseMarkdownDocument(src string) []mdBlock {
 			flushPara()
 			blocks = append(blocks, mdBlock{Kind: mdBlockRule, Raw: line})
 			continue
+		}
+		if li+1 < len(lines) {
+			headerCells, headerOK := mdTableParts(line)
+			if headerOK && mdTableSeparator(lines[li+1]) {
+				flushPara()
+				rawLines := []string{line, lines[li+1]}
+				rows := make([][]string, 0)
+				j := li + 2
+				for ; j < len(lines); j++ {
+					cells, ok := mdTableParts(lines[j])
+					if !ok {
+						break
+					}
+					rows = append(rows, cells)
+					rawLines = append(rawLines, lines[j])
+				}
+				blocks = append(blocks, mdBlock{
+					Kind:        mdBlockTable,
+					Raw:         strings.Join(rawLines, "\n"),
+					TableHeader: headerCells,
+					TableRows:   rows,
+				})
+				li = j - 1
+				continue
+			}
 		}
 		if marker, ordered, content, ok := mdListParts(line); ok {
 			flushPara()
@@ -1624,7 +1692,7 @@ func renderMarkdownLegacy(blocks []mdBlock) string {
 				quoteLines = append(quoteLines, line)
 			}
 			parts = append(parts, strings.Join(quoteLines, "\n"))
-		case mdBlockRule:
+		case mdBlockRule, mdBlockTable:
 			parts = append(parts, block.Raw)
 		}
 	}

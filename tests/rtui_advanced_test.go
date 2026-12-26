@@ -1536,3 +1536,1467 @@ func TestRTUIMarkdownFromMDWidget(t *testing.T) {
 		t.Fatalf("markdown scroll did not advance: %#v", got["scroll"])
 	}
 }
+
+func TestRTUILayoutFlexPercentAndLabelWrap(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	row, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(row, map[string]any{
+		"x": 1, "y": 1, "width": 40, "height": 4,
+		"layout": "horizontal", "spacing": 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, row)
+	a, _ := rtuiSessionCreateWidget("label")
+	b, _ := rtuiSessionCreateWidget("label")
+	rtuiSessionSetWidget(a, map[string]any{"text": "A", "flex": 2, "max_width": 20, "height": 1})
+	rtuiSessionSetWidget(b, map[string]any{"text": "B", "flex": 1, "height": 1, "width_pct": 50})
+	rtuiSessionAddWidget(row, a)
+	rtuiSessionAddWidget(row, b)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	ga, _ := rtuiSessionGetWidget(a)
+	gb, _ := rtuiSessionGetWidget(b)
+	if w, _ := ga["allocated_width"].(int); w != 20 {
+		t.Fatalf("flex/max_width allocated = %d, want 20", w)
+	}
+	if w, _ := gb["allocated_width"].(int); w != 13 {
+		t.Fatalf("flex remaining allocated = %d, want 13", w)
+	}
+
+	lines := rtuiWrapLabelLines("alpha beta gamma", 10)
+	if len(lines) < 2 {
+		t.Fatalf("wrap lines = %#v", lines)
+	}
+	for _, line := range lines {
+		if line.width > 10 {
+			t.Fatalf("wrapped line too wide: %#v", line)
+		}
+	}
+	if got := rtuiEllipsisText("abcdef", 4); got != "abc…" {
+		t.Fatalf("ellipsis = %q", got)
+	}
+	label, _ := rtuiSessionCreateWidget("label")
+	rtuiSessionSetWidget(label, map[string]any{
+		"x": 1, "y": 6, "width": 10, "height": 2,
+		"text": "alpha beta gamma", "wrap": true, "ellipsis": true,
+	})
+	rtuiSessionAddWidget(0, label)
+	fake.writes = nil
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if out := strings.Join(fake.writes, ""); !strings.Contains(out, "alpha") || !strings.Contains(out, "beta") {
+		t.Fatalf("wrapped label output = %q", out)
+	}
+}
+
+func TestRTUIInputUndoClipboardMaskAndDrag(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 8)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	in, _ := rtuiSessionCreateWidget("input")
+	if err := rtuiSessionSetWidget(in, map[string]any{"x": 1, "y": 1, "width": 12, "height": 1, "text": "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, in)
+	if ok, err := rtuiSessionFocus(in); err != nil || !ok {
+		t.Fatalf("focus input: %v %v", ok, err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("d")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["value"] != "abcd" {
+		t.Fatalf("input append = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1a")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["value"] != "abc" {
+		t.Fatalf("input undo = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x19")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["value"] != "abcd" {
+		t.Fatalf("input redo = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x01")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x03")
+	_, _ = rtuiSessionPoll(100)
+	if clip, err := rtuiSessionClipboardGet(); err != nil || clip != "abcd" {
+		t.Fatalf("clipboard copy = %q, %v", clip, err)
+	}
+	if out := strings.Join(fake.writes, ""); !strings.Contains(out, "\x1b]52;c;") {
+		t.Fatalf("clipboard did not emit OSC52: %q", out)
+	}
+	fake.feedInput("\x18")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["value"] != "" {
+		t.Fatalf("input cut = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x16")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["value"] != "abcd" {
+		t.Fatalf("input paste = %#v, %v", ev, err)
+	}
+
+	if err := rtuiSessionSetWidget(in, map[string]any{"text": "secret", "masked": true}); err != nil {
+		t.Fatal(err)
+	}
+	fake.writes = nil
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(fake.writes, "")
+	if strings.Contains(out, "secret") || !strings.Contains(out, "•") {
+		t.Fatalf("masked input rendered = %q", out)
+	}
+
+	if err := rtuiSessionSetWidget(in, map[string]any{"text": "hello", "masked": false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtuiSessionFocus(in); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[<0;1;1M")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x1b[<32;4;1M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "cursor" {
+		t.Fatalf("drag move event = %#v, %v", ev, err)
+	}
+	if start, _ := ev["selection_start"].(int); start != 0 {
+		t.Fatalf("drag selection_start = %#v", ev)
+	}
+	fake.feedInput("\x1b[<0;4;1m")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x03")
+	_, _ = rtuiSessionPoll(100)
+	if clip, _ := rtuiSessionClipboardGet(); clip != "hel" {
+		t.Fatalf("drag selection clipboard = %q, want hel", clip)
+	}
+}
+
+func TestRTUITableScrollColumnsMultiSelectAndCopy(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 8)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	table, _ := rtuiSessionCreateWidget("table")
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 1, "y": 1, "width": 8, "height": 4,
+		"headers":       []any{"A", "B", "C"},
+		"rows":          []any{[]any{"one", "two", "three"}, []any{"four", "five", "six"}},
+		"column_widths": []any{8, 8, 8},
+		"hscroll":       true, "multi_select": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, table)
+	if ok, err := rtuiSessionFocus(table); err != nil || !ok {
+		t.Fatalf("focus table: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[C")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "scroll" {
+		t.Fatalf("table horizontal scroll = %#v, %v", ev, err)
+	}
+	got, _ := rtuiSessionGetWidget(table)
+	if sx, _ := got["scroll_x"].(int); sx <= 0 {
+		t.Fatalf("table scroll_x = %#v", got["scroll_x"])
+	}
+	fake.feedInput("\x03")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "copy" {
+		t.Fatalf("table copy = %#v, %v", ev, err)
+	}
+	if clip, _ := rtuiSessionClipboardGet(); !strings.Contains(clip, "one\ttwo\tthree") {
+		t.Fatalf("table clipboard = %q", clip)
+	}
+}
+
+func TestRTUISliderSpinnerKeysTerminalAndMarkdownTable(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	slider, _ := rtuiSessionCreateWidget("slider")
+	if err := rtuiSessionSetWidget(slider, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 1,
+		"value": 50, "min": 0, "max": 100, "step": 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, slider)
+	if ok, err := rtuiSessionFocus(slider); err != nil || !ok {
+		t.Fatalf("focus slider: %v %v", ok, err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[C")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "change" || ev["value"] != float64(60) {
+		t.Fatalf("slider right = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[F")
+	ev, _ = rtuiSessionPoll(100)
+	if ev == nil || ev["value"] != float64(100) {
+		t.Fatalf("slider end = %#v", ev)
+	}
+	spinner, _ := rtuiSessionCreateWidget("spinner")
+	rtuiSessionSetWidget(spinner, map[string]any{
+		"x": 1, "y": 3, "width": 3, "height": 1,
+		"items": []any{"A", "B"}, "interval_ms": 0, "selected": 1,
+	})
+	rtuiSessionAddWidget(0, spinner)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(fake.writes, "")
+	if !strings.Contains(out, "B") || !strings.Contains(out, "◆") {
+		t.Fatalf("slider/spinner render = %q", out)
+	}
+
+	if err := rtuiSessionBindKey("char:x", "my_action"); err != nil {
+		t.Fatal(err)
+	}
+	fake.feedInput("x")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "action" || ev["action"] != "my_action" {
+		t.Fatalf("key binding = %#v, %v", ev, err)
+	}
+	if err := rtuiSessionUnbindKey("char:x"); err != nil {
+		t.Fatal(err)
+	}
+	fake.feedInput("x")
+	ev, _ = rtuiSessionPoll(100)
+	if ev == nil || ev["type"] != "key" {
+		t.Fatalf("key unbind = %#v", ev)
+	}
+
+	fake.writes = nil
+	if err := rtuiSessionSetTitle("Test Title"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionNotify("Hello", "World"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionClipboardSet("clipboard"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSetSynchronizedOutput(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(slider, map[string]any{"value": 20}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out = strings.Join(fake.writes, "")
+	for _, want := range []string{"\x1b]0;Test Title\x07", "\x1b]9;Hello: World\x07", "\x1b]52;c;", "\x1b[?2026h", "\x1b[?2026l"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("terminal integration missing %q: %q", want, out)
+		}
+	}
+
+	mdLines := rtuiMarkdownLines("| A | B |\n|---|---|\n| 1 | 2 |", 30)
+	plain := ""
+	for _, line := range mdLines {
+		for _, sp := range line.Spans {
+			plain += sp.Text
+		}
+		plain += "\n"
+	}
+	for _, want := range []string{"A", "B", "1", "2", "┼"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("markdown table missing %q in %q", want, plain)
+		}
+	}
+}
+
+func TestRTUISplitterOptInDragAndRuntimeOptOut(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	split, _ := rtuiSessionCreateWidget("splitter")
+	if err := rtuiSessionSetWidget(split, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 4,
+		"orientation": "horizontal",
+		"ratios":      []any{1.0, 3.0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, split)
+	left, _ := rtuiSessionCreateWidget("panel")
+	right, _ := rtuiSessionCreateWidget("panel")
+	rtuiSessionSetWidget(left, map[string]any{"min_width": 4})
+	rtuiSessionSetWidget(right, map[string]any{"min_width": 4})
+	rtuiSessionAddWidget(split, left)
+	rtuiSessionAddWidget(split, right)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	gl, _ := rtuiSessionGetWidget(left)
+	gr, _ := rtuiSessionGetWidget(right)
+	lw0, _ := gl["allocated_width"].(int)
+	rw0, _ := gr["allocated_width"].(int)
+	if lw0 <= 0 || rw0 <= 0 || lw0+rw0 != 19 {
+		t.Fatalf("initial split widths = %d,%d", lw0, rw0)
+	}
+
+	// Non-resizable splitter: dragging its divider does nothing.
+	divCol := gl["allocated_x"].(int) + lw0
+	if err := rtuiSessionSetWidget(split, map[string]any{"resizable": true, "linked": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(divCol) + ";1M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_start" {
+		t.Fatalf("resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(divCol+2) + ";1M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize" {
+		t.Fatalf("resize move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(divCol+2) + ";1m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_end" {
+		t.Fatalf("resize_end = %#v, %v", ev, err)
+	}
+	gl, _ = rtuiSessionGetWidget(left)
+	lw1, _ := gl["allocated_width"].(int)
+	if lw1 <= lw0 {
+		t.Fatalf("left pane did not grow: %d -> %d", lw0, lw1)
+	}
+	// Runtime opt-out keeps geometry and prevents further resize drags.
+	if err := rtuiSessionSetWidget(split, map[string]any{"resizable": false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	gl, _ = rtuiSessionGetWidget(left)
+	if w, _ := gl["allocated_width"].(int); w != lw1 {
+		t.Fatalf("opt-out changed geometry: %d -> %d", lw1, w)
+	}
+	// Re-enable without jumping geometry.
+	if err := rtuiSessionSetWidget(split, map[string]any{"resizable": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	gl, _ = rtuiSessionGetWidget(left)
+	if w, _ := gl["allocated_width"].(int); w != lw1 {
+		t.Fatalf("re-enable jumped geometry: %d -> %d", lw1, w)
+	}
+}
+
+func TestRTUIPanelEdgeResizeWithoutDivider(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	row, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(row, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 4,
+		"layout": "horizontal", "spacing": 1, "resizable": true, "linked": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, row)
+	left, _ := rtuiSessionCreateWidget("label")
+	right, _ := rtuiSessionCreateWidget("label")
+	rtuiSessionSetWidget(left, map[string]any{"text": "L", "flex": 1, "min_width": 4, "height": 4})
+	rtuiSessionSetWidget(right, map[string]any{"text": "R", "flex": 3, "min_width": 4, "height": 4})
+	rtuiSessionAddWidget(row, left)
+	rtuiSessionAddWidget(row, right)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	gl, _ := rtuiSessionGetWidget(left)
+	gr, _ := rtuiSessionGetWidget(right)
+	lx, _ := gl["allocated_x"].(int)
+	lw, _ := gl["allocated_width"].(int)
+	ly, _ := gl["allocated_y"].(int)
+	if lw <= 0 {
+		t.Fatalf("left width = %d", lw)
+	}
+	// Existing container layout must not render divider glyphs into the spacing gap.
+	out := strings.Join(fake.writes, "")
+	if strings.Contains(out, "│") {
+		t.Fatalf("non-splitter edge resize drew divider glyph: %q", out)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(lx+lw-1) + ";" + fmt.Sprint(ly) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_start" || ev["widget"] != row {
+		t.Fatalf("edge resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(lx+lw+1) + ";" + fmt.Sprint(ly) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize" {
+		t.Fatalf("edge resize move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(lx+lw+1) + ";" + fmt.Sprint(ly) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_end" {
+		t.Fatalf("edge resize_end = %#v, %v", ev, err)
+	}
+	gl, _ = rtuiSessionGetWidget(left)
+	gr, _ = rtuiSessionGetWidget(right)
+	if nw, _ := gl["allocated_width"].(int); nw != lw+2 {
+		t.Fatalf("left width after edge drag = %d, want %d", nw, lw+2)
+	}
+	if rw, _ := gr["allocated_width"].(int); rw <= 0 {
+		t.Fatalf("right width after edge drag = %d", rw)
+	}
+}
+
+func TestRTUIPanelReorderByTitleAndModifier(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	row, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(row, map[string]any{
+		"x": 1, "y": 1, "width": 30, "height": 6,
+		"layout": "horizontal", "spacing": 1,
+		"reorderable": true, "move_modifier": "alt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, row)
+	alpha, _ := rtuiSessionCreateWidget("panel")
+	beta, _ := rtuiSessionCreateWidget("panel")
+	rtuiSessionSetWidget(alpha, map[string]any{"title": "Alpha", "flex": 1})
+	rtuiSessionSetWidget(beta, map[string]any{"title": "Beta", "flex": 1})
+	rtuiSessionAddWidget(row, alpha)
+	rtuiSessionAddWidget(row, beta)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	ga, _ := rtuiSessionGetWidget(alpha)
+	gb, _ := rtuiSessionGetWidget(beta)
+	ax, _ := ga["allocated_x"].(int)
+	ay, _ := ga["allocated_y"].(int)
+	aw, _ := ga["allocated_width"].(int)
+	bx, _ := gb["allocated_x"].(int)
+	bw, _ := gb["allocated_width"].(int)
+	// Drag Alpha by its title bar past Beta's far-right edge.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+2) + ";" + fmt.Sprint(ay) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(bx+bw-1) + ";" + fmt.Sprint(ay) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move" {
+		t.Fatalf("move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(bx+bw-1) + ";" + fmt.Sprint(ay) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true {
+		t.Fatalf("move_end = %#v, %v", ev, err)
+	}
+	ga, _ = rtuiSessionGetWidget(alpha)
+	gb, _ = rtuiSessionGetWidget(beta)
+	newA, _ := ga["allocated_x"].(int)
+	newB, _ := gb["allocated_x"].(int)
+	if newA <= newB {
+		t.Fatalf("Alpha was not reordered after Beta: alpha x=%d beta x=%d", newA, newB)
+	}
+	if newB != ax {
+		t.Fatalf("Beta did not move to first slot: beta x=%d want %d", newB, ax)
+	}
+	// Modifier drag (Alt) also starts moves. Reset order first via title drag back.
+	ax, _ = ga["allocated_x"].(int)
+	_ = aw
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+2) + ";" + fmt.Sprint(ay) + "M")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x1b[<32;1;" + fmt.Sprint(ay) + "M")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x1b[<0;1;" + fmt.Sprint(ay) + "m")
+	_, _ = rtuiSessionPoll(100)
+	ga, _ = rtuiSessionGetWidget(alpha)
+	gb, _ = rtuiSessionGetWidget(beta)
+	ax, _ = ga["allocated_x"].(int)
+	ay, _ = ga["allocated_y"].(int)
+	aw, _ = ga["allocated_width"].(int)
+	bx, _ = gb["allocated_x"].(int)
+	bw, _ = gb["allocated_width"].(int)
+	// Alt+press inside Alpha panel body starts move.
+	fake.feedInput("\x1b[<8;" + fmt.Sprint(ax+3) + ";" + fmt.Sprint(ay+2) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("modifier move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<40;" + fmt.Sprint(bx+bw-1) + ";" + fmt.Sprint(ay+2) + "M")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x1b[<8;" + fmt.Sprint(bx+bw-1) + ";" + fmt.Sprint(ay+2) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true {
+		t.Fatalf("modifier move_end = %#v, %v", ev, err)
+	}
+}
+
+func TestRTUIPanelReorderVisualFeedback(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	if err := rtuiSessionThemeSet(map[string]any{
+		"color_mode": "truecolor",
+		"styles": map[string]any{
+			"dragging":    map[string]any{"fg": int(rtuiColorRGB(11, 22, 33)), "bg": int(rtuiColorRGB(44, 55, 66)), "bold": true},
+			"drop_target": map[string]any{"fg": int(rtuiColorRGB(77, 88, 99)), "bg": int(rtuiColorRGB(111, 122, 133)), "bold": true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dragColor := "38;2;11;22;33;48;2;44;55;66"
+	dropColor := "38;2;77;88;99;48;2;111;122;133"
+	row, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(row, map[string]any{
+		"x": 1, "y": 1, "width": 30, "height": 6,
+		"layout": "horizontal", "spacing": 1,
+		"reorderable": true, "move_modifier": "alt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, row)
+	alpha, _ := rtuiSessionCreateWidget("panel")
+	beta, _ := rtuiSessionCreateWidget("panel")
+	rtuiSessionSetWidget(alpha, map[string]any{"title": "Alpha", "flex": 1})
+	rtuiSessionSetWidget(beta, map[string]any{"title": "Beta", "flex": 1})
+	rtuiSessionAddWidget(row, alpha)
+	rtuiSessionAddWidget(row, beta)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	ga, _ := rtuiSessionGetWidget(alpha)
+	gb, _ := rtuiSessionGetWidget(beta)
+	ax, _ := ga["allocated_x"].(int)
+	ay, _ := ga["allocated_y"].(int)
+	bx, _ := gb["allocated_x"].(int)
+
+	fake.writes = nil
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+2) + ";" + fmt.Sprint(ay) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("move_start = %#v, %v", ev, err)
+	}
+	out := strings.Join(fake.writes, "")
+	if !strings.Contains(out, "┏") || !strings.Contains(out, dragColor) {
+		t.Fatalf("pickup feedback missing heavy border/dragging style: %q", out)
+	}
+
+	fake.writes = nil
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(bx+1) + ";" + fmt.Sprint(ay) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move" {
+		t.Fatalf("move = %#v, %v", ev, err)
+	}
+	out = strings.Join(fake.writes, "")
+	if !strings.Contains(out, dropColor) {
+		t.Fatalf("target fill feedback missing drop_target style: %q", out)
+	}
+
+	fake.writes = nil
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(bx+1) + ";" + fmt.Sprint(ay) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] == true {
+		t.Fatalf("left-side move_end = %#v, %v", ev, err)
+	}
+	out = strings.Join(fake.writes, "")
+	if strings.Contains(out, dragColor) || strings.Contains(out, dropColor) || strings.Contains(out, "┏") || strings.Contains(out, "╔") {
+		t.Fatalf("feedback remained after release: %q", out)
+	}
+
+	// Press and release without moving: pickup appears, then clears even though
+	// the order did not change.
+	ga, _ = rtuiSessionGetWidget(alpha)
+	ax, _ = ga["allocated_x"].(int)
+	ay, _ = ga["allocated_y"].(int)
+	fake.writes = nil
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+2) + ";" + fmt.Sprint(ay) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("click move_start = %#v, %v", ev, err)
+	}
+	out = strings.Join(fake.writes, "")
+	if !strings.Contains(out, dragColor) {
+		t.Fatalf("click pickup feedback missing: %q", out)
+	}
+	fake.writes = nil
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+2) + ";" + fmt.Sprint(ay) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] == true {
+		t.Fatalf("click move_end = %#v, %v", ev, err)
+	}
+	out = strings.Join(fake.writes, "")
+	if strings.Contains(out, dragColor) || strings.Contains(out, dropColor) {
+		t.Fatalf("click release left feedback active: %q", out)
+	}
+
+	// Alt-drag pickup uses the same feedback.
+	fake.writes = nil
+	fake.feedInput("\x1b[<8;" + fmt.Sprint(ax+3) + ";" + fmt.Sprint(ay+2) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("alt move_start = %#v, %v", ev, err)
+	}
+	out = strings.Join(fake.writes, "")
+	if !strings.Contains(out, "┏") || !strings.Contains(out, dragColor) {
+		t.Fatalf("alt pickup feedback missing: %q", out)
+	}
+
+	// Disabling reorderable mid-drag cancels the highlight.
+	fake.writes = nil
+	if err := rtuiSessionSetWidget(row, map[string]any{"reorderable": false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out = strings.Join(fake.writes, "")
+	if strings.Contains(out, dragColor) || strings.Contains(out, dropColor) || strings.Contains(out, "┏") {
+		t.Fatalf("runtime reorderable disable left feedback active: %q", out)
+	}
+}
+
+func TestRTUIPanelMoveAcrossContainersAndEmptyArea(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 16)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	if err := rtuiSessionThemeSet(map[string]any{
+		"color_mode": "truecolor",
+		"styles": map[string]any{
+			"drop_target": map[string]any{"fg": int(rtuiColorRGB(77, 88, 99)), "bg": int(rtuiColorRGB(111, 122, 133)), "bold": true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outer, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(outer, map[string]any{
+		"x": 1, "y": 1, "width": 40, "height": 14,
+		"layout": "vertical", "spacing": 0, "reorderable": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, outer)
+	rowA, _ := rtuiSessionCreateWidget("container")
+	rtuiSessionSetWidget(rowA, map[string]any{
+		"layout": "horizontal", "spacing": 1, "height": 3, "expand": false, "reorderable": true,
+	})
+	rtuiSessionAddWidget(outer, rowA)
+	rowB, _ := rtuiSessionCreateWidget("container")
+	rtuiSessionSetWidget(rowB, map[string]any{
+		"layout": "horizontal", "spacing": 1, "height": 3, "expand": false, "reorderable": true,
+	})
+	rtuiSessionAddWidget(outer, rowB)
+	a1, _ := rtuiSessionCreateWidget("panel")
+	a2, _ := rtuiSessionCreateWidget("panel")
+	b1, _ := rtuiSessionCreateWidget("panel")
+	b2, _ := rtuiSessionCreateWidget("panel")
+	rtuiSessionSetWidget(a1, map[string]any{"title": "A1", "flex": 1})
+	rtuiSessionSetWidget(a2, map[string]any{"title": "A2", "flex": 1})
+	rtuiSessionSetWidget(b1, map[string]any{"title": "B1", "width": 6, "expand": false})
+	rtuiSessionSetWidget(b2, map[string]any{"title": "B2", "flex": 1})
+	rtuiSessionAddWidget(rowA, a1)
+	rtuiSessionAddWidget(rowA, a2)
+	rtuiSessionAddWidget(rowB, b1)
+	rtuiSessionAddWidget(rowB, b2)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	pos := func(id int) (int, int) {
+		g, _ := rtuiSessionGetWidget(id)
+		x, _ := g["allocated_x"].(int)
+		y, _ := g["allocated_y"].(int)
+		return x, y
+	}
+	childIDs := func(id int) []int {
+		g, _ := rtuiSessionGetWidget(id)
+		raw, _ := g["children"].([]any)
+		out := make([]int, len(raw))
+		for i, v := range raw {
+			out[i], _ = v.(int)
+		}
+		return out
+	}
+	sameIDs := func(got []int, want ...int) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				return false
+			}
+		}
+		return true
+	}
+	a1x, a1y := pos(a1)
+	b1x, b1y := pos(b1)
+
+	// Drag A1 onto smaller B1's left title area: A1 reparents into rowB
+	// before B1 and the target panel shows drop_target double-border feedback.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(a1x+2) + ";" + fmt.Sprint(a1y) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("cross move_start = %#v, %v", ev, err)
+	}
+	fake.writes = nil
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(b1x+2) + ";" + fmt.Sprint(b1y) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move" {
+		t.Fatalf("cross move = %#v, %v", ev, err)
+	}
+	if !strings.Contains(strings.Join(fake.writes, ""), "48;2;111;122;133") {
+		t.Fatalf("cross-container target fill feedback missing: %q", strings.Join(fake.writes, ""))
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(b1x+2) + ";" + fmt.Sprint(b1y) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true ||
+		ev["widget"] != rowB || ev["from_widget"] != rowA || ev["child"] != a1 {
+		t.Fatalf("cross move_end = %#v, %v", ev, err)
+	}
+	if got := childIDs(rowA); !sameIDs(got, a2) {
+		t.Fatalf("rowA children after cross move = %v, want [%d]", got, a2)
+	}
+	if got := childIDs(rowB); !sameIDs(got, a1, b1, b2) {
+		t.Fatalf("rowB children after cross move = %v, want [%d %d %d]", got, a1, b1, b2)
+	}
+	if got := childIDs(outer); !sameIDs(got, rowA, rowB) {
+		t.Fatalf("outer children after row-to-row move = %v", got)
+	}
+
+	// Drag A2 into outer container's trailing empty space: append to outer.
+	a2x, a2y := pos(a2)
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(a2x+2) + ";" + fmt.Sprint(a2y) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("empty-area move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;10;10M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move" {
+		t.Fatalf("empty-area move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;10;10m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true ||
+		ev["widget"] != outer || ev["from_widget"] != rowA || ev["child"] != a2 {
+		t.Fatalf("empty-area move_end = %#v, %v", ev, err)
+	}
+	if got := childIDs(rowA); len(got) != 0 {
+		t.Fatalf("rowA children after moving to empty area = %v, want empty", got)
+	}
+	if got := childIDs(outer); !sameIDs(got, rowA, rowB, a2) {
+		t.Fatalf("outer children after empty-area drop = %v, want [%d %d %d]", got, rowA, rowB, a2)
+	}
+	g, _ := rtuiSessionGetWidget(a2)
+	if g["parent"] != outer {
+		t.Fatalf("A2 parent after empty-area drop = %v, want %d", g["parent"], outer)
+	}
+}
+
+func TestRTUIPanelDropBeforeAfterAndWrap(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 18)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	outer, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(outer, map[string]any{
+		"x": 1, "y": 1, "width": 18, "height": 12,
+		"layout": "vertical", "spacing": 0, "reorderable": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, outer)
+	rowA, _ := rtuiSessionCreateWidget("container")
+	rtuiSessionSetWidget(rowA, map[string]any{
+		"layout": "horizontal", "spacing": 1, "height": 3, "expand": false, "reorderable": true,
+	})
+	rtuiSessionAddWidget(outer, rowA)
+	rowB, _ := rtuiSessionCreateWidget("container")
+	rtuiSessionSetWidget(rowB, map[string]any{
+		"layout": "horizontal", "spacing": 1, "height": 3, "expand": false, "reorderable": true,
+	})
+	rtuiSessionAddWidget(outer, rowB)
+	a, _ := rtuiSessionCreateWidget("panel")
+	b, _ := rtuiSessionCreateWidget("panel")
+	c, _ := rtuiSessionCreateWidget("panel")
+	d, _ := rtuiSessionCreateWidget("panel")
+	e, _ := rtuiSessionCreateWidget("panel")
+	rtuiSessionSetWidget(a, map[string]any{"title": "A", "flex": 1, "min_width": 8})
+	rtuiSessionSetWidget(b, map[string]any{"title": "B", "flex": 1, "min_width": 8})
+	rtuiSessionSetWidget(c, map[string]any{"title": "C", "flex": 1, "min_width": 8})
+	rtuiSessionSetWidget(d, map[string]any{"title": "D", "flex": 1, "min_width": 4})
+	rtuiSessionSetWidget(e, map[string]any{"title": "E", "flex": 1, "min_width": 4})
+	rtuiSessionAddWidget(rowA, a)
+	rtuiSessionAddWidget(rowA, b)
+	rtuiSessionAddWidget(rowB, d)
+	rtuiSessionAddWidget(rowB, e)
+	rtuiSessionAddWidget(rowB, c)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	rect := func(id int) (int, int, int, int) {
+		g, _ := rtuiSessionGetWidget(id)
+		x, _ := g["allocated_x"].(int)
+		y, _ := g["allocated_y"].(int)
+		w, _ := g["allocated_width"].(int)
+		h, _ := g["allocated_height"].(int)
+		return x, y, w, h
+	}
+	childIDs := func(id int) []int {
+		g, _ := rtuiSessionGetWidget(id)
+		raw, _ := g["children"].([]any)
+		out := make([]int, len(raw))
+		for i, v := range raw {
+			out[i], _ = v.(int)
+		}
+		return out
+	}
+	same := func(got []int, want ...int) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				return false
+			}
+		}
+		return true
+	}
+	drag := func(child, target int, edgeAfter bool) (map[string]any, map[string]any) {
+		cx, cy, cw, _ := rect(child)
+		_ = cw
+		tx, ty, tw, _ := rect(target)
+		tcol := tx + 2
+		if edgeAfter {
+			tcol = tx + tw - 1
+		}
+		fake.feedInput("\x1b[<0;" + fmt.Sprint(cx+2) + ";" + fmt.Sprint(cy) + "M")
+		start, err := rtuiSessionPoll(100)
+		if err != nil || start == nil || start["type"] != "move_start" {
+			t.Fatalf("move_start %d -> %d = %#v, %v", child, target, start, err)
+		}
+		fake.feedInput("\x1b[<32;" + fmt.Sprint(tcol) + ";" + fmt.Sprint(ty) + "M")
+		_, _ = rtuiSessionPoll(100)
+		fake.feedInput("\x1b[<0;" + fmt.Sprint(tcol) + ";" + fmt.Sprint(ty) + "m")
+		end, err := rtuiSessionPoll(100)
+		if err != nil || end == nil || end["type"] != "move_end" {
+			t.Fatalf("move_end %d -> %d = %#v, %v", child, target, end, err)
+		}
+		return start, end
+	}
+
+	// Dropping onto B's main area inserts A before B; it must not swap.
+	_, ev := drag(a, b, false)
+	if ev["moved"] == true {
+		t.Fatalf("before drop unexpectedly moved: %#v", ev)
+	}
+	if got := childIDs(rowA); !same(got, a, b) {
+		t.Fatalf("rowA after center drop = %v, want [%d %d]", got, a, b)
+	}
+	// Far-right edge inserts after B.
+	_, ev = drag(a, b, true)
+	if ev["moved"] != true {
+		t.Fatalf("far-right drop did not move: %#v", ev)
+	}
+	if got := childIDs(rowA); !same(got, b, a) {
+		t.Fatalf("rowA after far-right drop = %v, want [%d %d]", got, b, a)
+	}
+	// Moving C onto full rowA wraps it to the start of the next row down.
+	_, ev = drag(c, b, false)
+	if ev["moved"] != true || ev["widget"] != rowB || ev["from_widget"] != rowB || ev["child"] != c {
+		t.Fatalf("wrap to next row event = %#v", ev)
+	}
+	if got := childIDs(rowA); !same(got, b, a) {
+		t.Fatalf("rowA changed during wrap = %v", got)
+	}
+	if got := childIDs(rowB); !same(got, c, d, e) {
+		t.Fatalf("rowB after wrap = %v, want [%d %d %d]", got, c, d, e)
+	}
+	// Full rows with no row below push the moved panel into a new row.
+	_, ev = drag(a, c, false)
+	if ev["moved"] != true || ev["widget"] != outer || ev["from_widget"] != rowA || ev["child"] != a {
+		t.Fatalf("wrap to new row event = %#v", ev)
+	}
+	if got := childIDs(rowA); !same(got, b) {
+		t.Fatalf("rowA after new-row wrap = %v, want [%d]", got, b)
+	}
+	if got := childIDs(outer); !same(got, rowA, rowB, a) {
+		t.Fatalf("outer children after new-row wrap = %v, want [%d %d %d]", got, rowA, rowB, a)
+	}
+	g, _ := rtuiSessionGetWidget(a)
+	if g["parent"] != outer {
+		t.Fatalf("A parent after wrap = %v, want %d", g["parent"], outer)
+	}
+}
+
+func TestRTUIPanelDropRightEdgeMargin(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	row, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(row, map[string]any{
+		"x": 1, "y": 1, "width": 24, "height": 5,
+		"layout": "horizontal", "spacing": 1, "reorderable": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, row)
+	alpha, _ := rtuiSessionCreateWidget("panel")
+	beta, _ := rtuiSessionCreateWidget("panel")
+	rtuiSessionSetWidget(alpha, map[string]any{"title": "Alpha", "flex": 1})
+	rtuiSessionSetWidget(beta, map[string]any{"title": "Beta", "flex": 1})
+	rtuiSessionAddWidget(row, alpha)
+	rtuiSessionAddWidget(row, beta)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	ga, _ := rtuiSessionGetWidget(alpha)
+	ay, _ := ga["allocated_y"].(int)
+	// Drop just outside the row's right border; tolerant hit-testing should
+	// resolve it as a trailing/after drop.
+	fake.feedInput("\x1b[<0;3;" + fmt.Sprint(ay) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("right-margin move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;25;" + fmt.Sprint(ay) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move" {
+		t.Fatalf("right-margin move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;25;" + fmt.Sprint(ay) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true {
+		t.Fatalf("right-margin move_end = %#v, %v", ev, err)
+	}
+	ga, _ = rtuiSessionGetWidget(alpha)
+	gb, _ := rtuiSessionGetWidget(beta)
+	ax, _ := ga["allocated_x"].(int)
+	bx, _ := gb["allocated_x"].(int)
+	if ax <= bx {
+		t.Fatalf("right-margin drop did not place Alpha after Beta: alpha x=%d beta x=%d", ax, bx)
+	}
+}
+
+func TestRTUIPanelDropRightSideVerticalStack(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 14)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	stack, _ := rtuiSessionCreateWidget("container")
+	if err := rtuiSessionSetWidget(stack, map[string]any{
+		"x": 1, "y": 1, "width": 30, "height": 10,
+		"layout": "vertical", "spacing": 0, "reorderable": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, stack)
+	top, _ := rtuiSessionCreateWidget("panel")
+	bottom, _ := rtuiSessionCreateWidget("panel")
+	rtuiSessionSetWidget(top, map[string]any{"title": "Top", "height": 3, "expand": false})
+	rtuiSessionSetWidget(bottom, map[string]any{"title": "Bottom", "height": 3, "expand": false})
+	rtuiSessionAddWidget(stack, top)
+	rtuiSessionAddWidget(stack, bottom)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	gt, _ := rtuiSessionGetWidget(top)
+	gb, _ := rtuiSessionGetWidget(bottom)
+	tx, _ := gt["allocated_x"].(int)
+	ty, _ := gt["allocated_y"].(int)
+	bx, _ := gb["allocated_x"].(int)
+	by, _ := gb["allocated_y"].(int)
+	bw, _ := gb["allocated_width"].(int)
+	// Drop Top onto Bottom's main/left area: before Bottom, order unchanged.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(tx+2) + ";" + fmt.Sprint(ty) + "M")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("vertical move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(bx+2) + ";" + fmt.Sprint(by) + "M")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move" {
+		t.Fatalf("vertical move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(bx+2) + ";" + fmt.Sprint(by) + "m")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] == true {
+		t.Fatalf("vertical left drop = %#v, %v", ev, err)
+	}
+	// Drop Top on Bottom's far-right side at its title row: after Bottom.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(tx+2) + ";" + fmt.Sprint(ty) + "M")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move_start" {
+		t.Fatalf("vertical right move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(bx+bw-1) + ";" + fmt.Sprint(by) + "M")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move" {
+		t.Fatalf("vertical right move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(bx+bw-1) + ";" + fmt.Sprint(by) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true {
+		t.Fatalf("vertical right drop = %#v, %v", ev, err)
+	}
+	gt, _ = rtuiSessionGetWidget(top)
+	gb, _ = rtuiSessionGetWidget(bottom)
+	newT, _ := gt["allocated_y"].(int)
+	newB, _ := gb["allocated_y"].(int)
+	if newT <= newB {
+		t.Fatalf("right-side vertical drop did not place Top after Bottom: top y=%d bottom y=%d", newT, newB)
+	}
+}
+
+func TestRTUIPanelAreaImplicitRowsMoveAndResize(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 18)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	area, _ := rtuiSessionCreateWidget("panel_area")
+	if err := rtuiSessionSetWidget(area, map[string]any{
+		"x": 1, "y": 1, "width": 32, "height": 12,
+		"spacing": 1, "row_spacing": 0, "scrollable": true,
+		"resizable": true, "linked": false, "reorderable": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, area)
+	mk := func(title string, brk bool, rowH int) int {
+		id, _ := rtuiSessionCreateWidget("panel")
+		if err := rtuiSessionSetWidget(id, map[string]any{
+			"title": title, "layout": "vertical", "spacing": 0,
+			"min_width": 6, "flex": 1,
+			"tile_break": brk, "tile_row_height": rowH,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rtuiSessionAddWidget(area, id)
+		return id
+	}
+	a := mk("A", true, 4)
+	b := mk("B", false, 4)
+	c := mk("C", true, 3)
+	d := mk("D", false, 3)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	geom := func(id int) (int, int, int, int) {
+		g, _ := rtuiSessionGetWidget(id)
+		x, _ := g["allocated_x"].(int)
+		y, _ := g["allocated_y"].(int)
+		w, _ := g["allocated_width"].(int)
+		h, _ := g["allocated_height"].(int)
+		return x, y, w, h
+	}
+	ax, ay, aw, ah := geom(a)
+	bx, by, bw, _ := geom(b)
+	cx, cy, cw, ch := geom(c)
+	dx, dy, dw, dh := geom(d)
+	if ay != by || ax >= bx || aw <= 0 || bw <= 0 {
+		t.Fatalf("row 1 layout = a(%d,%d,%d) b(%d,%d,%d)", ax, ay, aw, bx, by, bw)
+	}
+	if cy != dy || cy != ay+ah || cx >= dx || ch != 3 {
+		t.Fatalf("row 2 layout = c(%d,%d,%d,%d) d(%d,%d,%d,%d)", cx, cy, cw, ch, dx, dy, dw, dh)
+	}
+	// Move C onto B's trailing edge; both rows fit, so C joins row 1.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(cx+2) + ";" + fmt.Sprint(cy) + "M")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move_start" || ev["widget"] != area {
+		t.Fatalf("panel_area move_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(bx+bw-1) + ";" + fmt.Sprint(by) + "M")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "move" {
+		t.Fatalf("panel_area move = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(bx+bw-1) + ";" + fmt.Sprint(by) + "m")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_end" || ev["moved"] != true || ev["child"] != c {
+		t.Fatalf("panel_area move_end = %#v, %v", ev, err)
+	}
+	ax, ay, aw, ah = geom(a)
+	bx, by, bw, _ = geom(b)
+	cx, cy, cw, ch = geom(c)
+	dx, dy, dw, dh = geom(d)
+	if cy != ay || cx <= bx || ch != ah {
+		t.Fatalf("C did not join row 1: a(%d,%d,%d,%d) b(%d,%d,%d) c(%d,%d,%d,%d)", ax, ay, aw, ah, bx, by, bw, cx, cy, cw, ch)
+	}
+	if dy != ay+ah || dh != 3 {
+		t.Fatalf("D row after move = y=%d h=%d, want y=%d h=3", dy, dh, ay+ah)
+	}
+	g, _ := rtuiSessionGetWidget(area)
+	rawChildren, _ := g["children"].([]any)
+	if len(rawChildren) != 4 {
+		t.Fatalf("panel_area children = %v, want 4 panels", rawChildren)
+	}
+	// Horizontal edge drag between A and B in row 1.
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+aw-1) + ";" + fmt.Sprint(ay) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_start" || ev["widget"] != area || ev["axis"] != "horizontal" {
+		t.Fatalf("panel_area horizontal resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(ax+aw+1) + ";" + fmt.Sprint(ay) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize" || ev["axis"] != "horizontal" {
+		t.Fatalf("panel_area horizontal resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+aw+1) + ";" + fmt.Sprint(ay) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_end" || ev["axis"] != "horizontal" {
+		t.Fatalf("panel_area horizontal resize_end = %#v, %v", ev, err)
+	}
+	_, _, naw, _ := geom(a)
+	_, _, nbw, _ := geom(b)
+	if naw != aw+2 || nbw != bw-2 {
+		t.Fatalf("horizontal resize widths a=%d b=%d, want a=%d b=%d", naw, nbw, aw+2, bw-2)
+	}
+	// Vertical edge drag between row 1 and row 2.
+	_, _, naw, nah := geom(a)
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+2) + ";" + fmt.Sprint(ay+nah-1) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_start" || ev["widget"] != area || ev["axis"] != "vertical" {
+		t.Fatalf("panel_area vertical resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(ax+2) + ";" + fmt.Sprint(ay+nah) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize" || ev["axis"] != "vertical" {
+		t.Fatalf("panel_area vertical resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(ax+2) + ";" + fmt.Sprint(ay+nah) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "resize_end" || ev["axis"] != "vertical" {
+		t.Fatalf("panel_area vertical resize_end = %#v, %v", ev, err)
+	}
+	_, _, _, nah2 := geom(a)
+	_, _, _, ndh := geom(d)
+	if nah2 != nah+1 || ndh != dh-1 {
+		t.Fatalf("vertical resize heights row1=%d row2=%d, want row1=%d row2=%d", nah2, ndh, nah+1, dh-1)
+	}
+}
+
+func TestRTUITableColumnResize(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 14)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	table, _ := rtuiSessionCreateWidget("table")
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 1, "y": 1, "width": 21, "height": 6,
+		"headers": []any{"A", "B", "C"},
+		"rows":    []any{[]any{"aa", "bb", "cc"}},
+		"sortable": true,
+		"column_widths": []any{5, 5, 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, table)
+	hscroll, _ := rtuiSessionCreateWidget("table")
+	if err := rtuiSessionSetWidget(hscroll, map[string]any{
+		"x": 1, "y": 8, "width": 12, "height": 4,
+		"headers": []any{"AA", "BB"},
+		"rows":    []any{[]any{"x", "y"}, []any{"long", "z"}},
+		"sortable": true, "hscroll": true,
+		"column_widths": []any{5, 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, hscroll)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	intSlice := func(v any) []int {
+		raw, _ := v.([]any)
+		out := make([]int, len(raw))
+		for i, x := range raw {
+			out[i], _ = x.(int)
+		}
+		return out
+	}
+	equal := func(a, b []int) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	g, _ := rtuiSessionGetWidget(table)
+	ax, _ := g["allocated_x"].(int)
+	ay, _ := g["allocated_y"].(int)
+	// Boundary between columns 0 and 1: middle cell of the " │ " separator.
+	sep := ax + 5 + 1
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sep) + ";" + fmt.Sprint(ay) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "column_resize_start" || ev["column"] != 0 || !equal(intSlice(ev["widths"]), []int{5, 5, 5}) {
+		t.Fatalf("column_resize_start = %#v, %v", ev, err)
+	}
+	if got, _ := rtuiSessionGetWidget(table); got["sort_column"] != -1 {
+		t.Fatalf("resize start changed sort column: %#v", got["sort_column"])
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(sep+2) + ";" + fmt.Sprint(ay) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "column_resize" || ev["column"] != 0 || !equal(intSlice(ev["widths"]), []int{7, 3, 5}) {
+		t.Fatalf("column_resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sep+2) + ";" + fmt.Sprint(ay) + "m")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "column_resize_end" || !equal(intSlice(ev["widths"]), []int{7, 3, 5}) {
+		t.Fatalf("column_resize_end = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(table)
+	if got := intSlice(g["column_widths"]); !equal(got, []int{7, 3, 5}) {
+		t.Fatalf("column_widths after resize = %v", got)
+	}
+	if got, _ := rtuiSessionGetWidget(table); got["sort_column"] != -1 {
+		t.Fatalf("column resize triggered sort: %#v", got["sort_column"])
+	}
+	// Escape cancels an active drag and restores the original widths.
+	sep = ax + 7 + 1
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sep) + ";" + fmt.Sprint(ay) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_start" {
+		t.Fatalf("cancel column_resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(sep-2) + ";" + fmt.Sprint(ay) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize" {
+		t.Fatalf("cancel column_resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "column_resize_end" || ev["cancelled"] != true {
+		t.Fatalf("cancel column_resize_end = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(table)
+	if got := intSlice(g["column_widths"]); !equal(got, []int{7, 3, 5}) {
+		t.Fatalf("column_widths after Escape cancel = %v", got)
+	}
+
+	hg, _ := rtuiSessionGetWidget(hscroll)
+	hx, _ := hg["allocated_x"].(int)
+	hy, _ := hg["allocated_y"].(int)
+	hsep := hx + 5 + 1
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(hsep) + ";" + fmt.Sprint(hy) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_start" {
+		t.Fatalf("hscroll column_resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(hsep+3) + ";" + fmt.Sprint(hy) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "column_resize" || !equal(intSlice(ev["widths"]), []int{8, 5}) {
+		t.Fatalf("hscroll column_resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(hsep+3) + ";" + fmt.Sprint(hy) + "m")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_end" {
+		t.Fatalf("hscroll column_resize_end = %#v, %v", ev, err)
+	}
+	hg, _ = rtuiSessionGetWidget(hscroll)
+	if got := intSlice(hg["column_widths"]); !equal(got, []int{8, 5}) {
+		t.Fatalf("hscroll column_widths = %v, want [8 5]", got)
+	}
+	if got, _ := rtuiSessionGetWidget(hscroll); got["sort_column"] != -1 {
+		t.Fatalf("hscroll resize triggered sort: %#v", got["sort_column"])
+	}
+}
+
+func TestRTUITableColumnResizeUsesUnusedWidthAndLastColumn(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	table, _ := rtuiSessionCreateWidget("table")
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 1, "y": 1, "width": 30, "height": 5,
+		"headers": []any{"A", "B", "C"},
+		"rows":    []any{[]any{"aa", "bb", "cc"}},
+		"sortable": true,
+		"column_widths": []any{5, 5, 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, table)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	intSlice := func(v any) []int {
+		raw, _ := v.([]any)
+		out := make([]int, len(raw))
+		for i, x := range raw {
+			out[i], _ = x.(int)
+		}
+		return out
+	}
+	equal := func(a, b []int) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	g, _ := rtuiSessionGetWidget(table)
+	ax, _ := g["allocated_x"].(int)
+	ay, _ := g["allocated_y"].(int)
+	// With 9 cells of spare width, growing column 0 consumes spare space
+	// instead of shrinking column 1 immediately.
+	sep := ax + 5 + 1
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sep) + ";" + fmt.Sprint(ay) + "M")
+	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_start" {
+		t.Fatalf("spare resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(sep+2) + ";" + fmt.Sprint(ay) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "column_resize" || !equal(intSlice(ev["widths"]), []int{7, 5, 5}) {
+		t.Fatalf("spare column_resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sep+2) + ";" + fmt.Sprint(ay) + "m")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_end" || !equal(intSlice(ev["widths"]), []int{7, 5, 5}) {
+		t.Fatalf("spare column_resize_end = %#v, %v", ev, err)
+	}
+	// Drag in the unused header tail after the last column to extend it.
+	// Current columns total 7+3+5+3+5 = 23; the tail starts at 23.
+	lastDrag := ax + 23
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(lastDrag) + ";" + fmt.Sprint(ay) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_start" || ev["column"] != 2 {
+		t.Fatalf("last column resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(lastDrag+4) + ";" + fmt.Sprint(ay) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize" || !equal(intSlice(ev["widths"]), []int{7, 5, 9}) {
+		t.Fatalf("last column resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(lastDrag+4) + ";" + fmt.Sprint(ay) + "m")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_end" || !equal(intSlice(ev["widths"]), []int{7, 5, 9}) {
+		t.Fatalf("last column resize_end = %#v, %v", ev, err)
+	}
+	// Grow column 0 far enough to fill the remaining spare width and then
+	// compensate by shrinking columns to the right.
+	sep = ax + 7 + 1
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sep) + ";" + fmt.Sprint(ay) + "M")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_start" {
+		t.Fatalf("compensating resize_start = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<32;" + fmt.Sprint(sep+8) + ";" + fmt.Sprint(ay) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "column_resize" || !equal(intSlice(ev["widths"]), []int{15, 3, 6}) {
+		t.Fatalf("compensating column_resize = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(sep+8) + ";" + fmt.Sprint(ay) + "m")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "column_resize_end" {
+		t.Fatalf("compensating resize_end = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(table)
+	if got := intSlice(g["column_widths"]); !equal(got, []int{15, 3, 6}) {
+		t.Fatalf("final column_widths = %v, want [15 3 6]", got)
+	}
+}
+
+func TestRTUITableCellsEllipsizeByDefault(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 8)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	table, _ := rtuiSessionCreateWidget("table")
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 1, "y": 1, "width": 12, "height": 4,
+		"headers":       []any{"A", "B"},
+		"rows":          []any{[]any{"abcdefgh", "x"}},
+		"column_widths": []any{5, 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, table)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if out := strings.Join(fake.writes, ""); !strings.Contains(out, "abcd…") {
+		t.Fatalf("default table ellipsis missing: %q", out)
+	}
+	if err := rtuiSessionSetWidget(table, map[string]any{"column_widths": []any{8, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	fake.writes = nil
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if out := strings.Join(fake.writes, ""); !strings.Contains(out, "efgh") || strings.Contains(out, "…") {
+		t.Fatalf("widened table cell did not reveal full text: %q", out)
+	}
+	if err := rtuiSessionSetWidget(table, map[string]any{"column_widths": []any{5, 3}, "ellipsis": false}); err != nil {
+		t.Fatal(err)
+	}
+	fake.writes = nil
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if out := strings.Join(fake.writes, ""); strings.Contains(out, "abcd…") {
+		t.Fatalf("ellipsis false still ellipsized table cell: %q", out)
+	}
+}

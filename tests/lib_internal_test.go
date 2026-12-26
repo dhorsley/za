@@ -158,6 +158,8 @@ func TestNamespaceFunctionMetadataAndFuncs(t *testing.T) {
 		"color_rgb", "color_index", "theme_default", "theme_set", "theme_get",
 		"create", "set", "get", "add", "remove", "poll", "focus", "focused",
 		"post", "submit", "append", "from_md", "theme_from_tui", "suspend", "resume",
+		"clipboard_set", "clipboard_get", "set_title", "notify", "synchronized_output",
+		"bind_key", "unbind_key",
 	}
 	infos := sortedStdNamespaceFunctions()
 	if len(infos) != len(expected) {
@@ -337,10 +339,12 @@ func TestFuncCategoriesContainsBareNamespaceNames(t *testing.T) {
 	}
 
 	expected := []string{
-		"add", "append", "clear", "close", "color_index", "color_rgb", "create",
-		"focus", "focused", "from_md", "get", "invalidate", "open", "poll", "post", "put",
-		"remove", "render", "resume", "set", "size", "submit", "suspend",
-		"theme_default", "theme_from_tui", "theme_get", "theme_set",
+		"add", "append", "bind_key", "clear", "clipboard_get", "clipboard_set", "close",
+		"color_index", "color_rgb", "create", "focus", "focused", "from_md", "get",
+		"invalidate", "notify", "open", "poll", "post", "put", "remove", "render",
+		"resume", "set", "set_title", "size", "submit", "suspend",
+		"synchronized_output", "theme_default", "theme_from_tui", "theme_get", "theme_set",
+		"unbind_key",
 	}
 	sort.Strings(expected)
 	got, exists := cats["rt"]

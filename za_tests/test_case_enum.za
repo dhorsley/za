@@ -77,6 +77,71 @@ endcase
 assert matched == true, "Should have matched green"
 println "  Test 4 passed"
 
+
+# Test 5: comma-separated IS values
+println "\n[#6]Test 5: Multiple CASE IS values[#-]"
+foreach v in ["1", "3", "8", "9"]
+    matched = false
+    case v
+    is "1", "2", "3", "4", "5", "6", "7", "8"
+        matched = true
+    or
+        matched = false
+    endcase
+    assert matched == (v != "9"), "multi-value IS match failed for " + v
+endfor
+println "  Test 5 passed"
+
+# Test 6: comma-separated expressions and short-circuiting
+println "\n[#6]Test 6: CASE IS short-circuit and nested commas[#-]"
+calls = 0
+def probe_case_value(x)
+    @calls += 1
+    return x
+end
+def join_case_values(a, b)
+    return a + b
+end
+match_val = "b"
+case match_val
+is probe_case_value("a"), probe_case_value("b"), probe_case_value("c")
+    assert calls == 2, "short-circuit should stop after second match"
+or
+    assert false, "short-circuit case should match"
+endcase
+match_val = "xy"
+case match_val
+is join_case_values("x", "y"), "z"
+    calls += 1
+or
+    assert false, "nested comma expression should match"
+endcase
+assert calls == 3, "nested comma expressions should evaluate once"
+println "  Test 6 passed"
+
+# Test 7: exhaustive enum coverage with multiple values per clause
+println "\n[#6]Test 7: Exhaustive CASE with multiple members[#-]"
+task_status = Status.running
+matched = false
+case task_status full
+is Status.pending, Status.running
+    matched = true
+is Status.completed, Status.failed
+    matched = false
+endcase
+assert matched, "exhaustive multi-member CASE failed"
+with enum Status
+    case task_status full
+    is pending, running
+        matched = true
+    is completed, failed
+        matched = false
+    endcase
+endwith
+assert matched, "with-enum multi-member CASE failed"
+println "  Test 7 passed"
+
+
 println "\n[#2]All basic enum CASE tests passed![#-]"
 
 # Note: Error condition tests are in separate files to test one error at a time

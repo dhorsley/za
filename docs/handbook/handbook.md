@@ -3326,6 +3326,11 @@ rt::close()
 | `rt::theme_default()` | Restore the built-in default theme |
 | `rt::theme_set(theme_map)` | Validate and apply a partial or complete theme over defaults |
 | `rt::theme_get()` | Return the active normalized theme map |
+| `rt::clipboard_set(text)` | Store text in the RTUI clipboard and emit OSC 52 when supported |
+| `rt::clipboard_get()` | Return the RTUI clipboard text |
+| `rt::set_title(title)` | Set the terminal title via OSC 0 |
+| `rt::notify(title, body)` | Emit a terminal notification via OSC 9 |
+| `rt::synchronized_output(enabled)` | Frame renders with DEC synchronized-output markers |
 
 Theme maps accept these optional sections:
 
@@ -3334,8 +3339,9 @@ Theme maps accept these optional sections:
   `reverse`, `hidden`, and `crossed`. Default roles include `base`, `muted`,
   `accent`, `success`, `warning`, `error`, `panel`, `panel_border`,
   `panel_title`, `focused`, `selected`, `input`, `cursor`, `button`,
-  `button_focus`, `status`, `disabled`, `progress_fill`, `progress_empty`, and
-  `progress_label`. Roles are layered over `base`: when a role omits `fg` or
+  `button_focus`, `hover`, `pressed`, `dragging`, `drop_target`, `status`,
+  `disabled`, `progress_fill`, `progress_empty`, and `progress_label`.
+  Roles are layered over `base`: when a role omits `fg` or
   `bg`, the corresponding base color is inherited (set `base` colors to theme
   the default text and background); explicit role colors and per-widget
   `.fg`/`.bg` overrides win. Providing explicit `fg`/`bg` in a role style
@@ -3348,15 +3354,17 @@ Theme maps accept these optional sections:
   `selected` styles persistent highlighted rows/items when the widget does not
   have focus, selected tabs, and highlighted parent rows in an open menubar
   path. `cursor` styles the text insertion caret separately from text
-  selections, which use `selected`. The default theme gives `focused`,
+  selections, which use `selected`. `dragging` styles the picked-up panel
+  border/title during a reorder drag, and `drop_target` styles the sibling
+  panel currently under the pointer. The default theme gives `focused`,
   `selected`, and `cursor` distinct colors.
 - `border_styles`: named border glyph sets using keys `tl`, `tr`, `bl`, `br`,
   `tm`, `bm`, `lm`, `rm`, `iv`, and `ih`; a value can also be an existing style
   name alias. Every glyph must be one printable single-cell glyph.
 - `borders`: widget/role to border-style names used when `border` is `default`
-  (built-ins include `panel`, `modal`, `focused`, and `default`). Built-in
-  border styles are `single`, `rounded`, `double`, `heavy`, `dashed`, `ascii`,
-  and `none`.
+  (built-ins include `panel`, `modal`, `focused`, `dragging`, `drop_target`,
+  and `default`). Built-in border styles are `single`, `rounded`, `double`,
+  `heavy`, `dashed`, `ascii`, and `none`.
 - `glyphs`: flat named UI glyphs such as `selection`, `cursor`,
   `checkbox_checked`, `arrow_up`, `divider_h`, and `tree_branch`, plus nested
   `progress_h` and `progress_v` sets with `filled`, `partial`, `empty`, and
@@ -3376,13 +3384,15 @@ leave the active theme unchanged.
 
 | Function | Description |
 | --- | --- |
-| `rt::create(type)` | Create a widget: `label`, `panel`, `container`, `spacer`, `progress`, `button`, `checkbox`, `radio_group`, `select_list`, `input`, `status_bar`, `text_area`, `table`, `menu`, `dropdown`, `menubar` (alias `menu_bar`), `log_view`, `scroll_view`, `tabs`, `split_pane`, `modal`, `tree`, `grid`, `dock`, `file_selector`, `fuzzy_selector`, `command_palette`, `chart`, or `markdown`; returns handle |
-| `rt::from_md(markdown)` | Create a scrollable `markdown` widget from Markdown text and return its handle |
+| `rt::create(type)` | Create a widget: `label`, `panel`, `container`, `spacer`, `progress`, `button`, `checkbox`, `radio_group`, `select_list`, `input`, `status_bar`, `text_area`, `table`, `menu`, `dropdown`, `menubar` (alias `menu_bar`), `log_view`, `scroll_view`, `panel_area`, `tabs`, `split_pane`, `modal`, `tree`, `grid`, `dock`, `file_selector`, `fuzzy_selector`, `command_palette`, `chart`, `markdown`, `slider`, `spinner`, or `splitter`; returns handle |
 | `rt::set(handle, options)` | Validate and merge widget options; handle `0` is the root |
 | `rt::get(handle)` | Return normalized options plus last computed allocation geometry |
 | `rt::add(parent, child)` | Attach a widget under root `0` or another widget; cycles are rejected |
 | `rt::remove(handle)` | Detach and destroy a widget and its descendant subtree |
 | `rt::append(handle, value)` | Append an item to list-like widgets (`items`), append a row to a table, append text to an input/text area, or append a line to a log viewer |
+| `rt::from_md(markdown)` | Create a scrollable `markdown` widget from Markdown text |
+| `rt::bind_key(key_spec, action)` | Bind a key (`ctrl_l`, `f5`, `char:q`, etc.) to emit an `action` event |
+| `rt::unbind_key(key_spec)` | Remove a key binding |
 
 Widget options include absolute placement (`x`, `y`, `width`, `height`),
 minimum sizes (`min_width`, `min_height`), layout (`absolute`, `vertical`,
@@ -3394,25 +3404,42 @@ minimum sizes (`min_width`, `min_height`), layout (`absolute`, `vertical`,
 `detail`, `max_length`, `cursor`, `scroll`, `scroll_x`, `open`, `follow`, `headers`,
 `rows`, `ratio`, `columns`, `dock`, `path`, `values`, `series`, `gradient`,
 `gradient_roles`, `chart`, `resample`, `graph_background`, `sortable`, `sort_column`,
-`sort_desc`, `tree`, `tree_column`, `tree_role`, `orientation`
+`sort_desc`, `tree`, `tree_column`, `tree_role`, `max_width`, `max_height`,
+`flex`, `width_pct`, `height_pct`, `wrap`, `ellipsis`, `tab_index`, `masked`
+(alias `password`), `column_widths`, `resizable_columns`, `hscroll`, `multi_select`, `step`,
+`interval_ms`, `ratios`, `resizable`, `linked`, `reorderable`, `scrollable`,
+`row_spacing`, `tile_break`, `tile_row_height`, `tile_row_weight`,
+`move_modifier` (`alt`/`ctrl`/`shift`/`none`), `movable`, `child_order`
+(array of child handles used to reorder children programmatically),
+`accessible_role`,
+`accessible_label`, `accessible_description`, `dir` (`ltr`/`rtl`/`auto`
+metadata), `orientation`
 (`horizontal`/`vertical`), `direction`
 (`ltr`/`rtl`/`btt`/`ttb`, with `up`/`down` aliases), `format` (`percent`, `count`, `both`, `none`, or a
 validated template), and style selectors `style_role`, `border_role`,
 `title_role`, `fill_role`, `empty_role`, `label_role`, `tree_role`, plus direct `fg`/`bg`
 and attribute overrides (`hidden_attr` selects the hidden text attribute).
 Containers and panels default to vertical layout, the root defaults to
-absolute layout, and panels draw a border by default.
+absolute layout, and panels draw a border by default. In horizontal/vertical
+layouts, `flex` allocates remaining main-axis space by weight (falling back to
+equal `expand` sharing), `width_pct`/`height_pct` size non-flex children by
+percentage, and `max_width`/`max_height` cap allocated sizes; `label` supports
+`wrap` and `ellipsis`. `tab_index` changes focus traversal order stable-sorted
+by value. Accessible role/label/description and `dir` are exposed via
+`rt::get()` for external accessibility tooling; terminal-level RTL shaping is
+not implemented.
 
 Interactive widget kinds are `button`, `checkbox`, `radio_group` (alias
 `radio`), `select_list` (aliases `select`, `list`), `input` (alias
 `text_input`), `text_area` (aliases `textarea`, `multiline`), `table`,
 `menu`, `dropdown`, `log_view` (alias `log`), `markdown`, `scroll_view` (alias
-`scroll`), `tabs` (alias `tab`), `tree`, and `split_pane` (alias `split`)
-containers.
+`scroll`), `tabs` (alias `tab`), `tree`, `markdown`, `slider`, and `split_pane` (alias
+`split`) containers.
 They are focusable by default (except containers where noted) and support
 `checked` (boolean), `items` (array), and `selected` (zero-based index)
-options. `rt::get()` includes these values plus `focused`, `allocated_x`,
-`allocated_y`, `allocated_width`, and `allocated_height`.
+options. `rt::get()` includes these values plus `focused`, the ordered
+`children` handle array, `allocated_x`, `allocated_y`, `allocated_width`, and
+`allocated_height`.
 
 #### Text entry and status widgets
 
@@ -3424,7 +3451,9 @@ options. `rt::get()` includes these values plus `focused`, `allocated_x`,
   Shift+Left/Right extends a selection by cluster (Ctrl-A selects all);
   Backspace/Delete delete the selection or adjacent cluster; printable
   characters and bracketed paste insert text (single-line sanitized); Enter
-  emits `submit`.
+  emits `submit`. Supports Undo/Redo (`Ctrl-Z`/`Ctrl-Y`), copy/cut/paste
+  (`Ctrl-C`/`Ctrl-X`/`Ctrl-V`) through the RTUI clipboard, mouse-drag selection,
+  and `masked` (`password`) display that hides content without changing events.
 - `text_area`: simple multiline edit box with the same selection/deletion/
   paste behavior plus Enter inserting a newline, Up/Down preserving display
   column and grapheme boundaries across lines (including wide/emoji clusters),
@@ -3444,7 +3473,22 @@ options. `rt::get()` includes these values plus `focused`, `allocated_x`,
 - `table`: `headers` and `rows` arrays, column-aligned rendering, `selected`
   row navigation with Up/Down/Home/End/PageUp/PageDown, Enter activation, mouse
   row selection, mouse-wheel scrolling, and a scrollbar when rows exceed the
-  visible height. Setting `sortable` makes header clicks emit `sort` events
+  visible height. Cell text ellipsizes automatically when its column is
+  narrower than the content (set `ellipsis false` to opt out), so scripts should
+  pass full values rather than pre-truncating cells. `column_widths` overrides automatic column sizing,
+  `hscroll` enables horizontal scrolling (Left/Right and `scroll_x`), and
+  `multi_select` enables Ctrl-click multi-row selection with `Ctrl-C` copying
+  selected rows as tab-separated text to the RTUI clipboard. `resizable_columns`
+  (default `true`) enables interactive column resizing by dragging the `│`
+  separator between adjacent headers or the trailing header space after the
+  last column; widths clamp to a minimum. Non-`hscroll` tables first grow into
+  unused table width and then compensate by shrinking columns to the right,
+  while shrinking a divider transfers width to the adjacent column; `hscroll`
+  tables resize only the dragged column. Active separators are highlighted and `column_resize_start`,
+  `column_resize`, and `column_resize_end` events carry `widget`, `column`,
+  `width`, and `widths`; Escape cancels an active drag and restores the prior
+  widths (`cancelled true`). `resolved_column_widths` is available through
+  `rt::get()` for introspection. Setting `sortable` makes header clicks emit `sort` events
   (`widget`, `column`, `descending`, `label`); `sort_column`/`sort_desc`
   select the displayed sort indicator (`▲`/`▼`). Setting `tree` enables
   hierarchical rows: a row map accepts `cells`, optional `children`, `expanded`
@@ -3494,20 +3538,75 @@ options. `rt::get()` includes these values plus `focused`, `allocated_x`,
   (`follow` true), with Up/Down/PageUp/PageDown/Home/End and wheel scrolling.
 - `markdown`: renders Markdown text using RTUI theme roles with word wrapping.
   Supports headings, paragraphs, bold/italic/strikethrough, inline code,
-  links/images, bullet and ordered lists, blockquotes, fenced code blocks, and
-  horizontal rules. Up/Down/PageUp/PageDown/Home/End and mouse wheel scroll the
+  links/images, bullet and ordered lists, blockquotes, fenced code blocks,
+  pipe tables, and horizontal rules. Up/Down/PageUp/PageDown/Home/End and mouse wheel scroll the
   rendered content; `rt::from_md(markdown)` is a convenience that creates and
   populates this widget. Legacy `md2ansi()` and RTUI markdown share the same
   parser with separate output backends.
+- `slider`: horizontal or vertical value control using `value`, `min`, `max`,
+  and `step`; arrow keys, Page keys, Home/End, and mouse clicks change the value
+  and emit `change` events.
+- `spinner`: animated single-frame indicator using `items` frames,
+  `interval_ms`, and `selected` (used when `interval_ms` is 0).
 - `scroll_view`: vertically lays out children in a scrollable viewport with
   `scroll`/`scroll_max`, wheel/PageUp/PageDown/Home/End scrolling, and a
-  scrollbar using `scrollbar_track`/`scrollbar_thumb` glyphs.
+  scrollbar using `scrollbar_track`/`scrollbar_thumb` glyphs. Positive child
+  `flex` values act as explicit row heights, allowing opt-in vertical
+  panel-edge resizing and reordering of scroll-view rows.
+- `panel_area`: implicit tiled panel container for direct panel children; no
+  per-row wrapper containers are required. Rows are derived from each child's
+  `tile_break` (first child always starts a row), with horizontal `spacing`
+  between panels and optional `row_spacing`. Scrollable areas use explicit
+  `tile_row_height` values; non-scrollable areas distribute viewport height by
+  row `tile_row_weight`. Horizontal/vertical panel-edge resizing (`resizable`)
+  updates panel `flex` widths or row heights/weights, and `reorderable` panel
+  moves/drops join, reorder, wrap, or create implicit rows using child
+  `min_width` fit checks. Resize events include `axis` (`horizontal` or
+  `vertical`); panel moves emit the standard `move_start`/`move`/`move_end`
+  events and drop feedback uses filled `drop_target` rectangles. Inactive or
+  zero-size geometry should not be treated as a layout snapshot.
 - `tabs`: `items` tab labels (or child titles) with child pages; only the
   selected page is laid out/focused/rendered. Left/Right/Home/End and header
   clicks change tabs and emit `select`.
 - `split_pane`: splits content between the first two children using
   `orientation` (`horizontal` = side-by-side, `vertical` = stacked) and
   `ratio` (0..1), drawing a divider glyph.
+- `splitter`: optional N-child tiling split container using `orientation` and
+  `ratios` weights with explicit 1-cell dividers. Layout resizing is opt-in
+  with `resizable true` (default `false`); dragging a divider transfers space
+  between adjacent panes and respects child `min_*`/`max_*` constraints.
+  `linked true` lets overflow redistribute to further siblings in the group.
+  `resizable` can be toggled at runtime without changing current geometry;
+  disabling cancels drags, enabling after layout derives ratios from the
+  current child rectangles. Dividers highlight on hover/drag and resize
+  activities emit `resize_start`, `resize`, and `resize_end`.
+- Panel-edge resize on existing `horizontal`/`vertical` containers: setting
+  `resizable true` (default false) opts into direct panel-edge resizing
+  without adding divider cells or glyphs. Dragging a child panel's own edge or
+  border transfers space to adjacent siblings using their `flex` weights and
+  `min_*`/`max_*` constraints; `linked true` redistributes overflow within the
+  sibling group. Runtime `resizable` changes preserve current geometry.
+- Panel reordering: `reorderable true` (default false) on horizontal/vertical
+  containers allows movable children (`movable`, default true) to be dragged
+  to a new sibling position by their panel title bar or with the configured
+  `move_modifier` (default `alt`). The drag target follows pointer overlap, so
+  entering an adjacent sibling reorders the moved child toward that sibling,
+  including drops on its title bar. The picked panel uses the `dragging` style
+  with a heavy border. Drop positions are rendered as filled `drop_target`
+  rectangles over the resolved insertion zone (leading/trailing half for
+  before/after, with the underlying glyphs preserved); target borders are not
+  restyled. Drag targets are resolved across the
+  layout tree: dropping on any panel/container resolves the deepest visible
+  reorderable container under the pointer and reparents the dragged child into
+  that container. Dropping over a target panel's main area inserts before/to
+  the left of it; only the trailing horizontal edge strip (last few columns)
+  inserts after/to the right of it (below it in a vertical stack). Horizontal rows
+  check child `min_width` plus spacing against the row width; if the moved
+  child does not fit, the drop wraps to the next row down (or a new row below
+  the target row). Empty leading/trailing space inserts at the start/end.
+  Reordering and cross-container moves emit `move_start`, `move`, and
+  `move_end` with source/target container and child handles plus source/target
+  indices.
 - `tree`: nested `items` maps (`text`, optional `expanded`, recursive
   `children`) or string leaves; Up/Down/Home/End select visible nodes,
   Left/Right and Enter/Space expand/collapse branches, and clicks select.
@@ -3552,6 +3651,11 @@ Event maps use `type` plus fields:
   `button`, one-based `row`/`col`, and modifiers.
 - `paste`: `text`.
 - `focus`: `widget`, `old_widget`.
+- `action`: `binding`, `action` for a key registered with `rt::bind_key`.
+- Mouse events include `click_count` on press; double-click is `click_count == 2`.
+  Table `copy` events include `widget`, `text`, and `rows`.
+- `change` events from `slider` and inputs include `widget` and `value`/`text`.
+  Tables with `multi_select` include `selected_rows` in selection events.
 - `activate`: `widget`, and for list widgets `index`/`selected`/`value`.
 - `change`: `widget`, and for checkboxes `checked`/`value`; for input/text
   areas `value`/`text` and `cursor`.
@@ -3565,7 +3669,16 @@ Event maps use `type` plus fields:
 - `open`/`close`: `widget`, `open` (dropdown; menubar open/close also include
   `path`/`indices`, and menubar close includes a `reason`).
 - `scroll`: `widget`, `scroll`, and for log views `follow`.
-- `resize`: `width`, `height` (emitted when terminal dimensions change).
+- `resize`: `width`, `height` (emitted when terminal dimensions change);
+  splitter/panel-edge drags emit `resize_start`/`resize`/`resize_end` with
+  `widget`, `index`, `ratios`, and `sizes` (`panel_area` resizes also include
+  `axis`).
+- `column_resize_start`/`column_resize`/`column_resize_end`: interactive table
+  column drags with `widget`, `column`, `width`, and `widths`; `column_resize_end`
+  includes `cancelled: true` when Escape restores the pre-drag widths.
+- `move_start`/`move`/`move_end`: panel reorder or reparent drag with
+  `widget` (target container), `from_widget` (source container), `child`,
+  `from`, `to`, and `index` (`move_end` includes `moved`).
 - `update_error`: `widget`, `error` (emitted when a previously accepted
   `rt::submit()` update for a still-existing widget fails during application;
   updates targeting widgets removed before delivery are skipped silently).
@@ -3637,7 +3750,10 @@ failure recovery.
   one-to-one so history scrolls smoothly without regrouping older columns;
   braille charts in window mode use one symmetric sample per character cell
   (both braille columns) so peaks move cell-by-cell without alternating
-  left/right half-cell glyphs.
+  left/right half-cell glyphs. Because a terminal cell can only have one
+  foreground style, overlapping multi-series Braille cells combine their dot
+  masks and use the last contributing series' style for that cell; distinct
+  series colours cannot be preserved independently within the same cell.
   With `gradient` enabled, higher
   rows brighten toward the series foreground color and respect the active
   theme color mode.
@@ -5410,10 +5526,11 @@ reg_filter, reg_match, reg_replace
 
 These functions are namespace-local and are called with the `rt::` prefix.
 
-rt::add, rt::append, rt::clear, rt::close, rt::color_index, rt::color_rgb, rt::create, rt::from_md,
-rt::focus, rt::focused, rt::get, rt::invalidate, rt::open, rt::poll, rt::post, rt::put,
-rt::remove, rt::render, rt::resume, rt::set, rt::size, rt::submit, rt::suspend,
-rt::theme_default, rt::theme_from_tui, rt::theme_get, rt::theme_set
+rt::add, rt::append, rt::bind_key, rt::clear, rt::clipboard_get, rt::clipboard_set, rt::close,
+rt::color_index, rt::color_rgb, rt::create, rt::focus, rt::focused, rt::from_md, rt::get,
+rt::invalidate, rt::notify, rt::open, rt::poll, rt::post, rt::put, rt::remove, rt::render,
+rt::resume, rt::set, rt::set_title, rt::size, rt::submit, rt::suspend, rt::synchronized_output,
+rt::theme_default, rt::theme_from_tui, rt::theme_get, rt::theme_set, rt::unbind_key
 
 ## smtp
 

@@ -78,6 +78,10 @@ func defaultRTUITheme() *rtuiTheme {
 	t.styles["input"] = rtuiStyle{}
 	t.styles["cursor"] = rtuiStyle{fg: rtuiColorIndexed(0), bg: rtuiColorIndexed(3), attr: rtuiAttrBold}
 	t.styles["button"] = rtuiStyle{}
+	t.styles["hover"] = rtuiStyle{attr: rtuiAttrUnderline}
+	t.styles["pressed"] = rtuiStyle{attr: rtuiAttrReverse | rtuiAttrBold}
+	t.styles["dragging"] = rtuiStyle{fg: rtuiColorIndexed(0), bg: rtuiColorIndexed(5), attr: rtuiAttrBold}
+	t.styles["drop_target"] = rtuiStyle{fg: rtuiColorIndexed(0), bg: rtuiColorIndexed(2), attr: rtuiAttrBold}
 	t.styles["button_focus"] = rtuiStyle{fg: rtuiColorIndexed(0), bg: rtuiColorIndexed(6), attr: rtuiAttrBold}
 	t.styles["status"] = rtuiStyle{attr: rtuiAttrReverse}
 	t.styles["disabled"] = rtuiStyle{fg: rtuiColorIndexed(8), attr: rtuiAttrDim}
@@ -100,6 +104,8 @@ func defaultRTUITheme() *rtuiTheme {
 	t.borderRoles["panel"] = "rounded"
 	t.borderRoles["modal"] = "double"
 	t.borderRoles["focused"] = "heavy"
+	t.borderRoles["dragging"] = "heavy"
+	t.borderRoles["drop_target"] = "double"
 	t.glyphs["selection"] = "›"
 	t.glyphs["cursor"] = "│"
 	t.glyphs["checkbox_checked"] = "[x]"

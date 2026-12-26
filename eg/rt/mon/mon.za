@@ -3,7 +3,7 @@
 # Run: ./za eg/rt/mon/mon.za
 #
 # Controls:
-#   1-8 views (Overview, CPU, Mem, Disks, Net, Procs, System, I/O)
+#   1-8 views (Overview, CPU, Mem, Disks, Net, Procs, System, I/O); 9 Docker when running
 #   q / Ctrl-C quit             p pause/resume
 #   t set sample interval (ms)  i set network interface / I cycle
 #   g toggle network log/linear graph scale
@@ -376,6 +376,740 @@ def parse_bool_text(s)
     return v == "1" or v == "true" or v == "yes"
 end
 
+def parse_ratio_list(s)
+    parts = s.split(",")
+    return if parts.len < 2, []
+    vals = []
+    foreach p in parts
+        try
+            f = trim(p, 0, " \t\r\n").as_float
+            return if f <= 0f, []
+            vals = vals.append(f)
+        catch err
+            return []
+        endtry
+    endfor
+    return vals
+end
+
+def parse_ratio_pair(s)
+    vals = parse_ratio_list(s)
+    return if vals.len != 2, []
+    return vals
+end
+
+def parse_int_list(s)
+    parts = s.split(",")
+    vals = []
+    foreach p in parts
+        try
+            vals = vals.append(trim(p, 0, " \t\r\n").as_int)
+        catch err
+            return []
+        endtry
+    endfor
+    return vals
+end
+
+def format_float_list(vals)
+    out = ""
+    for i = 0 to vals.len - 1
+        if i > 0
+            out += ","
+        endif
+        out += format("%.8f", vals[i].as_float)
+    endfor
+    return out
+end
+
+def format_int_list(vals)
+    out = ""
+    for i = 0 to vals.len - 1
+        if i > 0
+            out += ","
+        endif
+        out += vals[i].as_int.as_string
+    endfor
+    return out
+end
+
+def ordered_handles(defaults, order)
+    if order.len != defaults.len
+        return defaults
+    endif
+    used = []
+    out = []
+    foreach idx in order
+        if idx < 0 or idx >= defaults.len or idx in used
+            return defaults
+        endif
+        used = used.append(idx)
+        out = out.append(defaults[idx])
+    endfor
+    return out
+end
+
+def apply_child_order(container, defaults, order)
+    ordered = ordered_handles(defaults, order)
+    if ordered.len != defaults.len
+        return
+    endif
+    rt::set(container, map(.child_order ordered))
+end
+
+def apply_handle_ratios(handles, ratios)
+    if ratios.len != handles.len
+        return
+    endif
+    for i = 0 to handles.len - 1
+        rt::set(handles[i], map(.flex ratios[i].as_float))
+    endfor
+end
+
+def sys_token_handle(tok)
+    if tok == "cpu"
+        return cpu_card
+    else if tok == "sensor"
+        return sensor_card
+    else if tok == "info"
+        return sys_info_card
+    else if tok == "power"
+        return sys_power_card
+    else if tok == "diag"
+        return sys_diag_card
+    else if tok == "hw"
+        return sys_hw_card
+    endif
+    return 0
+end
+
+def sys_handle_token(h)
+    if h == cpu_card
+        return "cpu"
+    else if h == sensor_card
+        return "sensor"
+    else if h == sys_info_card
+        return "info"
+    else if h == sys_power_card
+        return "power"
+    else if h == sys_diag_card
+        return "diag"
+    else if h == sys_hw_card
+        return "hw"
+    endif
+    return ""
+end
+
+def parse_token_list(s)
+    parts = s.split(",")
+    out = []
+    foreach p in parts
+        t = trim(p, 0, " \t\r\n")
+        continue if t == ""
+        out = out.append(t)
+    endfor
+    return out
+end
+
+def format_token_list(tokens)
+    out = ""
+    for i = 0 to tokens.len - 1
+        if i > 0
+            out += ","
+        endif
+        out += tokens[i]
+    endfor
+    return out
+end
+
+def parse_positive_float_list(s)
+    if trim(s, 0, " \t\r\n") == ""
+        return []
+    endif
+    parts = s.split(",")
+    vals = []
+    foreach p in parts
+        try
+            f = trim(p, 0, " \t\r\n").as_float
+            return if f <= 0f, []
+            vals = vals.append(f)
+        catch err
+            return []
+        endtry
+    endfor
+    return vals
+end
+
+def normalize_weights(items, weights)
+    vals = []
+    total = 0f
+    for i = 0 to items.len - 1
+        w = 1f
+        if i < weights.len
+            w = weights[i].as_float
+            if w <= 0f
+                w = 1f
+            endif
+        endif
+        vals = vals.append(w)
+        total += w
+    endfor
+    out = []
+    return if total <= 0f, out
+    for i = 0 to vals.len - 1
+        out = out.append(vals[i] / total)
+    endfor
+    return out
+end
+
+def ordered_tokens(defaults, order)
+    if order.len != defaults.len
+        return defaults
+    endif
+    used = []
+    out = []
+    foreach idx in order
+        if idx < 0 or idx >= defaults.len or idx in used
+            return defaults
+        endif
+        used = used.append(idx)
+        out = out.append(defaults[idx])
+    endfor
+    return out
+end
+
+def sys_widget_size(handle)
+    w = 0
+    h = 0
+    try
+        m = rt::get(handle)
+        w = m["allocated_width"].as_int
+        h = m["allocated_height"].as_int
+    catch err
+    endtry
+    return w, h
+end
+
+def system_default_state()
+    return ["cpu", "sensor", "info", "power", "diag", "hw"], [39f, 36f, 37f, 38f, 76f, 76f], [1, 0, 1, 0, 1, 1], [11f, 9f, 11f, 10f]
+end
+
+def system_convert_rows(rows_panels, rows_weights, rows_heights)
+    panels = []
+    widths = []
+    breaks = []
+    heights = []
+    for r = 0 to rows_panels.len - 1
+        row = rows_panels[r]
+        if row.len == 0
+            continue
+        endif
+        rw = []
+        if r < rows_weights.len
+            rw = rows_weights[r]
+        endif
+        for i = 0 to row.len - 1
+            w = 1f
+            if i < rw.len
+                w = rw[i].as_float
+                if w <= 0f
+                    w = 1f
+                endif
+            endif
+            panels = panels.append(row[i])
+            widths = widths.append(w)
+            breaks = breaks.append(i == 0 ? 1 : 0)
+        endfor
+        h = 8f
+        if r < rows_heights.len
+            h = rows_heights[r].as_float
+        endif
+        if h <= 0f
+            h = 8f
+        endif
+        heights = heights.append(h)
+    endfor
+    @system_panels = panels
+    @system_panel_weights = normalize_weights(panels, widths)
+    @system_panel_breaks = breaks
+    @system_row_heights = heights
+    return sys_state_valid()
+end
+
+def system_load_state(data)
+    if key(ref data, "system_layout") and data["system_layout"] == "3"
+        panels = parse_token_list(data["system_panels"])
+        widths = parse_positive_float_list(data["system_panel_weights"])
+        breaks = parse_int_list(data["system_panel_breaks"])
+        heights = parse_positive_float_list(data["system_row_heights"])
+        if panels.len != 6 or widths.len != 6 or breaks.len != 6 or heights.len == 0
+            return false
+        endif
+        @system_panels = panels
+        @system_panel_weights = normalize_weights(panels, widths)
+        @system_panel_breaks = breaks
+        @system_row_heights = heights
+        return sys_state_valid()
+    endif
+    if key(ref data, "system_layout") and data["system_layout"] == "2"
+        required = ["system_scroll_items", "system_scroll_heights", "system_top_items", "system_top_weights", "system_mid_items", "system_mid_weights"]
+        foreach k in required
+            if not key(ref data, k)
+                return false
+            endif
+        endfor
+        scroll = parse_token_list(data["system_scroll_items"])
+        top = parse_token_list(data["system_top_items"])
+        mid = parse_token_list(data["system_mid_items"])
+        heights = parse_positive_float_list(data["system_scroll_heights"])
+        topw = parse_positive_float_list(data["system_top_weights"])
+        midw = parse_positive_float_list(data["system_mid_weights"])
+        diag = []
+        diagw = []
+        hw = []
+        hww = []
+        new_fmt = key(ref data, "system_diag_items") and key(ref data, "system_diag_weights") and key(ref data, "system_hw_items") and key(ref data, "system_hw_weights")
+        if new_fmt
+            diag = parse_token_list(data["system_diag_items"])
+            diagw = parse_positive_float_list(data["system_diag_weights"])
+            hw = parse_token_list(data["system_hw_items"])
+            hww = parse_positive_float_list(data["system_hw_weights"])
+        else
+            has_hw = false
+            foreach tok in scroll
+                if tok == "hw"
+                    has_hw = true
+                endif
+            endfor
+            if not has_hw and not ("hw" in top) and not ("hw" in mid)
+                scroll = scroll.append("hw")
+                heights = heights.append(10f)
+            endif
+            if not ("row_diag" in scroll) and not ("diag" in scroll)
+                scroll = scroll.append("row_diag")
+                heights = heights.append(11f)
+            endif
+            if not ("row_hw" in scroll) and not ("hw" in scroll)
+                scroll = scroll.append("row_hw")
+                heights = heights.append(10f)
+            endif
+        endif
+        if scroll.len != heights.len or top.len != topw.len or mid.len != midw.len
+            return false
+        endif
+        rows_panels = []
+        rows_weights = []
+        rows_heights = []
+        seen_diag = false
+        seen_hw = false
+        for ci = 0 to scroll.len - 1
+            tok = scroll[ci]
+            h = heights[ci].as_float
+            if tok == "row_top"
+                rows_panels = rows_panels.append(top)
+                rows_weights = rows_weights.append(topw)
+                rows_heights = rows_heights.append(h)
+            else if tok == "row_mid"
+                rows_panels = rows_panels.append(mid)
+                rows_weights = rows_weights.append(midw)
+                rows_heights = rows_heights.append(h)
+            else if tok == "row_diag"
+                use_d = diag
+                use_dw = diagw
+                if use_d.len == 0
+                    use_d = ["diag"]
+                    use_dw = [1f]
+                endif
+                rows_panels = rows_panels.append(use_d)
+                rows_weights = rows_weights.append(use_dw)
+                rows_heights = rows_heights.append(h)
+                seen_diag = true
+            else if tok == "row_hw"
+                use_h = hw
+                use_hw = hww
+                if use_h.len == 0
+                    use_h = ["hw"]
+                    use_hw = [1f]
+                endif
+                rows_panels = rows_panels.append(use_h)
+                rows_weights = rows_weights.append(use_hw)
+                rows_heights = rows_heights.append(h)
+                seen_hw = true
+            else if tok == "diag"
+                rows_panels = rows_panels.append(["diag"])
+                rows_weights = rows_weights.append([1f])
+                rows_heights = rows_heights.append(h)
+                seen_diag = true
+            else if tok == "hw"
+                rows_panels = rows_panels.append(["hw"])
+                rows_weights = rows_weights.append([1f])
+                rows_heights = rows_heights.append(h)
+                seen_hw = true
+            else if tok in ["cpu", "sensor", "info", "power"]
+                rows_panels = rows_panels.append([tok])
+                rows_weights = rows_weights.append([1f])
+                rows_heights = rows_heights.append(h)
+            endif
+        endfor
+        if not seen_diag
+            rows_panels = rows_panels.append(["diag"])
+            rows_weights = rows_weights.append([1f])
+            rows_heights = rows_heights.append(11f)
+        endif
+        if not seen_hw
+            rows_panels = rows_panels.append(["hw"])
+            rows_weights = rows_weights.append([1f])
+            rows_heights = rows_heights.append(10f)
+        endif
+        return system_convert_rows(rows_panels, rows_weights, rows_heights)
+    endif
+    legacy_v0 = key(ref data, "system_rows_ratios") or key(ref data, "system_top_ratios") or key(ref data, "system_mid_ratios") or key(ref data, "system_rows_order") or key(ref data, "system_top_order") or key(ref data, "system_mid_order")
+    if not legacy_v0
+        return false
+    endif
+    rows_order = [0, 1, 2, 3]
+    if key(ref data, "system_rows_order")
+        lo = parse_int_list(data["system_rows_order"])
+        if lo.len == 3
+            lo = lo.append(3)
+        endif
+        if lo.len == 4
+            rows_order = lo
+        endif
+    endif
+    top_order = [0, 1]
+    if key(ref data, "system_top_order")
+        lo = parse_int_list(data["system_top_order"])
+        on lo.len == 2 do top_order = lo
+    endif
+    mid_order = [0, 1]
+    if key(ref data, "system_mid_order")
+        lo = parse_int_list(data["system_mid_order"])
+        on lo.len == 2 do mid_order = lo
+    endif
+    top = ordered_tokens(["cpu", "sensor"], top_order)
+    mid = ordered_tokens(["info", "power"], mid_order)
+    topw = [1f, 1f]
+    if key(ref data, "system_top_ratios")
+        lr = parse_ratio_list(data["system_top_ratios"])
+        on lr.len == 2 do topw = lr
+    endif
+    midw = [1f, 1f]
+    if key(ref data, "system_mid_ratios")
+        lr = parse_ratio_list(data["system_mid_ratios"])
+        on lr.len == 2 do midw = lr
+    endif
+    row_defs = []
+    row_weights = []
+    for i = 0 to 3
+        k = rows_order[i]
+        if k == 0
+            row_defs = row_defs.append(top)
+            row_weights = row_weights.append(topw)
+        else if k == 1
+            row_defs = row_defs.append(mid)
+            row_weights = row_weights.append(midw)
+        else if k == 2
+            row_defs = row_defs.append(["diag"])
+            row_weights = row_weights.append([1f])
+        else
+            row_defs = row_defs.append(["hw"])
+            row_weights = row_weights.append([1f])
+        endif
+    endfor
+    heights = [11f, 9f, 11f, 10f]
+    if key(ref data, "system_rows_ratios")
+        lr = parse_ratio_list(data["system_rows_ratios"])
+        if lr.len == 3 or lr.len == 4
+            if lr.len == 3
+                lr = lr.append(10f)
+            endif
+            total = 0f
+            foreach rv in lr
+                total += rv.as_float
+            endfor
+            if total > 0f
+                heights = []
+                for i = 0 to lr.len - 1
+                    hv = lr[i].as_float * 41f / total
+                    if hv < 1f
+                        hv = 1f
+                    endif
+                    heights = heights.append(hv)
+                endfor
+            endif
+        endif
+    endif
+    return system_convert_rows(row_defs, row_weights, heights)
+end
+
+def sys_state_valid()
+    panels = ["cpu", "sensor", "info", "power", "diag", "hw"]
+    if system_panels.len != 6 or system_panel_weights.len != 6 or system_panel_breaks.len != 6 or system_row_heights.len == 0
+        return false
+    endif
+    seen = []
+    rows = 0
+    foreach tok in system_panels
+        if not (tok in panels) or tok in seen
+            return false
+        endif
+        seen = seen.append(tok)
+    endfor
+    foreach tok in panels
+        if not (tok in seen)
+            return false
+        endif
+    endfor
+    foreach w in system_panel_weights
+        if w.as_float <= 0f
+            return false
+        endif
+    endfor
+    foreach br in system_panel_breaks
+        if br != 0 and br != 1
+            return false
+        endif
+        if br == 1
+            rows++
+        endif
+    endfor
+    if system_panel_breaks[0] != 1 or rows != system_row_heights.len
+        return false
+    endif
+    foreach h in system_row_heights
+        if h.as_float <= 0f
+            return false
+        endif
+    endfor
+    return true
+end
+
+def system_sync_state_from_tree()
+    if system_area == 0
+        return
+    endif
+    try
+        m = rt::get(system_area)
+        raw = m["children"]
+        if raw == nil
+            return
+        endif
+        toks = []
+        widths = []
+        breaks = []
+        heights = []
+        last_y = -999999
+        first = true
+        for i = 0 to raw.len - 1
+            h = raw[i].as_int
+            tok = sys_handle_token(h)
+            continue if tok == ""
+            gm = rt::get(h)
+            w = gm["allocated_width"].as_float
+            y = gm["allocated_y"].as_int
+            hh = gm["allocated_height"].as_float
+            if w <= 0f or hh <= 0f
+                return
+            endif
+            if first or y != last_y
+                breaks = breaks.append(1)
+                heights = heights.append(hh > 0f ? hh : 8f)
+                last_y = y
+                first = false
+            else
+                breaks = breaks.append(0)
+            endif
+            toks = toks.append(tok)
+            widths = widths.append(w)
+        endfor
+        if toks.len == 6
+            @system_panels = toks
+            @system_panel_weights = normalize_weights(toks, widths)
+            @system_panel_breaks = breaks
+            @system_row_heights = heights
+        endif
+    catch err
+    endtry
+end
+
+def sys_apply_panel_state(panels, weights, breaks, heights, custom)
+    handles = []
+    row_idx = -1
+    for i = 0 to panels.len - 1
+        tok = panels[i]
+        h = sys_token_handle(tok)
+        if h == 0
+            return false
+        endif
+        if breaks[i] == 1
+            row_idx++
+        endif
+        hh = 8f
+        if row_idx >= 0 and row_idx < heights.len
+            hh = heights[row_idx].as_float
+        endif
+        on hh <= 0f do hh = 8f
+        handles = handles.append(h)
+        if custom
+            w = weights[i].as_float
+            on w <= 0f do w = 1f
+            rt::set(h, map(.hidden false, .expand false, .flex w, .width 0, .height 0, .tile_break breaks[i] == 1, .tile_row_height hh.as_int, .tile_row_weight 1f))
+        else if tok == "sensor"
+            rt::set(h, map(.hidden false, .expand false, .flex 0, .width 36, .height 0, .tile_break breaks[i] == 1, .tile_row_height hh.as_int, .tile_row_weight 1f))
+        else if tok == "power"
+            rt::set(h, map(.hidden false, .expand false, .flex 0, .width 38, .height 0, .tile_break breaks[i] == 1, .tile_row_height hh.as_int, .tile_row_weight 1f))
+        else
+            rt::set(h, map(.hidden false, .expand true, .flex 0, .width 0, .height 0, .tile_break breaks[i] == 1, .tile_row_height hh.as_int, .tile_row_weight 1f))
+        endif
+    endfor
+    rt::set(system_area, map(.child_order handles))
+    return true
+end
+
+def apply_system_layout()
+    if system_layout_custom and sys_state_valid()
+        if sys_apply_panel_state(system_panels, system_panel_weights, system_panel_breaks, system_row_heights, true)
+            return
+        endif
+        @system_layout_custom = false
+    endif
+    panels, weights, breaks, heights = system_default_state()
+    sys_apply_panel_state(panels, weights, breaks, heights, false)
+end
+
+def mon_table_names()
+    return ["sys_cpu", "sys_sensor", "sys_info", "sys_diag", "sys_hw", "docker_info", "docker_containers", "docker_images", "docker_networks", "docker_ports"]
+end
+
+def mon_table_key(handle)
+    if handle == sys_cpu_table
+        return "sys_cpu"
+    else if handle == sys_sensor_table
+        return "sys_sensor"
+    else if handle == sys_info_table
+        return "sys_info"
+    else if handle == sys_diag_table
+        return "sys_diag"
+    else if handle == sys_hw_table
+        return "sys_hw"
+    else if handle == docker_info_table
+        return "docker_info"
+    else if handle == docker_containers_table
+        return "docker_containers"
+    else if handle == docker_images_table
+        return "docker_images"
+    else if handle == docker_networks_table
+        return "docker_networks"
+    else if handle == docker_ports_table
+        return "docker_ports"
+    endif
+    return ""
+end
+
+def mon_table_handle(tk)
+    if tk == "sys_cpu"
+        return sys_cpu_table
+    else if tk == "sys_sensor"
+        return sys_sensor_table
+    else if tk == "sys_info"
+        return sys_info_table
+    else if tk == "sys_diag"
+        return sys_diag_table
+    else if tk == "sys_hw"
+        return sys_hw_table
+    else if tk == "docker_info"
+        return docker_info_table
+    else if tk == "docker_containers"
+        return docker_containers_table
+    else if tk == "docker_images"
+        return docker_images_table
+    else if tk == "docker_networks"
+        return docker_networks_table
+    else if tk == "docker_ports"
+        return docker_ports_table
+    endif
+    return 0
+end
+
+def mon_table_widths_with(m, tk, widths)
+    out = map()
+    ks = m.keys
+    ks = ks.sort()
+    foreach k in ks
+        out[k] = m[k]
+    endfor
+    out[tk] = widths
+    return out
+end
+
+def apply_table_widths()
+    foreach tk in mon_table_names()
+        if key(ref mon_table_widths, tk)
+            h = mon_table_handle(tk)
+            if h != 0
+                try
+                    rt::set(h, map(.column_widths mon_table_widths[tk]))
+                catch err
+                endtry
+            endif
+        endif
+    endfor
+end
+
+def move_order_value(order, defaults, from_idx, to_idx)
+    cur = order
+    if cur.len != defaults.len
+        cur = []
+        for i = 0 to defaults.len - 1
+            cur = cur.append(i)
+        endfor
+    endif
+    if from_idx < 0 or from_idx >= cur.len or to_idx < 0 or to_idx >= cur.len
+        return cur
+    endif
+    val = cur[from_idx]
+    out = []
+    for i = 0 to cur.len - 1
+        if i != from_idx
+            out = out.append(cur[i])
+        endif
+    endfor
+    final = []
+    for i = 0 to out.len
+        if i == to_idx
+            final = final.append(val)
+        endif
+        if i < out.len
+            final = final.append(out[i])
+        endif
+    endfor
+    return final
+end
+
+def move_ratio_value(ratios, from_idx, to_idx)
+    if ratios.len < 2 or from_idx < 0 or from_idx >= ratios.len or to_idx < 0 or to_idx >= ratios.len
+        return ratios
+    endif
+    val = ratios[from_idx]
+    out = []
+    for i = 0 to ratios.len - 1
+        if i != from_idx
+            out = out.append(ratios[i])
+        endif
+    endfor
+    final = []
+    for i = 0 to out.len
+        if i == to_idx
+            final = final.append(val)
+        endif
+        if i < out.len
+            final = final.append(out[i])
+        endif
+    endfor
+    return final
+end
+
 def settings_path()
     p = get_env("ZA_MON_CONFIG")
     return if p != "", p
@@ -478,6 +1212,81 @@ def apply_settings_common(data)
     if key(ref data, "filter_invert")
         @filter_invert = parse_bool_text(data["filter_invert"])
     endif
+    if key(ref data, "overview_h_ratios")
+        lr = parse_ratio_pair(data["overview_h_ratios"])
+        if lr.len == 2
+            @overview_h_ratios = lr
+            @overview_h_custom = true
+        endif
+    endif
+    if key(ref data, "overview_v_ratios")
+        lr = parse_ratio_pair(data["overview_v_ratios"])
+        if lr.len == 2
+            @overview_v_ratios = lr
+            @overview_v_custom = true
+        endif
+    endif
+    @system_layout_custom = false
+    @system_panels = []
+    @system_panel_weights = []
+    @system_panel_breaks = []
+    @system_row_heights = []
+    if system_load_state(data)
+        @system_layout_custom = true
+    endif
+    @docker_layout_order = ["info", "containers", "images", "netports"]
+    @docker_layout_widths = [1f, 1f, 1f, 1f]
+    @docker_layout_breaks = [1, 1, 1, 1]
+    @docker_layout_row_weights = [2.2f, 2.7f, 2.7f, 2.8f]
+    if key(ref data, "docker_layout_order") and key(ref data, "docker_layout_widths") and key(ref data, "docker_layout_breaks") and key(ref data, "docker_layout_row_weights")
+        dtoks = parse_token_list(data["docker_layout_order"])
+        dws = parse_positive_float_list(data["docker_layout_widths"])
+        dbr = parse_int_list(data["docker_layout_breaks"])
+        drw = parse_positive_float_list(data["docker_layout_row_weights"])
+        if dtoks.len == 4 and dws.len == 4 and dbr.len == 4 and drw.len > 0
+            @docker_layout_order = dtoks
+            @docker_layout_widths = normalize_weights(dtoks, dws)
+            @docker_layout_breaks = dbr
+            @docker_layout_row_weights = normalize_weights(drw, drw)
+            if not docker_layout_valid()
+                @docker_layout_order = ["info", "containers", "images", "netports"]
+                @docker_layout_widths = [1f, 1f, 1f, 1f]
+                @docker_layout_breaks = [1, 1, 1, 1]
+                @docker_layout_row_weights = [2.2f, 2.7f, 2.7f, 2.8f]
+            endif
+        endif
+    else if key(ref data, "docker_layout_order") and key(ref data, "docker_layout_weights")
+        dtoks = parse_token_list(data["docker_layout_order"])
+        dws = parse_positive_float_list(data["docker_layout_weights"])
+        if dtoks.len == 4 and dws.len == 4
+            @docker_layout_order = dtoks
+            @docker_layout_widths = [1f, 1f, 1f, 1f]
+            @docker_layout_breaks = [1, 1, 1, 1]
+            @docker_layout_row_weights = normalize_weights(dtoks, dws)
+            if not docker_layout_valid()
+                @docker_layout_order = ["info", "containers", "images", "netports"]
+                @docker_layout_widths = [1f, 1f, 1f, 1f]
+                @docker_layout_breaks = [1, 1, 1, 1]
+                @docker_layout_row_weights = [2.2f, 2.7f, 2.7f, 2.8f]
+            endif
+        endif
+    endif
+    @mon_table_widths = map()
+    foreach tk in mon_table_names()
+        ck = "colwidths_" + tk
+        if key(ref data, ck)
+            ws = parse_int_list(data[ck])
+            valid = ws.len > 0
+            foreach wv in ws
+                if wv <= 0
+                    valid = false
+                endif
+            endfor
+            if valid
+                @mon_table_widths = mon_table_widths_with(mon_table_widths, tk, ws)
+            endif
+        endif
+    endfor
     if key(ref data, "filter_history_count")
         nhist = 0
         try
@@ -532,6 +1341,34 @@ def save_settings()
     txt += "filter_text=" + filter_text + "\n"
     txt += "filter_user=" + filter_user + "\n"
     txt += "filter_invert=" + bit_text(filter_invert) + "\n"
+    if overview_h_ratios.len >= 2
+        txt += "overview_h_ratios=" + format("%.8f,%.8f", overview_h_ratios[0].as_float, overview_h_ratios[1].as_float) + "\n"
+    endif
+    if overview_v_ratios.len >= 2
+        txt += "overview_v_ratios=" + format("%.8f,%.8f", overview_v_ratios[0].as_float, overview_v_ratios[1].as_float) + "\n"
+    endif
+    if system_layout_custom and sys_state_valid()
+        system_sync_state_from_tree()
+        txt += "system_layout=3\n"
+        txt += "system_panels=" + format_token_list(system_panels) + "\n"
+        txt += "system_panel_weights=" + format_float_list(system_panel_weights) + "\n"
+        txt += "system_panel_breaks=" + format_int_list(system_panel_breaks) + "\n"
+        txt += "system_row_heights=" + format_float_list(system_row_heights) + "\n"
+    endif
+    if docker_page != 0 and docker_layout_valid()
+        docker_sync_layout_from_tree()
+        txt += "docker_layout_order=" + format_token_list(docker_layout_order) + "\n"
+        txt += "docker_layout_widths=" + format_float_list(docker_layout_widths) + "\n"
+        txt += "docker_layout_breaks=" + format_int_list(docker_layout_breaks) + "\n"
+        txt += "docker_layout_row_weights=" + format_float_list(docker_layout_row_weights) + "\n"
+    endif
+    if mon_table_widths.len > 0
+        tks = mon_table_widths.keys
+        tks = tks.sort()
+        foreach tk in tks
+            txt += "colwidths_" + tk + "=" + format_int_list(mon_table_widths[tk]) + "\n"
+        endfor
+    endif
     txt += "filter_history_count=" + filter_history.len.as_string + "\n"
     for hi = 0 to filter_history.len - 1
         txt += "filter_history_" + hi.as_string + "=" + filter_history[hi] + "\n"
@@ -683,6 +1520,16 @@ def current_nice_text(pid)
     return "0"
 end
 
+def process_start_token(pid)
+    return if pid <= 0, ""
+    try
+        p = ps_info(pid)
+        return if p != nil, p.StartTime.as_string
+    catch err
+    endtry
+    return ""
+end
+
 def gpu_fd_count(pid)
     count = 0
     return if os() != "linux", 0
@@ -770,10 +1617,10 @@ end
 def run_smart_cmd(path, dtype, flag)
     try
         if dtype != ""
-            rr =| smartctl -j {flag} -d {dtype} {path}
+            rr =| timeout 2 smartctl -j {flag} -d {dtype} {path}
             return map(.out rr.out, .err rr.err)
         endif
-        rr =| smartctl -j {flag} {path}
+        rr =| timeout 2 smartctl -j {flag} {path}
         return map(.out rr.out, .err rr.err)
     catch err
         return map(.out "", .err err.as_string)
@@ -1022,35 +1869,621 @@ def util_grade(pct)
     return map(.role "success", .label "GOOD", .fill "bar_ok")
 end
 
-def build_sensor_rows(temp)
-    sensor_parts = []
-    on temp > -100f do sensor_parts = sensor_parts.append(map(.name "CPU package", .temp temp, .disk false))
-    if os() == "linux"
+def read_first_text(paths)
+    foreach path in paths
+        v = read_trim_file(path)
+        return if v != "", v
+    endfor
+    return ""
+end
+
+def kernel_release_text()
+    if system_cache_kernel_release != ""
+        return system_cache_kernel_release
+    endif
+    res = read_trim_file("/proc/sys/kernel/osrelease")
+    if res == ""
         try
-            foreach np in glob("hwmon*/name", "/sys/class/hwmon")
-                hdir = $pp np
-                hname = read_trim_file(np)
-                tp = hdir + "/temp1_input"
-                if hname != "" and is_file(tp)
-                    tval = read_sysfs_number(tp, 1000.0)
-                    if tval > -100f
-                        disk_like = hname ~i "nvme|ssd|hdd|disk"
-                        sensor_parts = sensor_parts.append(map(.name hname, .temp tval, .disk disk_like))
+            rr =| timeout 1 uname -r
+            v = trim(rr.Out, 0, " \t\r\n")
+            if rr.Code == 0 and v != ""
+                res = v
+            endif
+        catch err
+        endtry
+    endif
+    if res == ""
+        res = "N/A"
+    endif
+    @system_cache_kernel_release = res
+    return res
+end
+
+def kernel_build_text()
+    if system_cache_kernel_build != ""
+        return system_cache_kernel_build
+    endif
+    res = read_trim_file("/proc/sys/kernel/version")
+    if res == ""
+        res = "N/A"
+    endif
+    @system_cache_kernel_build = res
+    return res
+end
+
+def kernel_arch_text()
+    if system_cache_kernel_arch != ""
+        return system_cache_kernel_arch
+    endif
+    res = "N/A"
+    try
+        rr =| timeout 1 uname -m
+        v = trim(rr.Out, 0, " \t\r\n")
+        if rr.Code == 0 and v != ""
+            res = v
+        endif
+    catch err
+    endtry
+    @system_cache_kernel_arch = res
+    return res
+end
+
+def distro_pretty_name()
+    if system_cache_distro != ""
+        return system_cache_distro
+    endif
+    res = ""
+    try
+        content = $in "/etc/os-release"
+        name = ""
+        osver = ""
+        foreach line in content.split("\n")
+            l = trim(line, 0, " \t\r\n")
+            if l ~ "^PRETTY_NAME="
+                v = trim(l[12:], 0, "\"' ")
+                if v != ""
+                    res = v
+                    break
+                endif
+            else if l ~ "^NAME="
+                name = trim(l[5:], 0, "\"' ")
+            else if l ~ "^VERSION="
+                osver = trim(l[8:], 0, "\"' ")
+            endif
+        endfor
+        if res == "" and name != ""
+            res = name
+            if osver != ""
+                res += " " + osver
+            endif
+        endif
+    catch err
+    endtry
+    if res == ""
+        res = release_name()
+    endif
+    @system_cache_distro = res
+    return res
+end
+
+def cpu_topology()
+    if key(ref system_cache_topology, "logical")
+        return system_cache_topology
+    endif
+    logical = 0
+    core_keys = []
+    sockets = []
+    try
+        content = $in "/proc/cpuinfo"
+        cur_phys = "0"
+        foreach raw in content.split("\n")
+            line = trim(raw, 0, " \t\r\n")
+            if line ~ "^processor"
+                logical += 1
+            else if line ~ "^physical id"
+                cur_phys = trim(line.split(":")[1], 0, " \t\r\n")
+            else if line ~ "^core id"
+                core_id = trim(line.split(":")[1], 0, " \t\r\n")
+                key = cur_phys + ":" + core_id
+                if not (key in core_keys)
+                    core_keys = core_keys.append(key)
+                endif
+                if not (cur_phys in sockets)
+                    sockets = sockets.append(cur_phys)
+                endif
+            endif
+        endfor
+    catch err
+    endtry
+    if logical <= 0
+        try
+            ci = cpu_info()
+            logical = ci.Cores
+        catch cerr
+            logical = 1
+        endtry
+    endif
+    physical = core_keys.len
+    on physical <= 0 do physical = logical
+    socket_count = sockets.len
+    on socket_count <= 0 do socket_count = 1
+    @system_cache_topology = map(.logical logical, .physical physical, .sockets socket_count)
+    return system_cache_topology
+end
+
+def cpu_control_info()
+    base = "/sys/devices/system/cpu/cpu0"
+    driver = read_trim_file(base + "/cpufreq/scaling_driver")
+    governor = read_trim_file(base + "/cpufreq/scaling_governor")
+    epp = read_trim_file(base + "/cpufreq/energy_performance_preference")
+    min_khz = read_sysfs_number(base + "/cpufreq/cpuinfo_min_freq", 1.0)
+    max_khz = read_sysfs_number(base + "/cpufreq/cpuinfo_max_freq", 1.0)
+    ucode = read_trim_file(base + "/microcode/version")
+    if ucode == ""
+        try
+            content = $in "/proc/cpuinfo"
+            foreach raw in content.split("\n")
+                l = trim(raw, 0, " \t\r\n")
+                if l ~ "^microcode"
+                    ucode = trim(l.split(":")[1], 0, " \t\r\n")
+                    break
+                endif
+            endfor
+        catch err
+        endtry
+    endif
+    return map(.driver driver, .governor governor, .epp epp, .min_khz min_khz, .max_khz max_khz, .ucode ucode)
+end
+
+def psi_values(kind)
+    out = map(.some 0f, .full 0f, .present false)
+    try
+        content = $in ("/proc/pressure/" + kind)
+        foreach raw in content.split("\n")
+            l = trim(raw, 0, " \t\r\n")
+            continue if l == ""
+            parts = l.split(" ")
+            if parts.len < 2
+                continue
+            endif
+            which = parts[0]
+            avg = 0f
+            for pi = 1 to parts.len - 1
+                tok = parts[pi]
+                if tok ~ "^avg10="
+                    try
+                        avg = tok[6:].as_float
+                    catch err
+                    endtry
+                endif
+            endfor
+            if which == "some"
+                out["some"] = avg
+                out["present"] = true
+            else if which == "full"
+                out["full"] = avg
+            endif
+        endfor
+    catch err
+    endtry
+    return out
+end
+
+def read_dmi_field(name)
+    v = read_trim_file("/sys/class/dmi/id/" + name)
+    return v
+end
+
+def firmware_summary_text()
+    if system_cache_fw != ""
+        return system_cache_fw
+    endif
+    mode = "BIOS"
+    on is_dir("/sys/firmware/efi") do mode = "UEFI"
+    sb = "N/A"
+    try
+        sbs = glob("SecureBoot-*", "/sys/firmware/efi/efivars")
+        if sbs.len > 0
+            sbpath = sbs[0]
+            rr =| timeout 1 od -An -tu1 -j4 -N1 {sbpath}
+            if rr.Code == 0
+                val = trim(rr.Out, 0, " \t\r\n")
+                if val == "1"
+                    sb = "on"
+                else if val == "0"
+                    sb = "off"
+                endif
+            endif
+        endif
+    catch err
+    endtry
+    tpm = "N/A"
+    try
+        tpms = glob("tpm*", "/sys/class/tpm")
+        if tpms.len > 0
+            tv = read_trim_file(tpms[0] + "/tpm_version_major")
+            tpm = "TPM " + tv
+            on tv == "" do tpm = "TPM"
+        endif
+    catch err
+    endtry
+    @system_cache_fw = mode + " · SecureBoot " + sb + " · " + tpm
+    return system_cache_fw
+end
+
+def virt_summary_text()
+    if system_cache_virt != ""
+        return system_cache_virt
+    endif
+    res = "native"
+    try
+        if is_file("/run/systemd/container")
+            c = read_trim_file("/run/systemd/container")
+            res = "container " + c
+            if c == ""
+                res = "container"
+            endif
+        else if is_file("/.dockerenv")
+            res = "container docker"
+        else
+            cg = read_trim_file("/proc/1/cgroup")
+            if cg ~i "docker|podman|kubepods|lxc"
+                res = "container"
+            else
+                ci = $in "/proc/cpuinfo"
+                if ci ~ "(?m)^flags\\s*:.*\\bhypervisor\\b"
+                    res = "VM (hypervisor)"
+                endif
+            endif
+        endif
+    catch err
+    endtry
+    @system_cache_virt = res
+    return res
+end
+
+def timezone_name()
+    if system_cache_tz != ""
+        return system_cache_tz
+    endif
+    res = ""
+    try
+        target = readlink("/etc/localtime")
+        idx = strpos(target, "/zoneinfo/")
+        if idx >= 0
+            res = target[idx + 10:]
+        endif
+    catch err
+    endtry
+    if res == ""
+        res = read_trim_file("/etc/timezone")
+    endif
+    if res == ""
+        res = "N/A"
+    endif
+    @system_cache_tz = res
+    return res
+end
+
+def boot_time_text()
+    if system_cache_boot != ""
+        return system_cache_boot
+    endif
+    epoch = -1
+    try
+        content = $in "/proc/stat"
+        foreach raw in content.split("\n")
+            l = trim(raw, 0, " \t\r\n")
+            if l ~ "^btime "
+                parts = l.split(" ")
+                if parts.len >= 2
+                    epoch = parts[1].as_int
+                    break
+                endif
+            endif
+        endfor
+    catch err
+    endtry
+    if epoch <= 0
+        @system_cache_boot = "N/A"
+        return "N/A"
+    endif
+    res = "epoch " + epoch.as_string
+    epoch_arg = "@" + epoch.as_string
+    try
+        rr =| timeout 1 date -d {epoch_arg} +%Y-%m-%dT%H:%M
+        if rr.Code == 0
+            dv = trim(rr.Out, 0, " \t\r\n")
+            if dv != ""
+                res = gsub(dv, "T", " ")
+            endif
+        endif
+    catch derr
+    endtry
+    @system_cache_boot = res
+    return res
+end
+
+def gather_gpu_status()
+    g = map(
+        .present false, .busy -1f, .vram_present false, .vram_pct 0f,
+        .vram_used 0f, .vram_total 0f, .model "", .driver "",
+        .temp -999f, .power -999f, .fan -999f
+    )
+    return if os() != "linux", g
+    try
+        cards = glob("card*", "/sys/class/drm")
+        for ci = 0 to cards.len - 1
+            cpath = cards[ci]
+            cname = $pb cpath
+            continue if not (cname ~ "^card[0-9]+$")
+            dpath = cpath + "/device"
+            continue if not is_dir(dpath)
+            g["present"] = true
+            if g["model"] == ""
+                if system_cache_gpu_path == dpath and system_cache_gpu_model != ""
+                    g["model"] = system_cache_gpu_model
+                    g["driver"] = system_cache_gpu_driver
+                else
+                vendor = read_trim_file(dpath + "/vendor")
+                devid = read_trim_file(dpath + "/device")
+                driver = ""
+                slot = ""
+                uevent = read_trim_file(dpath + "/uevent")
+                foreach line in uevent.split("\n")
+                    if line ~ "^DRIVER="
+                        driver = trim(line[7:], 0, " \t\r\n")
+                    else if line ~ "^PCI_SLOT_NAME="
+                        slot = trim(line[14:], 0, " \t\r\n")
+                    endif
+                endfor
+                model = ""
+                if slot != ""
+                    try
+                        rr =| timeout 1 lspci -s {slot}
+                        if rr.Code == 0
+                            l = trim(rr.Out, 0, " \t\r\n")
+                            if l != ""
+                                parts = l.split(": ")
+                                if parts.len >= 2
+                                    model = parts[parts.len - 1]
+                                else
+                                    model = l
+                                endif
+                            endif
+                        endif
+                    catch lerr
+                    endtry
+                endif
+                revpos = strpos(model, " (rev")
+                if revpos >= 0
+                    model = model[:revpos]
+                endif
+                vpos = strpos(model, "] ")
+                if vpos >= 0
+                    model = model[vpos + 2:]
+                endif
+                bpos = strpos(model, "[")
+                if bpos >= 0
+                    rest = model[bpos + 1:]
+                    epos = strpos(rest, "]")
+                    if epos >= 0
+                        model = rest[:epos]
                     endif
                 endif
+                if model == ""
+                    if vendor != "" and devid != ""
+                        model = vendor + ":" + devid
+                    else
+                        model = cname
+                    endif
+                endif
+                g["model"] = trim(model, 0, " \t\r\n")
+                g["driver"] = driver
+                @system_cache_gpu_path = dpath
+                @system_cache_gpu_model = g["model"].as_string
+                @system_cache_gpu_driver = g["driver"].as_string
+                endif
+            endif
+            busy = read_trim_file(dpath + "/gpu_busy_percent")
+            if busy != ""
+                try
+                    g["busy"] = clamp_pct(busy.as_float)
+                catch berr
+                endtry
+            endif
+            vused = read_trim_file(dpath + "/mem_info_vram_used")
+            vtotal = read_trim_file(dpath + "/mem_info_vram_total")
+            if vused != "" and vtotal != ""
+                try
+                    vu = vused.as_float
+                    vt = vtotal.as_float
+                    if vt > 0f
+                        g["vram_used"] = vu
+                        g["vram_total"] = vt
+                        g["vram_present"] = true
+                        g["vram_pct"] = clamp_pct(100f * vu / vt)
+                    endif
+                catch verr
+                endtry
+            endif
+            try
+                foreach hw in glob("hwmon*", dpath + "/hwmon")
+                    if g["temp"] < -100f
+                        tv = read_sysfs_number(hw + "/temp1_input", 1000.0)
+                        if tv > -100f
+                            g["temp"] = tv
+                        endif
+                    endif
+                    if g["power"] < -100f
+                        pv = read_sysfs_number(hw + "/power1_average", 1000000.0)
+                        if pv <= -100f
+                            pv = read_sysfs_number(hw + "/power1_input", 1000000.0)
+                        endif
+                        if pv > -100f
+                            g["power"] = pv
+                        endif
+                    endif
+                    if g["fan"] < -100f
+                        fv = read_sysfs_number(hw + "/fan1_input", 1.0)
+                        if fv > -100f
+                            g["fan"] = fv
+                        endif
+                    endif
+                endfor
+            catch herr
+            endtry
+            if g["busy"] >= 0f and g["vram_present"]
+                break
+            endif
+        endfor
+    catch gerr
+    endtry
+    return g
+end
+
+def gather_battery_status()
+    b = map(
+        .present false, .pct 0f, .name "", .status "", .health -1f,
+        .cycles -1, .power -999f, .voltage -999f, .ac -1, .count 0
+    )
+    return if os() != "linux", b
+    try
+        supplies = glob("*", "/sys/class/power_supply")
+        bats = []
+        ac_online = -1
+        foreach sp in supplies
+            typ = read_trim_file(sp + "/type")
+            if typ == "Mains"
+                onl = read_trim_file(sp + "/online")
+                if onl == "1"
+                    ac_online = 1
+                else if onl == "0" and ac_online < 0
+                    ac_online = 0
+                endif
+            else if typ == "Battery"
+                bats = bats.append(sp)
+            endif
+        endfor
+        b["ac"] = ac_online
+        b["count"] = bats.len
+        if bats.len > 0
+            bdir = bats[0]
+            b["name"] = $pb bdir
+            cap = read_trim_file(bdir + "/capacity")
+            bstat = read_trim_file(bdir + "/status")
+            if cap != ""
+                try
+                    b["present"] = true
+                    b["pct"] = clamp_pct(cap.as_float)
+                    b["status"] = bstat
+                catch cerr
+                endtry
+            endif
+            efull = read_sysfs_number(bdir + "/energy_full", 1000000.0)
+            edesign = read_sysfs_number(bdir + "/energy_full_design", 1000000.0)
+            if efull > -100f and edesign > 0f
+                b["health"] = clamp_pct(100f * efull / edesign)
+            endif
+            cyc = read_trim_file(bdir + "/cycle_count")
+            if cyc != ""
+                try
+                    b["cycles"] = cyc.as_int
+                catch cyerr
+                endtry
+            endif
+            bp = read_sysfs_number(bdir + "/power_now", 1000000.0)
+            if bp > -100f
+                b["power"] = bp
+            endif
+            bv = read_sysfs_number(bdir + "/voltage_now", 1000000.0)
+            if bv > -100f
+                b["voltage"] = bv
+            endif
+        endif
+    catch berr
+    endtry
+    return b
+end
+
+def build_sensor_rows(temp)
+    sensors = []
+    if temp > -100f
+        sensors = sensors.append(map(.name "CPU package", .text format("%.1fC", temp), .temp temp, .disk false))
+    endif
+    if os() == "linux"
+        hnames = []
+        try
+            hdirs = glob("hwmon*", "/sys/class/hwmon").sort()
+            foreach hdir in hdirs
+                hname = read_trim_file(hdir + "/name")
+                continue if hname == ""
+                hnames = hnames.append(hname)
+                skip_cpu_dup = temp > -100f and (hname ~i "^(k10temp|zenpower|coretemp)$")
+                if not skip_cpu_dup
+                    tfiles = glob("temp*_input", hdir).sort()
+                    foreach tf in tfiles
+                        tval = read_sysfs_number(tf, 1000.0)
+                        continue if tval <= -100f
+                        lpath = tf[:tf.len - 6] + "_label"
+                        label = read_trim_file(lpath)
+                        disp = hname
+                        if label != "" and label != hname
+                            disp = hname + " " + label
+                        endif
+                        disk_like = hname ~i "nvme|ssd|hdd|disk"
+                        sensors = sensors.append(map(.name disp, .text format("%.1fC", tval), .temp tval, .disk disk_like))
+                    endfor
+                endif
+                ffile_rows = glob("fan*_input", hdir).sort()
+                foreach ff in ffile_rows
+                    rpm = read_sysfs_number(ff, 1.0)
+                    continue if rpm <= 0f
+                    fbase = $pb ff
+                    fname = fbase[:fbase.len - 6]
+                    label = read_trim_file(ff[:ff.len - 6] + "_label")
+                    if label != ""
+                        fname = label
+                    endif
+                    sensors = sensors.append(map(.name hname + " " + fname, .text format("%.0f RPM", rpm), .temp -999f, .disk false))
+                endfor
+            endfor
+            tzdirs = glob("thermal_zone*", "/sys/class/thermal").sort()
+            foreach tzdir in tzdirs
+                ztype = read_trim_file(tzdir + "/type")
+                continue if ztype == ""
+                seen = false
+                foreach hn in hnames
+                    on $lc hn == $lc ztype do seen = true
+                endfor
+                continue if seen
+                tzval = read_sysfs_number(tzdir + "/temp", 1000.0)
+                continue if tzval <= -100f
+                sensors = sensors.append(map(.name ztype, .text format("%.1fC", tzval), .temp tzval, .disk false))
             endfor
         catch serr
         endtry
     endif
     sensor_rows = []
-    for si = 0 to sensor_parts.len - 1
-        break if si >= 6
-        sp = sensor_parts[si]
-        st = temp_grade(sp["temp"].as_float, sp["disk"].as_bool)
+    cap = 0
+    foreach sp in sensors
+        break if cap >= 16
+        role = "success"
+        label = "OK"
+        tval = sp["temp"].as_float
+        if tval > -100f
+            st = temp_grade(tval, sp["disk"].as_bool)
+            role = st["role"].as_string
+            label = st["label"].as_string
+            if label == "NORMAL"
+                label = "OK"
+            endif
+        endif
         sensor_rows = sensor_rows.append(map(
-            .cells [short_text(sp["name"].as_string, 12), format("%.1fC", sp["temp"].as_float), st["label"].as_string],
-            .cell_styles ["muted", "base", st["role"].as_string]
+            .cells [sp["name"].as_string, sp["text"].as_string, label],
+            .cell_styles ["muted", "base", role]
         ))
+        cap += 1
     endfor
     if sensor_rows.len == 0
         sensor_rows = sensor_rows.append(map(
@@ -1143,6 +2576,64 @@ def build_diag_rows()
             .cell_styles ["muted", "base", "muted"]
         ))
     endif
+    pcpu = psi_values("cpu")
+    if pcpu["present"].as_bool
+        cSome = pcpu["some"].as_float
+        cFull = pcpu["full"].as_float
+        cg = pressure_grade(cSome, cFull)
+        diag_rows = diag_rows.append(map(
+            .cells ["PSI CPU", format("some %.2f · full %.2f", cSome, cFull), cg["label"].as_string],
+            .cell_styles ["muted", "base", cg["role"].as_string]
+        ))
+    endif
+    pio = psi_values("io")
+    if pio["present"].as_bool
+        iSome = pio["some"].as_float
+        iFull = pio["full"].as_float
+        ig = pressure_grade(iSome, iFull)
+        diag_rows = diag_rows.append(map(
+            .cells ["PSI I/O", format("some %.2f · full %.2f", iSome, iFull), ig["label"].as_string],
+            .cell_styles ["muted", "base", ig["role"].as_string]
+        ))
+    endif
+    ent = read_trim_file("/proc/sys/kernel/random/entropy_avail")
+    taint = read_trim_file("/proc/sys/kernel/tainted")
+    if ent != "" or taint != ""
+        kv = ""
+        if ent != ""
+            kv = "entropy " + ent
+        endif
+        if taint != ""
+            if kv != ""
+                kv += " · "
+            endif
+            kv += "taint " + taint
+        endif
+        krole = "success"
+        klabel = "OK"
+        if taint != ""
+            try
+                if taint.as_int != 0
+                    krole = "warning"
+                    klabel = "TAINT"
+                endif
+            catch terr
+            endtry
+        endif
+        if krole == "success" and ent != ""
+            try
+                if ent.as_int < 128
+                    krole = "warning"
+                    klabel = "LOW ENT"
+                endif
+            catch eerr
+            endtry
+        endif
+        diag_rows = diag_rows.append(map(
+            .cells ["Kernel", kv, klabel],
+            .cell_styles ["muted", "base", krole]
+        ))
+    endif
     return diag_rows
 end
 
@@ -1164,10 +2655,27 @@ def update_system_ui()
         res = sys_resources()
         mem = mem_info()
         uptime = res.Uptime.as_float
+        topo = cpu_topology()
+        cctl = cpu_control_info()
+        arch = kernel_arch_text()
+        krel = kernel_release_text()
+        kbuild = kernel_build_text()
 
         rt::set(sys_cpu_model_label, map(.text short_text(model, 40)))
         freq_text = "n/a"
         on freq > 0f do freq_text = format("%.2fGHz", freq / 1000.0)
+        minmax_text = "n/a"
+        if cctl["min_khz"].as_float > 0f and cctl["max_khz"].as_float > 0f
+            minmax_text = format("%.2f-%.2fG", cctl["min_khz"].as_float / 1000000.0, cctl["max_khz"].as_float / 1000000.0)
+        endif
+        gov_text = cctl["governor"].as_string
+        on gov_text == "" do gov_text = "n/a"
+        if cctl["driver"].as_string != ""
+            gov_text += " · " + cctl["driver"].as_string
+        endif
+        ucode_text = cctl["ucode"].as_string
+        on ucode_text == "" do ucode_text = "N/A"
+        topo_text = format("%dC/%dT", topo["physical"].as_int, topo["logical"].as_int) + " · " + freq_text
         tg = temp_grade(temp, false)
         temp_text = "n/a"
         on temp > -100f do temp_text = format("%.1fC", temp)
@@ -1183,13 +2691,20 @@ def update_system_ui()
         endif
         pg = pressure_grade(some_val, full_val)
         mem_text = "-"
-        on res.MemoryTotal > 0 do mem_text = "Mem " + fmt_pair(res.MemoryUsed.as_float, res.MemoryTotal.as_float)
+        if res.MemoryTotal > 0
+            mem_text = fmt_pair(res.MemoryUsed.as_float, res.MemoryTotal.as_float)
+            if res.SwapTotal > 0
+                mem_text += " · Swap " + fmt_pair(res.SwapUsed.as_float, res.SwapTotal.as_float)
+            endif
+        endif
         cpu_rows = [
-            map(.cells ["Freq", ci.Cores.as_string + " cores · " + freq_text, "—"], .cell_styles ["muted", "base", "muted"]),
+            map(.cells ["Freq", topo_text, minmax_text], .cell_styles ["muted", "base", "muted"]),
+            map(.cells ["Gov", gov_text, "uCode " + ucode_text], .cell_styles ["muted", "base", "muted"]),
             map(.cells ["Temp", temp_text, tg["label"].as_string], .cell_styles ["muted", "base", tg["role"].as_string]),
             map(.cells ["Load", format("%.2f %.2f %.2f %.2f/c", l1, l5, l15, per_core), lg["label"].as_string], .cell_styles ["muted", "base", lg["role"].as_string]),
             map(.cells ["Press", format("%.2f/%.2f Buff %s", some_val, full_val, fmt_compact(mem.Buffers.as_float)), pg["label"].as_string], .cell_styles ["muted", "base", pg["role"].as_string]),
-            map(.cells ["Uptime", fmt_uptime(uptime), mem_text], .cell_styles ["muted", "base", "muted"])
+            map(.cells ["Uptime", fmt_uptime(uptime), "—"], .cell_styles ["muted", "base", "muted"]),
+            map(.cells ["Mem", mem_text, "—"], .cell_styles ["muted", "base", "muted"])
         ]
         rt::set(sys_cpu_table, map(.rows cpu_rows))
 
@@ -1202,87 +2717,142 @@ def update_system_ui()
             catch berr
             endtry
         endif
+        kernel_display = krel
+        if arch != "" and arch != "N/A"
+            kernel_display += " (" + arch + ")"
+        endif
         info_rows = [
             map(.cells ["Hostname", hostname()], .cell_styles ["muted", "base"]),
             map(.cells ["User", user()], .cell_styles ["muted", "base"]),
-            map(.cells ["Kernel", os()], .cell_styles ["muted", "base"]),
-            map(.cells ["Distro", release_name() + " " + release_version()], .cell_styles ["muted", "base"]),
+            map(.cells ["Kernel", kernel_display], .cell_styles ["muted", "base"]),
+            map(.cells ["Distro", distro_pretty_name()], .cell_styles ["muted", "base"]),
             map(.cells ["Locale", lang()], .cell_styles ["muted", "base"]),
             map(.cells ["Bash", bash_txt], .cell_styles ["muted", "base"])
         ]
         rt::set(sys_info_table, map(.rows info_rows))
 
-        batt_present = false
-        batt_pct = 0f
-        batt_name = ""
-        batt_status = ""
-        gpu_busy = -1f
-        vram_present = false
-        vram_pct = 0f
-        vram_used = 0f
-        vram_total = 0f
-        if os() == "linux"
-            try
-                bats = glob("BAT*", "/sys/class/power_supply")
-                if bats.len > 0
-                    bdir = bats[0]
-                    bcap = read_trim_file(bdir + "/capacity")
-                    bstat = read_trim_file(bdir + "/status")
-                    if bcap != ""
-                        batt_present = true
-                        batt_pct = clamp_pct(bcap.as_float)
-                        batt_name = $pb bdir
-                        batt_status = bstat
-                    endif
-                endif
-            catch berr
-            endtry
-            try
-                gpus = glob("card*/device/gpu_busy_percent", "/sys/class/drm")
-                if gpus.len > 0
-                    gp = gpus[0]
-                    gdir = $pp gp
-                    busy = read_trim_file(gp)
-                    on busy != "" do gpu_busy = clamp_pct(busy.as_float)
-                    vused = read_trim_file(gdir + "/mem_info_vram_used")
-                    vtotal = read_trim_file(gdir + "/mem_info_vram_total")
-                    if vused != "" and vtotal != ""
-                        vram_used = vused.as_float
-                        vram_total = vtotal.as_float
-                        if vram_total > 0f
-                            vram_present = true
-                            vram_pct = clamp_pct(100f * vram_used / vram_total)
-                        endif
-                    endif
-                endif
-            catch gerr
-            endtry
-        endif
+        ggpu = gather_gpu_status()
+        bb = gather_battery_status()
+        gpu_busy = ggpu["busy"].as_float
+        vram_present = ggpu["vram_present"].as_bool
+        vram_pct = ggpu["vram_pct"].as_float
+        vram_used = ggpu["vram_used"].as_float
+        vram_total = ggpu["vram_total"].as_float
         gg = gpu_grade(gpu_busy)
         vg = vram_grade(vram_pct, vram_present)
+        batt_present = bb["present"].as_bool
+        batt_pct = bb["pct"].as_float
         bg = battery_grade(batt_pct, batt_present)
         rt::set(sys_gpu_bar, map(.value gpu_busy, .gradient false, .fill_role gg["fill"].as_string))
         rt::set(sys_vram_bar, map(.value vram_pct, .gradient false, .fill_role vg["fill"].as_string))
         rt::set(sys_batt_bar, map(.value batt_pct, .gradient false, .fill_role bg["fill"].as_string))
-        if gpu_busy >= 0f
-            gdetail = "G " + format("%.0f%%", gpu_busy) + " " + gg["label"].as_string
+        if ggpu["present"].as_bool
+            gname = ggpu["model"].as_string
+            if ggpu["driver"].as_string != ""
+                gname += " · " + ggpu["driver"].as_string
+            endif
+            rt::set(sys_gpu_name_label, map(.text short_text(gname, 34), .style_role "accent"))
+            gdetail = "G"
+            if gpu_busy >= 0f
+                gdetail += format("%.0f%%", gpu_busy) + " " + gg["label"].as_string
+            else
+                gdetail += " n/a"
+            endif
+            if ggpu["temp"].as_float > -100f
+                gdetail += format(" %.0fC", ggpu["temp"].as_float)
+            endif
+            if ggpu["power"].as_float > -100f
+                gdetail += format(" %.1fW", ggpu["power"].as_float)
+            endif
             if vram_present
-                gdetail += "  V " + fmt_compact(vram_used) + "/" + fmt_compact(vram_total)
+                gdetail += " V" + fmt_compact(vram_used) + "/" + fmt_compact(vram_total)
             endif
             rt::set(sys_gpu_detail, map(.text short_text(gdetail, 34), .style_role gg["role"].as_string))
         else
+            rt::set(sys_gpu_name_label, map(.text "GPU", .style_role "muted"))
             rt::set(sys_gpu_detail, map(.text "GPU not detected", .style_role "muted"))
         endif
         if batt_present
-            bdetail = batt_name + " " + format("%.0f%%", batt_pct)
-            if batt_status != ""
-                bdetail += " " + batt_status
+            bdetail = bb["name"].as_string + " " + format("%.0f%%", batt_pct)
+            if bb["status"].as_string != ""
+                bdetail += " " + bb["status"].as_string
             endif
-            bdetail += "  " + bg["label"].as_string
+            if bb["voltage"].as_float > -100f
+                bdetail += format(" %.1fV", bb["voltage"].as_float)
+            endif
+            if bb["count"].as_int > 1
+                bdetail += " +" + (bb["count"].as_int - 1).as_string
+            endif
             rt::set(sys_batt_detail, map(.text short_text(bdetail, 34), .style_role bg["role"].as_string))
+            parts = []
+            if bb["health"].as_float >= 0f
+                parts = parts.append(format("H%.0f%%", bb["health"].as_float))
+            endif
+            if bb["cycles"].as_int >= 0
+                parts = parts.append(bb["cycles"].as_int.as_string + "cyc")
+            endif
+            if bb["power"].as_float > -100f
+                parts = parts.append(format("%.1fW", bb["power"].as_float))
+            endif
+            if bb["ac"].as_int == 1
+                parts = parts.append("AC")
+            else if bb["ac"].as_int == 0
+                parts = parts.append("Battery")
+            endif
+            extra = "no extra battery data"
+            if parts.len > 0
+                extra = ""
+                for pi = 0 to parts.len - 1
+                    if pi > 0
+                        extra += " · "
+                    endif
+                    extra += parts[pi].as_string
+                endfor
+            endif
+            rt::set(sys_batt_extra_label, map(.text short_text(extra, 34), .style_role "muted"))
         else
             rt::set(sys_batt_detail, map(.text "Battery not detected", .style_role "muted"))
+            rt::set(sys_batt_extra_label, map(.text "", .style_role "muted"))
         endif
+
+        dmi_vendor = read_dmi_field("sys_vendor")
+        dmi_product = read_dmi_field("product_name")
+        dmi_version = read_dmi_field("product_version")
+        device_txt = trim(dmi_vendor + " " + dmi_product, 0, " \t\r\n")
+        if device_txt == ""
+            device_txt = "N/A"
+        else if dmi_version != ""
+            device_txt += " (" + dmi_version + ")"
+        endif
+        board_txt = trim(read_dmi_field("board_vendor") + " " + read_dmi_field("board_name"), 0, " \t\r\n")
+        on board_txt == "" do board_txt = "N/A"
+        bios_txt = trim(read_dmi_field("bios_vendor") + " " + read_dmi_field("bios_version"), 0, " \t\r\n")
+        bios_date = read_dmi_field("bios_date")
+        if bios_date != ""
+            if bios_txt != ""
+                bios_txt += " (" + bios_date + ")"
+            else
+                bios_txt = bios_date
+            endif
+        endif
+        on bios_txt == "" do bios_txt = "N/A"
+        fw_txt = firmware_summary_text()
+        cpu_hw = arch + " · " + topo["physical"].as_int.as_string + "C/" + topo["logical"].as_int.as_string + "T · " + topo["sockets"].as_int.as_string + "S · uCode " + ucode_text
+        init_txt = read_trim_file("/proc/1/comm")
+        on init_txt == "" do init_txt = "N/A"
+        runtime_txt = virt_summary_text() + " · " + init_txt + " · " + timezone_name()
+        boot_txt = boot_time_text()
+        hw_rows = [
+            map(.cells ["Device", device_txt], .cell_styles ["muted", "base"]),
+            map(.cells ["Board", board_txt], .cell_styles ["muted", "base"]),
+            map(.cells ["BIOS", bios_txt], .cell_styles ["muted", "base"]),
+            map(.cells ["Firmware", fw_txt], .cell_styles ["muted", "base"]),
+            map(.cells ["CPU", cpu_hw], .cell_styles ["muted", "base"]),
+            map(.cells ["Kernel", kbuild], .cell_styles ["muted", "base"]),
+            map(.cells ["Runtime", runtime_txt], .cell_styles ["muted", "base"]),
+            map(.cells ["Boot", boot_txt], .cell_styles ["muted", "base"])
+        ]
+        rt::set(sys_hw_table, map(.rows hw_rows))
 
         rt::set(sys_diag_table, map(.rows build_diag_rows()))
     catch err
@@ -1577,7 +3147,7 @@ def refresh_smart_view(dev)
             endif
             rows = smart_row(rows, [
                 format("%.0f", aid), aname, format("%.0f", aval), format("%.0f", aworst),
-                format("%.0f", athr), short_text(rawstr, 18), label
+                format("%.0f", athr), rawstr, label
             ], ["muted", "base", "base", "base", "base", "base", role])
         endfor
         errlog_obj = jget(data, "ata_smart_error_log")
@@ -1610,7 +3180,7 @@ def refresh_smart_view(dev)
                     st_role = "warning"
                     st_label = "WARN"
                 endif
-                rows = smart_row(rows, ["TEST", "Self-test " + short_text(sttype, 12), short_text(ststatus, 20), format("%.0fh", sthours), "", "", st_label], ["muted", "base", "base", "base", "base", "base", st_role])
+                rows = smart_row(rows, ["TEST", "Self-test " + sttype, ststatus, format("%.0fh", sthours), "", "", st_label], ["muted", "base", "base", "base", "base", "base", st_role])
                 stn += 1
             endfor
         endif
@@ -1858,6 +3428,12 @@ def focus_page(idx)
         rt::focus(proc_tree_mode ? proc_tree : proc_detail_table)
     is 7
         rt::focus(io_table)
+    is 8
+        if docker_page != 0 and docker_containers_table != 0
+            rt::focus(docker_containers_table)
+        else
+            rt::focus(tabs)
+        endif
     or
         rt::focus(tabs)
     endcase
@@ -1883,6 +3459,12 @@ def close_prompt()
 end
 
 def switch_tab(idx)
+    if idx < 0 or idx > 8
+        return
+    endif
+    if idx == 8 and docker_page == 0
+        return
+    endif
     if smart_visible and idx != 7
         @smart_visible = false
         rt::set(smart_panel, map(.hidden true))
@@ -1890,6 +3472,9 @@ def switch_tab(idx)
     endif
     @tab_index = idx
     @refresh = true
+    if idx == 8
+        @docker_refresh_tick = -999
+    endif
     rt::set(tabs, map(.selected idx))
     focus_page(idx)
     update_status()
@@ -2211,6 +3796,7 @@ end
 
 def open_confirm_signal(pid, sig_name)
     @pending_signal_pid = pid
+    @pending_signal_start = process_start_token(pid)
     @pending_signal_name = sig_name
     @proc_detail_visible = false
     @confirm_visible = true
@@ -2233,7 +3819,7 @@ end
 def help_markdown_text()
     txt = "# Za Monitor Help\n\n"
     txt += "## Navigation\n\n"
-    txt += "- `1`-`8` - switch views\n"
+    txt += "- `1`-`8` - switch views (`9` for Docker when running)\n"
     txt += "- `F10` - open or close the menu bar\n"
     txt += "- `Alt+V` / `Alt+N` / `Alt+P` / `Alt+O` / `Alt+H` - menus\n"
     txt += "- `Tab` / `Shift+Tab` - move focus\n"
@@ -2272,6 +3858,7 @@ def help_markdown_text()
     txt += "- `R` - reset network peak and history\n"
     txt += "- `7` - hardware, sensors, battery, GPU, filesystem diagnostics\n"
     txt += "- `8` - disk I/O throughput and IOPS\n"
+    txt += "- `9` - Docker info, containers, images, networks and ports (when Docker is running)\n"
     txt += "- `v` - SMART details for selected disk\n\n"
     txt += "## Mouse\n\n"
     txt += "- Click menu items and sortable table headers\n"
@@ -2303,6 +3890,9 @@ def main_menu_items()
         map(.label "&System", .command "view_system", .shortcut "7"),
         map(.label "&I/O", .command "view_io", .shortcut "8")
     ]
+    if docker_page != 0
+        view_items = view_items.append(map(.label "&Docker", .command "view_docker", .shortcut "9"))
+    endif
     iface_items = []
     foreach nm in ifaces
         iface_items = iface_items.append(map(
@@ -2413,6 +4003,8 @@ def run_menu_command(cmd)
         switch_tab(6)
     is "view_io"
         switch_tab(7)
+    is "view_docker"
+        on docker_page != 0 do switch_tab(8)
     is "iface_prompt"
         open_prompt("iface", "Network interface", iface)
     is "iface_next"
@@ -2460,6 +4052,8 @@ def run_menu_command(cmd)
             rt::render()
         else
             @status_note = ""
+            @prompt_target_pid = selected_pid
+            @prompt_target_start = process_start_token(selected_pid)
             open_prompt("renice", "Nice (-20..19) for PID " + selected_pid.as_string, current_nice_text(selected_pid))
         endif
     is "proc_affinity"
@@ -2469,6 +4063,8 @@ def run_menu_command(cmd)
             rt::render()
         else
             @status_note = ""
+            @prompt_target_pid = selected_pid
+            @prompt_target_start = process_start_token(selected_pid)
             open_prompt("affinity", "CPUs for PID " + selected_pid.as_string + " (e.g. 0-3)", current_affinity_text(selected_pid))
         endif
     is "proc_tree_expand_all"
@@ -2630,30 +4226,61 @@ def layout_ui()
         rt::set(latency_stats, map(.hidden false, .width 35))
     endif
 
-    top_pct = 55
-    on compact_mode do top_pct = 42
-    top_h = (page_h * top_pct / 100).as_int
-    on top_h < 9 do top_h = 9
-    on top_h > page_h - 5 do top_h = page_h - 5
-    on top_h < 4 do top_h = 4
-    proc_y = top_h + 2
-    proc_h = page_h - top_h - 1
-    on proc_h < 3 do proc_h = 3
-    rt::set(top_row, map(.x 1, .y 1, .width page_w, .height top_h))
-    rt::set(overview_proc_panel, map(.x 1, .y proc_y, .width page_w, .height proc_h))
+    avail_v = page_h - 1
+    on avail_v < 2 do avail_v = 2
+    if not overview_v_custom or overview_v_ratios.len < 2
+        top_pct = 55
+        on compact_mode do top_pct = 42
+        default_top_h = (page_h * top_pct / 100).as_int
+        on default_top_h < 9 do default_top_h = 9
+        on default_top_h > page_h - 5 do default_top_h = page_h - 5
+        on default_top_h < 4 do default_top_h = 4
+        default_proc_h = page_h - default_top_h - 1
+        on default_proc_h < 3 do default_proc_h = 3
+        @overview_v_ratios = [default_top_h.as_float, default_proc_h.as_float]
+        rt::set(top_row, map(.flex 0, .height default_top_h, .expand false))
+        rt::set(overview_proc_panel, map(.flex 0, .height default_proc_h, .expand false))
+        top_h = default_top_h
+    else
+        rt::set(top_row, map(.flex overview_v_ratios[0]))
+        rt::set(overview_proc_panel, map(.flex overview_v_ratios[1]))
+        v_sum = overview_v_ratios[0].as_float + overview_v_ratios[1].as_float
+        top_h = (avail_v.as_float * overview_v_ratios[0].as_float / v_sum).as_int
+        on top_h < 1 do top_h = 1
+    endif
 
     foreach p in detail_panels
         rt::set(p, map(.x 1, .y 1, .width page_w, .height page_h))
     endfor
+    apply_system_layout()
+    if docker_page != 0
+        apply_docker_layout()
+    endif
+    apply_table_widths()
 
-    side_w = (page_w * 38 / 100).as_int
-    on side_w < 28 do side_w = 28
-    on side_w > 52 do side_w = 52
-    on page_w - side_w - 1 < 28 do side_w = page_w - 29
-    on side_w < 18 do side_w = 18
-    rt::set(side_stack, map(.width side_w))
-
-    cpu_w = page_w - side_w - 3
+    avail_w = page_w - 1
+    on avail_w < 2 do avail_w = 2
+    if not overview_h_custom or overview_h_ratios.len < 2
+        side_w = (page_w * 38 / 100).as_int
+        on side_w < 28 do side_w = 28
+        on side_w > 52 do side_w = 52
+        on page_w - side_w - 1 < 28 do side_w = page_w - 29
+        on side_w < 18 do side_w = 18
+        cpu_panel_w = avail_w - side_w
+        on cpu_panel_w < 1 do cpu_panel_w = 1
+        @overview_h_ratios = [cpu_panel_w.as_float, side_w.as_float]
+        rt::set(cpu_panel, map(.flex 0, .expand true))
+        rt::set(side_stack, map(.flex 0, .width side_w))
+        cpu_panel_w_est = cpu_panel_w
+    else
+        rt::set(cpu_panel, map(.flex overview_h_ratios[0]))
+        rt::set(side_stack, map(.flex overview_h_ratios[1]))
+        h_sum = overview_h_ratios[0].as_float + overview_h_ratios[1].as_float
+        cpu_panel_w_est = (avail_w.as_float * overview_h_ratios[0].as_float / h_sum).as_int
+        on cpu_panel_w_est < 1 do cpu_panel_w_est = 1
+        side_w = avail_w - cpu_panel_w_est
+    endif
+    cpu_w = cpu_panel_w_est - 2
     cpu_h = top_h - 2
     core_cols = 1
     on cpu_w >= 42 do core_cols = 2
@@ -2818,7 +4445,7 @@ def update_latency_ui()
 end
 
 def update_status()
-    hint = "1-8  F10 menu  Alt+V/N/P/O/H  q quit  h help"
+    hint = docker_page != 0 ? "1-9  F10 menu  Alt+V/N/P/O/H  q quit  h help" : "1-8  F10 menu  Alt+V/N/P/O/H  q quit  h help"
     if select_mode
         hint = "SELECT MODE — drag to copy · F8/Esc resumes"
     else if paused
@@ -2850,6 +4477,884 @@ def update_status()
     endif
 end
 
+
+def docker_clean(s)
+    t = replace(s, "[[:cntrl:]]", " ")
+    return trim(t, 0, " \t\r\n")
+end
+
+def docker_parse_lines(text)
+    out = []
+    foreach raw in text.split("\n")
+        l = trim(raw, 0, " \t\r\n")
+        continue if l == ""
+        m = parse_json_safe(l)
+        if m != nil
+            out = out.append(m)
+        endif
+    endfor
+    return out
+end
+
+def docker_available_now()
+    try
+        rr =| timeout 2 docker info --format "{{json .}}"
+        if rr.Code == 0
+            data = parse_json_safe(rr.Out)
+            return if data != nil, true
+        endif
+    catch err
+    endtry
+    return false
+end
+
+def docker_fetch_info()
+    try
+        rr =| timeout 2 docker info --format "{{json .}}"
+        if rr.Code == 0
+            data = parse_json_safe(rr.Out)
+            return if data != nil, data
+        endif
+    catch err
+    endtry
+    return nil
+end
+
+def docker_fetch_version()
+    try
+        rr =| timeout 2 docker version --format "{{json .}}"
+        if rr.Code == 0
+            data = parse_json_safe(rr.Out)
+            return if data != nil, data
+        endif
+    catch err
+    endtry
+    return nil
+end
+
+def docker_fetch_containers()
+    try
+        rr =| timeout 2 docker ps -a --no-trunc --format "{{json .}}"
+        if rr.Code == 0
+            return docker_parse_lines(rr.Out)
+        endif
+    catch err
+    endtry
+    return []
+end
+
+def docker_fetch_images()
+    try
+        rr =| timeout 2 docker images --format "{{json .}}"
+        if rr.Code == 0
+            return docker_parse_lines(rr.Out)
+        endif
+    catch err
+    endtry
+    return []
+end
+
+def docker_fetch_stats()
+    out = map()
+    try
+        rr =| timeout 2 docker stats --no-stream --format "{{json .}}"
+        if rr.Code == 0
+            foreach row in docker_parse_lines(rr.Out)
+                nm = jstr(row, "Name")
+                id = jstr(row, "ID")
+                if nm != ""
+                    out[nm] = row
+                endif
+                if id != ""
+                    out[id] = row
+                endif
+            endfor
+        endif
+    catch err
+    endtry
+    return out
+end
+
+def docker_fetch_df()
+    try
+        rr =| timeout 2 docker system df --format "{{json .}}"
+        if rr.Code == 0
+            return docker_parse_lines(rr.Out)
+        endif
+    catch err
+    endtry
+    return []
+end
+
+def docker_fetch_networks()
+    out = []
+    try
+        rr =| timeout 2 docker network ls --format "{{json .}}"
+        if rr.Code != 0
+            return out
+        endif
+        rows = docker_parse_lines(rr.Out)
+        idlist = ""
+        foreach row in rows
+            id = jstr(row, "ID")
+            if id != ""
+                if idlist != ""
+                    idlist += " "
+                endif
+                idlist += id
+            endif
+        endfor
+        details = []
+        if idlist != ""
+            try
+                ir =| timeout 2 docker network inspect {idlist}
+                if ir.Code == 0
+                    parsed = parse_json_safe(ir.Out)
+                    if parsed != nil and type(parsed) == "[]any"
+                        details = parsed
+                    endif
+                endif
+            catch ierr
+            endtry
+        endif
+        foreach row in rows
+            name = jstr(row, "Name")
+            detail = nil
+            foreach d in details
+                if jstr(d, "Name") == name or jstr(d, "Id") == jstr(row, "ID")
+                    detail = d
+                    break
+                endif
+            endfor
+            subnet = "-"
+            ccount = 0
+            if detail != nil
+                ipam = jget(detail, "IPAM")
+                cfgs = jarr(ipam, "Config")
+                if cfgs.len > 0
+                    sn = jstr(cfgs[0], "Subnet")
+                    gw = jstr(cfgs[0], "Gateway")
+                    if sn != ""
+                        subnet = sn
+                        if gw != ""
+                            subnet += " gw " + gw
+                        endif
+                    endif
+                endif
+                cmap = jget(detail, "Containers")
+                if cmap != nil
+                    try
+                        ccount = cmap.len
+                    catch cerr
+                    endtry
+                endif
+            endif
+            out = out.append(map(
+                .name name,
+                .driver jstr(row, "Driver"),
+                .scope jstr(row, "Scope"),
+                .subnet subnet,
+                .containers ccount
+            ))
+        endfor
+    catch err
+    endtry
+    return out
+end
+
+def docker_parse_size(s)
+    t = $lc trim(s, 0, " \t\r\n")
+    if t == ""
+        return 0f
+    endif
+    mult = 1f
+    if t ~ "kib$"
+        t = t[:t.len - 3]
+        mult = 1024f
+    else if t ~ "mib$"
+        t = t[:t.len - 3]
+        mult = 1048576f
+    else if t ~ "gib$"
+        t = t[:t.len - 3]
+        mult = 1073741824f
+    else if t ~ "tib$"
+        t = t[:t.len - 3]
+        mult = 1099511627776f
+    else if t ~ "kb$"
+        t = t[:t.len - 2]
+        mult = 1000f
+    else if t ~ "mb$"
+        t = t[:t.len - 2]
+        mult = 1000000f
+    else if t ~ "gb$"
+        t = t[:t.len - 2]
+        mult = 1000000000f
+    else if t ~ "tb$"
+        t = t[:t.len - 2]
+        mult = 1000000000000f
+    else if t ~ "b$"
+        t = t[:t.len - 1]
+    endif
+    try
+        return t.as_float * mult
+    catch err
+        return 0f
+    endtry
+end
+
+def docker_token_handle(tok)
+    if tok == "info"
+        return docker_info_panel
+    else if tok == "containers"
+        return docker_containers_panel
+    else if tok == "images"
+        return docker_images_panel
+    else if tok == "netports"
+        return docker_netports_panel
+    endif
+    return 0
+end
+
+def docker_handle_token(h)
+    if h == docker_info_panel
+        return "info"
+    else if h == docker_containers_panel
+        return "containers"
+    else if h == docker_images_panel
+        return "images"
+    else if h == docker_netports_panel
+        return "netports"
+    endif
+    return ""
+end
+
+def docker_layout_valid()
+    if docker_layout_order.len != 4 or docker_layout_widths.len != 4 or docker_layout_breaks.len != 4
+        return false
+    endif
+    seen = []
+    rows = 0
+    foreach tok in docker_layout_order
+        if not (tok in ["info", "containers", "images", "netports"]) or tok in seen
+            return false
+        endif
+        seen = seen.append(tok)
+    endfor
+    foreach w in docker_layout_widths
+        return if w.as_float <= 0f, false
+    endfor
+    foreach br in docker_layout_breaks
+        if br != 0 and br != 1
+            return false
+        endif
+        if br == 1
+            rows++
+        endif
+    endfor
+    if docker_layout_breaks[0] != 1 or rows == 0 or docker_layout_row_weights.len != rows
+        return false
+    endif
+    foreach w in docker_layout_row_weights
+        return if w.as_float <= 0f, false
+    endfor
+    return true
+end
+
+def apply_docker_layout()
+    if docker_page == 0 or not docker_layout_valid()
+        return false
+    endif
+    hs = []
+    row_idx = -1
+    for i = 0 to docker_layout_order.len - 1
+        tok = docker_layout_order[i]
+        h = docker_token_handle(tok)
+        if h == 0
+            return false
+        endif
+        if docker_layout_breaks[i] == 1
+            row_idx++
+        endif
+        rw = 1f
+        if row_idx >= 0 and row_idx < docker_layout_row_weights.len
+            rw = docker_layout_row_weights[row_idx].as_float
+        endif
+        if rw <= 0f
+            rw = 1f
+        endif
+        w = docker_layout_widths[i].as_float
+        if w <= 0f
+            w = 1f
+        endif
+        rt::set(h, map(.hidden false, .expand false, .flex w, .width 0, .height 0, .tile_break docker_layout_breaks[i] == 1, .tile_row_weight rw))
+        hs = hs.append(h)
+    endfor
+    rt::set(docker_page, map(.child_order hs))
+    return true
+end
+
+def docker_sync_layout_from_tree()
+    if docker_page == 0
+        return
+    endif
+    try
+        m = rt::get(docker_page)
+        raw = jget(m, "children")
+        if raw == nil
+            return
+        endif
+        toks = []
+        widths = []
+        breaks = []
+        heights = []
+        last_y = -999999
+        first = true
+        for i = 0 to raw.len - 1
+            h = raw[i].as_int
+            tok = docker_handle_token(h)
+            continue if tok == ""
+            gm = rt::get(h)
+            w = gm["allocated_width"].as_float
+            y = gm["allocated_y"].as_int
+            hh = gm["allocated_height"].as_float
+            if w <= 0f or hh <= 0f
+                return
+            endif
+            if first or y != last_y
+                breaks = breaks.append(1)
+                heights = heights.append(hh > 0f ? hh : 1f)
+                last_y = y
+                first = false
+            else
+                breaks = breaks.append(0)
+            endif
+            toks = toks.append(tok)
+            widths = widths.append(w)
+        endfor
+        if toks.len == 4 and heights.len > 0
+            @docker_layout_order = toks
+            @docker_layout_widths = normalize_weights(toks, widths)
+            @docker_layout_breaks = breaks
+            @docker_layout_row_weights = normalize_weights(heights, heights)
+        endif
+    catch err
+    endtry
+end
+
+def view_tabs_items()
+    labels = [
+        "1 Overview", "2 CPU", "3 Mem", "4 Disks",
+        "5 Net", "6 Procs", "7 System", "8 I/O"
+    ]
+    if docker_available
+        labels = labels.append("9 Docker")
+    endif
+    return labels
+end
+
+def build_docker_page()
+    if tabs == 0 or docker_page != 0
+        return
+    endif
+    @docker_page = add_widget(tabs, "panel_area", map(
+        .spacing 1,
+        .row_spacing 0,
+        .padding 0,
+        .scrollable false,
+        .resizable true,
+        .linked true,
+        .reorderable true
+    ))
+    @docker_info_panel = add_widget(docker_page, "panel", map(
+        .title "Docker Info",
+        .layout "vertical",
+        .spacing 0,
+        .min_height 4
+    ))
+    @docker_info_table = add_widget(docker_info_panel, "table", map(
+        .rows [],
+        .expand true
+    ))
+    @docker_containers_panel = add_widget(docker_page, "panel", map(
+        .title "Running Containers",
+        .layout "vertical",
+        .spacing 0,
+        .min_height 4
+    ))
+    @docker_containers_table = add_widget(docker_containers_panel, "table", map(
+        .headers ["NAME", "IMAGE", "STATUS", "CPU%", "MEM", "PORTS"],
+        .rows [],
+        .hscroll true,
+        .resizable_columns true,
+        .expand true
+    ))
+    @docker_images_panel = add_widget(docker_page, "panel", map(
+        .title "Installed Images",
+        .layout "vertical",
+        .spacing 0,
+        .min_height 4
+    ))
+    @docker_images_table = add_widget(docker_images_panel, "table", map(
+        .headers ["IMAGE:TAG", "ID", "SIZE", "CREATED", "USED"],
+        .rows [],
+        .hscroll true,
+        .resizable_columns true,
+        .expand true
+    ))
+    @docker_images_totals = add_widget(docker_images_panel, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text "Total 0 · 0B  |  Used 0 · 0B  |  Unused 0 · 0B  |  Dangling 0 · 0B"
+    ))
+    @docker_netports_panel = add_widget(docker_page, "panel", map(
+        .title "Networks & Ports",
+        .layout "vertical",
+        .spacing 0,
+        .min_height 5
+    ))
+    @docker_networks_label = add_widget(docker_netports_panel, "label", map(
+        .height 1,
+        .style_role "accent",
+        .text "Networks"
+    ))
+    @docker_networks_table = add_widget(docker_netports_panel, "table", map(
+        .headers ["NAME", "DRIVER", "SCOPE", "SUBNET / GATEWAY", "CTNS"],
+        .rows [],
+        .hscroll true,
+        .resizable_columns true,
+        .flex 1.2f
+    ))
+    @docker_ports_label = add_widget(docker_netports_panel, "label", map(
+        .height 1,
+        .style_role "accent",
+        .text "Published / Exposed Ports"
+    ))
+    @docker_ports_table = add_widget(docker_netports_panel, "table", map(
+        .headers ["CONTAINER", "HOST BINDING", "CONTAINER PORT", "STATE"],
+        .rows [],
+        .hscroll true,
+        .resizable_columns true,
+        .flex 1.2f
+    ))
+    apply_docker_layout()
+    apply_table_widths()
+end
+
+def destroy_docker_page()
+    if docker_page == 0
+        return
+    endif
+    try
+        rt::remove(docker_page)
+    catch err
+    endtry
+    @docker_page = 0
+    @docker_info_panel = 0
+    @docker_info_table = 0
+    @docker_containers_panel = 0
+    @docker_containers_table = 0
+    @docker_images_panel = 0
+    @docker_images_table = 0
+    @docker_images_totals = 0
+    @docker_netports_panel = 0
+    @docker_networks_label = 0
+    @docker_networks_table = 0
+    @docker_ports_label = 0
+    @docker_ports_table = 0
+    @docker_stats_map = map()
+    @docker_stats_tick = -999
+    @docker_refresh_tick = -999
+end
+
+def docker_set_available(avail)
+    if avail == docker_available
+        return
+    endif
+    if avail
+        @docker_available = true
+        if tabs != 0
+            build_docker_page()
+            rt::set(tabs, map(.items view_tabs_items(), .selected tab_index))
+        endif
+        @status_note = "docker detected"
+        update_status()
+        rt::render()
+    else
+        @docker_available = false
+        if tab_index == 8
+            @tab_index = 0
+            if tabs != 0
+                rt::set(tabs, map(.selected 0))
+            endif
+        endif
+        destroy_docker_page()
+        if tabs != 0
+            rt::set(tabs, map(.items view_tabs_items(), .selected tab_index))
+        endif
+        focus_page(tab_index)
+        @status_note = "docker stopped"
+        update_status()
+        rt::render()
+    endif
+end
+
+def update_docker_ui()
+    if docker_page == 0
+        return
+    endif
+    info = docker_fetch_info()
+    if info == nil
+        docker_set_available(false)
+        return
+    endif
+    ver = docker_fetch_version()
+    containers = docker_fetch_containers()
+    images = docker_fetch_images()
+    networks = docker_fetch_networks()
+    df_rows = docker_fetch_df()
+
+    running = []
+    used_refs = map()
+    foreach c in containers
+        img = docker_clean(jstr(c, "Image"))
+        if img != ""
+            used_refs[img] = true
+        endif
+        if jstr(c, "State") == "running"
+            running = running.append(c)
+        endif
+    endfor
+
+    stats = map()
+    if running.len > 0
+        if docker_stats_tick < 0 or tick - docker_stats_tick >= 5
+            @docker_stats_map = docker_fetch_stats()
+            @docker_stats_tick = tick
+        endif
+        stats = docker_stats_map
+    else if docker_stats_tick >= 0
+        @docker_stats_map = map()
+        @docker_stats_tick = -999
+    endif
+
+    server = jget(ver, "Server")
+    client = jget(ver, "Client")
+    sv = jstr(server, "Version")
+    on sv == "" do sv = jstr(info, "ServerVersion")
+    api = jstr(server, "ApiVersion")
+    clv = jstr(client, "Version")
+    rl_ok = false
+    rl = jget(info, "Rootless")
+    if rl == true
+        rl_ok = true
+    endif
+    secopts = jarr(info, "SecurityOptions")
+    foreach so in secopts
+        if so != nil and (so.as_string ~i "rootless")
+            rl_ok = true
+        endif
+    endfor
+    engine_txt = "Docker " + sv
+    if api != ""
+        engine_txt += " · API " + api
+    endif
+    if clv != ""
+        engine_txt += " · cli " + clv
+    endif
+    if rl_ok
+        engine_txt += " · rootless"
+    else
+        engine_txt += " · root"
+    endif
+    host_txt = jstr(info, "Name") + " · " + jstr(info, "OperatingSystem") + " · " + jstr(info, "OSType") + "/" + jstr(info, "Architecture")
+    kernel_txt = jstr(info, "KernelVersion")
+    driver = jstr(info, "Driver")
+    backing = ""
+    foreach ds in jarr(info, "DriverStatus")
+        if type(ds) == "[]any" and ds.len >= 2
+            if ds[0].as_string == "Backing Filesystem"
+                backing = ds[1].as_string
+            endif
+        endif
+    endfor
+    storage_txt = driver
+    if backing != ""
+        storage_txt += " (" + backing + ")"
+    endif
+    storage_txt += " · cgroup " + jstr(info, "CgroupDriver") + " v" + jstr(info, "CgroupVersion") + " · " + jstr(info, "DockerRootDir")
+    nCPU = jnum(info, "NCPU", 0f)
+    memT = jnum(info, "MemTotal", 0f)
+    res_txt = format("%.0f CPUs · %s RAM", nCPU, fmt_compact(memT))
+    dfmap = map()
+    foreach r in df_rows
+        tp = jstr(r, "Type")
+        if tp != ""
+            dfmap[tp] = r
+        endif
+    endfor
+    vol_count = "0"
+    df_txt = "-"
+    if key(ref dfmap, "Local Volumes")
+        vol_count = jstr(dfmap["Local Volumes"], "TotalCount")
+    endif
+    if df_rows.len > 0
+        im_size = "-"
+        im_recl = "-"
+        vo_size = "-"
+        vo_recl = "-"
+        bc_size = "-"
+        bc_recl = "-"
+        if key(ref dfmap, "Images")
+            im_size = jstr(dfmap["Images"], "Size")
+            im_recl = jstr(dfmap["Images"], "Reclaimable")
+        endif
+        if key(ref dfmap, "Local Volumes")
+            vo_size = jstr(dfmap["Local Volumes"], "Size")
+            vo_recl = jstr(dfmap["Local Volumes"], "Reclaimable")
+        endif
+        if key(ref dfmap, "Build Cache")
+            bc_size = jstr(dfmap["Build Cache"], "Size")
+            bc_recl = jstr(dfmap["Build Cache"], "Reclaimable")
+        endif
+        df_txt = "Images " + im_size + " (" + im_recl + " reclaim) · Vols " + vo_size + " (" + vo_recl + ") · Build " + bc_size + " (" + bc_recl + ")"
+    endif
+    obj_txt = format("%.0f total · %.0f running · %.0f paused · %.0f stopped · %.0f images · %.0f networks · %s volumes",
+        jnum(info, "Containers", 0f), jnum(info, "ContainersRunning", 0f),
+        jnum(info, "ContainersPaused", 0f), jnum(info, "ContainersStopped", 0f),
+        jnum(info, "Images", 0f), networks.len.as_float, vol_count)
+    info_rows = [
+        map(.cells ["Engine", engine_txt], .cell_styles ["muted", "base"]),
+        map(.cells ["Host", host_txt], .cell_styles ["muted", "base"]),
+        map(.cells ["Kernel", kernel_txt], .cell_styles ["muted", "base"]),
+        map(.cells ["Storage", storage_txt], .cell_styles ["muted", "base"]),
+        map(.cells ["Resources", res_txt], .cell_styles ["muted", "base"]),
+        map(.cells ["Objects", obj_txt], .cell_styles ["muted", "base"]),
+        map(.cells ["Disk", df_txt], .cell_styles ["muted", "base"])
+    ]
+    rt::set(docker_info_table, map(.rows info_rows))
+
+    crows = []
+    foreach c in running
+        cname = docker_clean(jstr(c, "Names"))
+        nparts = cname.split(",")
+        if nparts.len > 0
+            cname = nparts[0]
+        endif
+        cimg = docker_clean(jstr(c, "Image"))
+        cstatus = docker_clean(jstr(c, "Status"))
+        if cstatus == ""
+            cstatus = docker_clean(jstr(c, "RunningFor"))
+        endif
+        cports = docker_clean(jstr(c, "Ports"))
+        if cports == ""
+            cports = "-"
+        endif
+        cpu_txt = "-"
+        mem_txt = "-"
+        cid = jstr(c, "ID")
+        st = nil
+        if key(ref stats, cname)
+            st = stats[cname]
+        else if key(ref stats, cid)
+            st = stats[cid]
+        endif
+        if st != nil
+            cpu_txt = docker_clean(jstr(st, "CPUPerc"))
+            mem_txt = docker_clean(jstr(st, "MemUsage"))
+            if cpu_txt == ""
+                cpu_txt = "-"
+            endif
+            if mem_txt == ""
+                mem_txt = "-"
+            endif
+        endif
+        crows = crows.append(map(
+            .cells [cname, cimg, cstatus, cpu_txt, mem_txt, cports],
+            .cell_styles ["base", "muted", "success", "muted", "muted", "muted"]
+        ))
+    endfor
+    if crows.len == 0
+        crows = crows.append(map(
+            .cells ["—", "No running containers", "", "", "", ""],
+            .cell_styles ["muted", "muted", "muted", "muted", "muted", "muted"]
+        ))
+    endif
+    rt::set(docker_containers_panel, map(.title "Running Containers (" + running.len.as_string + ")"))
+    rt::set(docker_containers_table, map(.rows crows))
+
+    groups = []
+    idx_by_id = map()
+    foreach row in images
+        id = jstr(row, "ID")
+        if id == ""
+            id = "unknown"
+        endif
+        repo = jstr(row, "Repository")
+        tag = jstr(row, "Tag")
+        if repo == ""
+            repo = "<none>"
+        endif
+        if tag == ""
+            tag = "<none>"
+        endif
+        label = repo + ":" + tag
+        sz = docker_parse_size(jstr(row, "Size"))
+        used = false
+        cc = jstr(row, "Containers")
+        if cc != ""
+            try
+                if cc.as_int > 0
+                    used = true
+                endif
+            catch cerr
+            endtry
+        endif
+        if key(ref used_refs, label) or key(ref used_refs, id)
+            used = true
+        endif
+        if key(ref idx_by_id, id)
+            gi = idx_by_id[id]
+            g = groups[gi]
+            tags = g["tags"]
+            if not (label in tags)
+                tags = tags.append(label)
+            endif
+            g["tags"] = tags
+            if used
+                g["used"] = true
+            endif
+            groups[gi] = g
+        else
+            idx_by_id[id] = groups.len
+            groups = groups.append(map(
+                .id id, .tags [label], .size sz,
+                .created jstr(row, "CreatedSince"), .used used
+            ))
+        endif
+    endfor
+    total_n = 0
+    used_n = 0
+    unused_n = 0
+    dangling_n = 0
+    total_sz = 0f
+    used_sz = 0f
+    unused_sz = 0f
+    dangling_sz = 0f
+    imgrows = []
+    foreach g in groups
+        tags = g["tags"]
+        tag_txt = ""
+        is_dangling = true
+        for ti = 0 to tags.len - 1
+            if ti > 0
+                tag_txt += ", "
+            endif
+            tag_txt += tags[ti]
+            if not (tags[ti] ~ "^<none>:<none>$")
+                is_dangling = false
+            endif
+        endfor
+        sz = g["size"].as_float
+        gused = g["used"].as_bool
+        total_n += 1
+        total_sz += sz
+        if gused
+            used_n += 1
+            used_sz += sz
+        else
+            unused_n += 1
+            unused_sz += sz
+        endif
+        if is_dangling
+            dangling_n += 1
+            dangling_sz += sz
+        endif
+        id_txt = g["id"].as_string
+        if id_txt ~ "^sha256:"
+            id_txt = id_txt[7:]
+        endif
+        used_txt = "unused"
+        used_role = "muted"
+        if gused
+            used_txt = "used"
+            used_role = "success"
+        endif
+        imgrows = imgrows.append(map(
+            .cells [tag_txt, id_txt, fmt_compact(sz), g["created"].as_string, used_txt],
+            .cell_styles ["base", "muted", "base", "muted", used_role]
+        ))
+    endfor
+    if imgrows.len == 0
+        imgrows = imgrows.append(map(
+            .cells ["—", "No images", "", "", ""],
+            .cell_styles ["muted", "muted", "muted", "muted", "muted"]
+        ))
+    endif
+    rt::set(docker_images_panel, map(.title "Installed Images (" + total_n.as_string + ")"))
+    rt::set(docker_images_table, map(.rows imgrows))
+    footer_txt = "Total " + total_n.as_string + " · " + fmt_compact(total_sz)
+    footer_txt += "  |  Used " + used_n.as_string + " · " + fmt_compact(used_sz)
+    footer_txt += "  |  Unused " + unused_n.as_string + " · " + fmt_compact(unused_sz)
+    footer_txt += "  |  Dangling " + dangling_n.as_string + " · " + fmt_compact(dangling_sz)
+    rt::set(docker_images_totals, map(.text footer_txt))
+
+    netrows = []
+    foreach n in networks
+        netrows = netrows.append(map(
+            .cells [docker_clean(n["name"].as_string), docker_clean(n["driver"].as_string), docker_clean(n["scope"].as_string), docker_clean(n["subnet"].as_string), n["containers"].as_int.as_string],
+            .cell_styles ["base", "muted", "muted", "muted", "muted"]
+        ))
+    endfor
+    if netrows.len == 0
+        netrows = netrows.append(map(
+            .cells ["—", "No networks", "", "", ""],
+            .cell_styles ["muted", "muted", "muted", "muted", "muted"]
+        ))
+    endif
+    rt::set(docker_networks_label, map(.text "Networks (" + networks.len.as_string + ")"))
+    rt::set(docker_networks_table, map(.rows netrows))
+
+    portrows = []
+    port_count = 0
+    foreach c in running
+        cname = docker_clean(jstr(c, "Names"))
+        nparts = cname.split(",")
+        if nparts.len > 0
+            cname = nparts[0]
+        endif
+        ptext = docker_clean(jstr(c, "Ports"))
+        continue if ptext == ""
+        foreach part in ptext.split(",")
+            p = trim(part, 0, " \t\r\n")
+            continue if p == ""
+            if p ~ "->"
+                sides = p.split("->")
+                host = trim(sides[0], 0, " \t\r\n")
+                cont = trim(sides[sides.len - 1], 0, " \t\r\n")
+                pstate = "published"
+            else
+                host = "-"
+                cont = p
+                pstate = "exposed"
+            endif
+            prole = "warning"
+            on pstate == "published" do prole = "success"
+            portrows = portrows.append(map(
+                .cells [cname, host, cont, pstate],
+                .cell_styles ["base", "muted", "muted", prole]
+            ))
+            port_count += 1
+        endfor
+    endfor
+    if portrows.len == 0
+        portrows = portrows.append(map(
+            .cells ["—", "No published or exposed ports", "", ""],
+            .cell_styles ["muted", "muted", "muted", "muted"]
+        ))
+    endif
+    rt::set(docker_ports_label, map(.text "Published / Exposed Ports (" + port_count.as_string + ")"))
+    rt::set(docker_ports_table, map(.rows portrows))
+end
 
 # State and initial data
 core_count = get_cores()
@@ -2914,6 +5419,28 @@ endfor
 iface_ip = interface_ip(iface)
 
 timeout_ms = 1000
+overview_h_ratios = []
+overview_v_ratios = []
+overview_h_custom = false
+overview_v_custom = false
+system_layout_custom = false
+system_panels = []
+system_panel_weights = []
+system_panel_breaks = []
+system_row_heights = []
+mon_table_widths = map()
+system_cache_distro = ""
+system_cache_kernel_release = ""
+system_cache_kernel_build = ""
+system_cache_kernel_arch = ""
+system_cache_topology = map()
+system_cache_fw = ""
+system_cache_virt = ""
+system_cache_tz = ""
+system_cache_boot = ""
+system_cache_gpu_path = ""
+system_cache_gpu_model = ""
+system_cache_gpu_driver = ""
 theme_names = ["Midnight", "Amber", "Nord", "Forest", "Dracula", "Gruvbox Dark", "Mono", "Catppuccin Latte", "Solarized Light", "Gruvbox Light", "Paper"]
 theme_name = "Midnight"
 clk = clktck()
@@ -2974,7 +5501,10 @@ filter_history = []
 proc_detail_visible = false
 confirm_visible = false
 pending_signal_pid = -1
+pending_signal_start = ""
 pending_signal_name = ""
+prompt_target_pid = -1
+prompt_target_start = ""
 proc_tree_mode = false
 thread_mode = false
 selected_tid = -1
@@ -2988,6 +5518,28 @@ io_devs = []
 selected_io_dev = ""
 smart_visible = false
 smart_view_last_tick = -999
+docker_available = false
+docker_page = 0
+docker_info_panel = 0
+docker_info_table = 0
+docker_containers_panel = 0
+docker_containers_table = 0
+docker_images_panel = 0
+docker_images_table = 0
+docker_images_totals = 0
+docker_netports_panel = 0
+docker_networks_label = 0
+docker_networks_table = 0
+docker_ports_label = 0
+docker_ports_table = 0
+docker_stats_map = map()
+docker_stats_tick = -999
+docker_check_tick = -999
+docker_refresh_tick = -999
+docker_layout_order = ["info", "containers", "images", "netports"]
+docker_layout_widths = [1f, 1f, 1f, 1f]
+docker_layout_breaks = [1, 1, 1, 1]
+docker_layout_row_weights = [2.2f, 2.7f, 2.7f, 2.8f]
 latency_hist = zero_history(history_len)
 frame_time_hist = zero_history(history_len)
 latency_samples = 0
@@ -3000,6 +5552,8 @@ latency_compact = false
 latency_tiny = false
 
 load_startup_config()
+@docker_available = docker_available_now()
+@docker_check_tick = 0
 
 rt::open()
 try
@@ -3028,21 +5582,25 @@ try
 
     tabs = add_widget(0, "tabs", map(
         .x 2, .y 2, .width 78, .height 27,
-        .items ["1 Overview", "2 CPU", "3 Mem", "4 Disks", "5 Net", "6 Procs", "7 System", "8 I/O"],
+        .items view_tabs_items(),
         .selected 0
     ))
 
     overview_page = add_widget(tabs, "container", map(
-        .layout "absolute",
+        .layout "vertical",
+        .resizable true,
+        .linked true,
         .padding 0,
-        .spacing 0,
+        .spacing 1,
         .expand false
     ))
 
     top_row = add_widget(overview_page, "container", map(
-        .x 1, .y 1, .width 78, .height 10,
         .layout "horizontal",
+        .resizable true,
+        .linked true,
         .spacing 1,
+        .min_height 6,
         .expand false
     ))
 
@@ -3050,6 +5608,7 @@ try
         .title "CPU",
         .layout "vertical",
         .spacing 0,
+        .min_width 28,
         .expand true
     ))
     cpu_chart = add_widget(cpu_panel, "chart", map(
@@ -3113,7 +5672,7 @@ try
     side_stack = add_widget(top_row, "container", map(
         .layout "vertical",
         .spacing 1,
-        .width 30,
+        .min_width 18,
         .expand false
     ))
 
@@ -3165,10 +5724,11 @@ try
     ))
 
     overview_proc_panel = add_widget(overview_page, "panel", map(
-        .x 1, .y 12, .width 78, .height 10,
         .title "Processes",
         .layout "vertical",
-        .spacing 0
+        .spacing 0,
+        .min_height 3,
+        .expand true
     ))
     overview_table = add_widget(overview_proc_panel, "table", map(
         .headers ["PID", "NAME", "CPU%", "MEM", "COMMAND"],
@@ -3468,20 +6028,24 @@ try
         .layout "vertical",
         .spacing 0
     ))
-    system_scroll = add_widget(system_panel, "scroll_view", map(
+    system_area = add_widget(system_panel, "panel_area", map(
+        .scrollable true,
+        .resizable true,
+        .linked true,
+        .reorderable true,
+        .spacing 1,
+        .row_spacing 0,
+        .padding 0,
         .expand true
     ))
-    system_top_row = add_widget(system_scroll, "container", map(
-        .layout "horizontal",
-        .spacing 1,
-        .height 9,
-        .expand false
-    ))
-    cpu_card = add_widget(system_top_row, "panel", map(
+    cpu_card = add_widget(system_area, "panel", map(
         .title "CPU",
         .layout "vertical",
         .spacing 0,
-        .expand true
+        .min_width 24,
+        .expand true,
+        .tile_break true,
+        .tile_row_height 11
     ))
     sys_cpu_model_label = add_widget(cpu_card, "label", map(
         .height 1,
@@ -3491,46 +6055,57 @@ try
     sys_cpu_table = add_widget(cpu_card, "table", map(
         .headers ["METRIC", "VALUE", "STATE"],
         .rows [],
-        .expand true
+        .expand true,
+        .resizable_columns true
     ))
-    sensor_card = add_widget(system_top_row, "panel", map(
+    sensor_card = add_widget(system_area, "panel", map(
         .title "Thermals",
         .layout "vertical",
         .spacing 0,
-        .width 32,
-        .expand false
+        .width 36,
+        .min_width 18,
+        .expand false,
+        .tile_break false,
+        .tile_row_height 11
     ))
     sys_sensor_table = add_widget(sensor_card, "table", map(
-        .headers ["SENSOR", "TEMP", "STATE"],
+        .headers ["SENSOR", "VALUE", "STATE"],
         .rows [],
-        .expand true
+        .expand true,
+        .resizable_columns true
     ))
-    system_mid_row = add_widget(system_scroll, "container", map(
-        .layout "horizontal",
-        .spacing 1,
-        .height 8,
-        .expand false
-    ))
-    sys_info_card = add_widget(system_mid_row, "panel", map(
+    sys_info_card = add_widget(system_area, "panel", map(
         .title "System Info",
         .layout "vertical",
         .spacing 0,
-        .expand true
+        .min_width 24,
+        .expand true,
+        .tile_break true,
+        .tile_row_height 9
     ))
     sys_info_table = add_widget(sys_info_card, "table", map(
         .rows [],
-        .expand true
+        .expand true,
+        .resizable_columns true
     ))
-    sys_power_card = add_widget(system_mid_row, "panel", map(
+    sys_power_card = add_widget(system_area, "panel", map(
         .title "GPU / Battery",
         .layout "vertical",
         .spacing 0,
         .width 38,
-        .expand false
+        .min_width 20,
+        .expand false,
+        .tile_break false,
+        .tile_row_height 9
     ))
     sys_gpu_bar = add_meter_row(sys_power_card, "GPU", "bar_ok")
     sys_vram_bar = add_meter_row(sys_power_card, "VRAM", "bar_ok")
     sys_batt_bar = add_meter_row(sys_power_card, "Batt", "bar_ok")
+    sys_gpu_name_label = add_widget(sys_power_card, "label", map(
+        .height 1,
+        .style_role "accent",
+        .text "GPU"
+    ))
     sys_gpu_detail = add_widget(sys_power_card, "label", map(
         .height 1,
         .style_role "muted",
@@ -3541,17 +6116,41 @@ try
         .style_role "muted",
         .text "measuring..."
     ))
-    sys_diag_card = add_widget(system_scroll, "panel", map(
+    sys_batt_extra_label = add_widget(sys_power_card, "label", map(
+        .height 1,
+        .style_role "muted",
+        .text ""
+    ))
+    sys_diag_card = add_widget(system_area, "panel", map(
         .title "Filesystem & Kernel Diagnostics",
         .layout "vertical",
         .spacing 0,
-        .height 8,
-        .expand false
+        .min_width 12,
+        .min_height 3,
+        .expand true,
+        .tile_break true,
+        .tile_row_height 11
     ))
     sys_diag_table = add_widget(sys_diag_card, "table", map(
         .headers ["METRIC", "VALUE", "STATUS"],
         .rows [],
-        .expand true
+        .expand true,
+        .resizable_columns true
+    ))
+    sys_hw_card = add_widget(system_area, "panel", map(
+        .title "Hardware & Firmware",
+        .layout "vertical",
+        .spacing 0,
+        .min_width 12,
+        .min_height 4,
+        .expand true,
+        .tile_break true,
+        .tile_row_height 10
+    ))
+    sys_hw_table = add_widget(sys_hw_card, "table", map(
+        .rows [],
+        .expand true,
+        .resizable_columns true
     ))
 
     # --- Disk I/O page ---
@@ -3661,6 +6260,9 @@ try
         cpu_detail_panel, memory_panel, disks_panel,
         net_detail_panel, proc_detail_panel, system_panel, io_panel, smart_panel
     ]
+    if docker_available
+        build_docker_page()
+    endif
 
     status = add_widget(0, "status_bar", map(
         .x 2, .y 23, .width 78, .height 1,
@@ -3788,6 +6390,13 @@ try
 
     while not quit
         if refresh
+            if tick - docker_check_tick >= 5
+                @docker_check_tick = tick
+                dlive = docker_available_now()
+                if dlive != docker_available
+                    docker_set_available(dlive)
+                endif
+            endif
             sample_ns = date::epoch_nano()
             elapsed_ns = sample_ns - last_sample_ns
             on elapsed_ns <= 0 do elapsed_ns = 1000000
@@ -4151,8 +6760,8 @@ try
                         inode_text = "-"
                         on disk.inode_pct >= 0f do inode_text = format("%.0f%%", disk.inode_pct)
                         disk_rows = disk_rows.append([
-                            short_text(disk.device, 16),
-                            short_text(disk.fstype, 8),
+                            disk.device,
+                            disk.fstype,
                             fmt_compact(disk.total),
                             fmt_compact(disk.available),
                             format("%.0f%%", disk.usage_pct),
@@ -4293,9 +6902,9 @@ try
                             on itx < 0f do itx = 0f
                         endif
                         iface_rows = iface_rows.append([
-                            short_text(inm, 10),
+                            inm,
                             state,
-                            short_text(ip_txt, 18),
+                            ip_txt,
                             fmt_rate_compact(irx),
                             fmt_rate_compact(itx)
                         ])
@@ -4319,10 +6928,10 @@ try
                         on cproc == "" do cproc = "-"
                         conn_rows = conn_rows.append([
                             cproto,
-                            short_text(clocal, 18),
-                            short_text(cremote, 18),
-                            short_text(cstate, 10),
-                            short_text(cproc, 10)
+                            clocal,
+                            cremote,
+                            cstate,
+                            cproc
                         ])
                         break if conn_rows.len >= 80
                     endfor
@@ -4409,7 +7018,7 @@ try
                     sh = smart_health_for(ior.name.as_string)
                     io_table_rows = io_table_rows.append(map(
                         .cells [
-                            short_text(ior.name, 10),
+                            ior.name,
                             fmt_rate(ior.read_rate),
                             fmt_rate(ior.write_rate),
                             format("%.0f", ior.iops),
@@ -4751,6 +7360,14 @@ try
                 update_system_ui()
             endif
 
+            # Docker tab panels
+            if tab_index == 8 and docker_page != 0
+                if docker_refresh_tick < 0 or tick - docker_refresh_tick >= 2
+                    @docker_refresh_tick = tick
+                    update_docker_ui()
+                endif
+            endif
+
             tick += 1
             last_sample_ns = sample_ns
             refresh = false
@@ -4804,7 +7421,75 @@ try
 
         if ev != nil
             kind = ev["type"]
-            if kind == "resize"
+            if kind == "column_resize_end" and key(ref ev, "widget")
+                cw = ev["widths"]
+                cancelled = false
+                if key(ref ev, "cancelled") and ev["cancelled"]
+                    cancelled = true
+                endif
+                if cw != nil and not cancelled
+                    tk = mon_table_key(ev["widget"].as_int)
+                    if tk != ""
+                        ws = []
+                        foreach wv in cw
+                            ws = ws.append(wv.as_int)
+                        endfor
+                        @mon_table_widths = mon_table_widths_with(mon_table_widths, tk, ws)
+                    endif
+                endif
+                continue
+            endif
+            if (kind == "resize" or kind == "resize_end") and key(ref ev, "widget")
+                rw = ev["widget"]
+                rratios = ev["ratios"]
+                if rratios != nil and rratios.len >= 2
+                    if rw == top_row
+                        @overview_h_ratios = [rratios[0].as_float, rratios[1].as_float]
+                        @overview_h_custom = true
+                    else if rw == overview_page
+                        @overview_v_ratios = [rratios[0].as_float, rratios[1].as_float]
+                        @overview_v_custom = true
+                    else if docker_page != 0 and rw == docker_page
+                        if kind == "resize_end"
+                            docker_sync_layout_from_tree()
+                        endif
+                    else if rw == system_area
+                        if kind == "resize_end"
+                            @system_layout_custom = true
+                            system_sync_state_from_tree()
+                            layout_ui()
+                        endif
+                    endif
+                endif
+                rt::render()
+                continue
+            endif
+            if kind == "move_start" and key(ref ev, "widget")
+                continue
+            endif
+            if kind == "move_end" and key(ref ev, "moved") and ev["moved"]
+                mw = ev["widget"]
+                mfw = mw
+                if key(ref ev, "from_widget")
+                    mfw = ev["from_widget"].as_int
+                endif
+                if docker_page != 0 and (mw == docker_page or mfw == docker_page)
+                    docker_sync_layout_from_tree()
+                    apply_docker_layout()
+                    rt::render()
+                    continue
+                endif
+                if mw == system_area or mfw == system_area
+                    @system_layout_custom = true
+                    system_sync_state_from_tree()
+                    layout_ui()
+                    rt::render()
+                    continue
+                endif
+                rt::render()
+                continue
+            endif
+            if kind == "resize" or kind == "resize_end"
                 layout_ui()
                 rt::render()
                 continue
@@ -4858,13 +7543,18 @@ try
                         open_confirm_signal(selected_pid, "CONT")
                     is btn_confirm_yes
                         sent = false
-                        try
-                            sent = send_signal(pending_signal_pid, pending_signal_name)
-                        catch err
-                            sent = false
-                        endtry
-                        msg = "SIG" + pending_signal_name + " sent to PID " + pending_signal_pid.as_string
-                        on not sent do msg = "SIG" + pending_signal_name + " failed for PID " + pending_signal_pid.as_string
+                        target_ok = pending_signal_pid > 0 and pending_signal_start != "" and process_start_token(pending_signal_pid) == pending_signal_start
+                        if target_ok
+                            try
+                                sent = send_signal(pending_signal_pid, pending_signal_name)
+                            catch err
+                                sent = false
+                            endtry
+                            msg = "SIG" + pending_signal_name + " sent to PID " + pending_signal_pid.as_string
+                            on not sent do msg = "SIG" + pending_signal_name + " failed for PID " + pending_signal_pid.as_string
+                        else
+                            msg = "SIG" + pending_signal_name + " skipped: PID " + pending_signal_pid.as_string + " no longer matches target"
+                        endif
                         confirm_visible = false
                         rt::set(confirm_modal, map(.hidden true))
                         focus_page(tab_index)
@@ -4948,18 +7638,23 @@ try
                             rt::set(prompt_label, map(.text "Invalid nice value (-20..19):"))
                             rt::render()
                         else
-                            try
-                                rcmd =| renice -n {rv} -p {selected_pid}
-                            catch rerr
-                            endtry
-                            @status_note = "renice failed"
-                            try
-                                pchk = ps_info(selected_pid)
-                                if pchk != nil and pchk.Nice == rv
-                                    @status_note = "nice set " + rv.as_string
-                                endif
-                            catch rerr
-                            endtry
+                            target_ok = prompt_target_pid > 0 and prompt_target_start != "" and process_start_token(prompt_target_pid) == prompt_target_start
+                            if not target_ok
+                                @status_note = "renice skipped: process changed"
+                            else
+                                try
+                                    rcmd =| renice -n {rv} -p {prompt_target_pid}
+                                catch rerr
+                                endtry
+                                @status_note = "renice failed"
+                                try
+                                    pchk = ps_info(prompt_target_pid)
+                                    if pchk != nil and pchk.Nice == rv and process_start_token(prompt_target_pid) == prompt_target_start
+                                        @status_note = "nice set " + rv.as_string
+                                    endif
+                                catch rerr
+                                endtry
+                            endif
                             close_prompt()
                             @refresh = true
                             update_status()
@@ -4970,13 +7665,18 @@ try
                             rt::set(prompt_label, map(.text "Invalid CPU list (e.g. 0-3,0,2):"))
                             rt::render()
                         else
-                            try
-                                acmd =| taskset -c -p {aval} {selected_pid}
-                            catch aerr
-                            endtry
-                            @status_note = "affinity failed"
-                            if current_affinity_text(selected_pid) == aval
-                                @status_note = "affinity set " + aval
+                            target_ok = prompt_target_pid > 0 and prompt_target_start != "" and process_start_token(prompt_target_pid) == prompt_target_start
+                            if not target_ok
+                                @status_note = "affinity skipped: process changed"
+                            else
+                                try
+                                    acmd =| taskset -c -p {aval} {prompt_target_pid}
+                                catch aerr
+                                endtry
+                                @status_note = "affinity failed"
+                                if process_start_token(prompt_target_pid) == prompt_target_start and current_affinity_text(prompt_target_pid) == aval
+                                    @status_note = "affinity set " + aval
+                                endif
                             endif
                             close_prompt()
                             @refresh = true
@@ -5037,12 +7737,16 @@ try
                     case ch
                     is "q"
                         quit = true
-                    is "1", "2", "3", "4", "5", "6", "7", "8"
-                        switch_tab(ch.as_int - 1)
+                    is "1", "2", "3", "4", "5", "6", "7", "8", "9"
+                        ti = ch.as_int - 1
+                        if ti < 8 or docker_page != 0
+                            switch_tab(ti)
+                        endif
                     is "p"
                         run_menu_command("pause")
                     is "r"
                         refresh = true
+                        @docker_check_tick = -999
                     is "t"
                         open_prompt("timeout", "Timeout (ms)", timeout_ms.as_string)
                     is "i"
@@ -5132,6 +7836,9 @@ try
             else if kind == "select" and ev["widget"] == tabs
                 tab_index = ev["index"].as_int
                 refresh = true
+                if tab_index == 8
+                    @docker_refresh_tick = -999
+                endif
                 focus_page(tab_index)
                 update_status()
                 rt::render()

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -59,32 +61,58 @@ func (t *rtuiRealTerminal) write(p []byte) error {
 }
 
 type rtuiSession struct {
-	mu             sync.Mutex
-	term           rtuiTerminal
-	renderer       *rtuiRenderer
-	theme          *rtuiTheme
-	root           *rtuiWidget
-	widgets        map[int]*rtuiWidget
-	nextWidgetID   int
-	widgetMode     bool
-	renderDirty    bool
-	focusID        int
-	modalPrevFocus map[int]int
-	inputBuf       []byte
-	partialSince   time.Time
-	queueMu        sync.Mutex
-	updates        []rtuiWidgetUpdate
-	events         []map[string]any
-	notifyCh       chan struct{}
-	closedCh       chan struct{}
-	queueClosed    bool
-	pollGate       chan struct{}
-	raw            bool
-	alt            bool
-	mouse          bool
-	cursorHidden   bool
-	suspended      bool
-	closed         bool
+	mu                  sync.Mutex
+	term                rtuiTerminal
+	renderer            *rtuiRenderer
+	theme               *rtuiTheme
+	root                *rtuiWidget
+	widgets             map[int]*rtuiWidget
+	nextWidgetID        int
+	widgetMode          bool
+	renderDirty         bool
+	focusID             int
+	modalPrevFocus      map[int]int
+	inputBuf            []byte
+	partialSince        time.Time
+	queueMu             sync.Mutex
+	updates             []rtuiWidgetUpdate
+	events              []map[string]any
+	notifyCh            chan struct{}
+	closedCh            chan struct{}
+	queueClosed         bool
+	pollGate            chan struct{}
+	raw                 bool
+	alt                 bool
+	mouse               bool
+	cursorHidden        bool
+	suspended           bool
+	closed              bool
+	clipboard           string
+	dragWidgetID        int
+	hoverID             int
+	pressedID           int
+	syncOutput          bool
+	keyBindings         map[string]string
+	lastClickID         int
+	lastClickTime       time.Time
+	resizeWidgetID      int
+	resizeDivider       int
+	resizeStartX        int
+	resizeStartY        int
+	resizeBase          []int
+	resizeTileAxis      string
+	resizeTileRow       int
+	moveWidgetID        int
+	moveChildID         int
+	moveChildIndex      int
+	moveTargetWidgetID  int
+	moveTargetIdx       int
+	moveTargetChildID   int
+	moveDropEdge        int
+	tableResizeWidgetID int
+	tableResizeColumn   int
+	tableResizeStartX   int
+	tableResizeBase     []int
 }
 
 var (
@@ -309,6 +337,23 @@ func rtuiSessionPut(row, col int, text string) (int, error) {
 	return placed, err
 }
 
+func (s *rtuiSession) clearMoveStateLocked() {
+	s.moveWidgetID = 0
+	s.moveChildID = 0
+	s.moveChildIndex = -1
+	s.moveTargetWidgetID = 0
+	s.moveTargetIdx = 0
+	s.moveTargetChildID = 0
+	s.moveDropEdge = 0
+}
+
+func (s *rtuiSession) clearTableResizeLocked() {
+	s.tableResizeWidgetID = 0
+	s.tableResizeColumn = -1
+	s.tableResizeStartX = 0
+	s.tableResizeBase = nil
+}
+
 func (s *rtuiSession) renderLocked() error {
 	if s.suspended {
 		return errors.New("rtui session is suspended")
@@ -320,6 +365,22 @@ func (s *rtuiSession) renderLocked() error {
 	if s.widgetMode {
 		s.ensureFocusLocked()
 		s.renderer.focusID = s.focusID
+		s.renderer.hoverID = s.hoverID
+		s.renderer.pressedID = s.pressedID
+		s.renderer.moveChildID = 0
+		s.renderer.moveTargetChildID = 0
+		s.renderer.moveDropEdge = 0
+		s.renderer.tableResizeID = s.tableResizeWidgetID
+		s.renderer.tableResizeCol = s.tableResizeColumn
+		if s.moveWidgetID != 0 && s.moveChildID != 0 {
+			if moved, ok := s.widgets[s.moveChildID]; ok && moved != nil {
+				s.renderer.moveChildID = moved.id
+				if s.moveTargetChildID != 0 && s.moveTargetChildID != moved.id {
+					s.renderer.moveTargetChildID = s.moveTargetChildID
+					s.renderer.moveDropEdge = s.moveDropEdge
+				}
+			}
+		}
 		s.renderer.clear()
 		s.root.rect = rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height}
 		rtuiLayoutWidget(s.root, s.theme)
@@ -328,9 +389,19 @@ func (s *rtuiSession) renderLocked() error {
 			s.renderer.drawMenubarOverlay(mb, s.theme, rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height})
 		}
 	}
-	if err := s.renderer.renderFrame(func(p []byte) error {
-		return s.term.write(p)
-	}); err != nil {
+	writeFrame := func(p []byte) error {
+		if !s.syncOutput {
+			return s.term.write(p)
+		}
+		if err := s.term.write([]byte("\x1b[?2026h")); err != nil {
+			return err
+		}
+		if err := s.term.write(p); err != nil {
+			return err
+		}
+		return s.term.write([]byte("\x1b[?2026l"))
+	}
+	if err := s.renderer.renderFrame(writeFrame); err != nil {
 		return err
 	}
 	s.renderDirty = false
@@ -398,8 +469,30 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 	beforeTop := s.activeModalLocked()
 	wasFileSelector := w.kind == "file_selector"
 	oldPath := w.path
+	wasResizable := w.resizable
 	if err := w.applyOptions(opts, s.theme); err != nil {
 		return err
+	}
+	if w.kind == "splitter" {
+		if !wasResizable && w.resizable {
+			if _, hasRatios := opts["ratios"]; !hasRatios {
+				rtuiSplitSyncRatiosFromGeometry(w, s.theme)
+			}
+		}
+	}
+	if !w.resizable && s.resizeWidgetID == w.id {
+		s.resizeWidgetID = 0
+		s.resizeBase = nil
+	}
+	if !w.reorderable && (s.moveWidgetID == w.id || s.moveTargetWidgetID == w.id) {
+		s.clearMoveStateLocked()
+	}
+	if s.tableResizeWidgetID == w.id && (!w.resizableColumns || w.hidden) {
+		if len(s.tableResizeBase) > 0 {
+			w.columnWidths = append([]int(nil), s.tableResizeBase...)
+			w.cachedColumnWidths = nil
+		}
+		s.clearTableResizeLocked()
 	}
 	if wasFileSelector {
 		if oldPath != w.path {
@@ -461,6 +554,98 @@ func rtuiSessionAddWidget(parent, child int) error {
 func rtuiSessionRemoveWidget(handle int) error {
 	return rtuiWithSession(func(s *rtuiSession) error {
 		return s.removeWidgetLocked(handle)
+	})
+}
+
+func rtuiClipboardOSC52(text string) []byte {
+	if text == "" {
+		return nil
+	}
+	enc := base64.StdEncoding.EncodeToString([]byte(text))
+	return []byte("\x1b]52;c;" + enc + "\x07")
+}
+
+func (s *rtuiSession) setClipboardLocked(text string) {
+	s.clipboard = text
+	if s.term != nil {
+		if seq := rtuiClipboardOSC52(text); len(seq) > 0 {
+			_ = s.term.write(seq)
+		}
+	}
+}
+
+func rtuiSessionClipboardSet(text string) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		s.setClipboardLocked(text)
+		return nil
+	})
+}
+
+func rtuiSessionClipboardGet() (string, error) {
+	var out string
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		out = s.clipboard
+		return nil
+	})
+	return out, err
+}
+
+func rtuiSessionBindKey(spec, action string) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		spec = strings.TrimSpace(spec)
+		action = strings.TrimSpace(action)
+		if spec == "" || action == "" {
+			return errors.New("bind_key requires non-empty key and action")
+		}
+		if s.keyBindings == nil {
+			s.keyBindings = make(map[string]string)
+		}
+		s.keyBindings[spec] = action
+		return nil
+	})
+}
+
+func rtuiSessionUnbindKey(spec string) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		if s.keyBindings != nil {
+			delete(s.keyBindings, spec)
+		}
+		return nil
+	})
+}
+
+func rtuiSessionSetSynchronizedOutput(enabled bool) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		s.syncOutput = enabled
+		return nil
+	})
+}
+
+func rtuiSessionSetTitle(title string) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		if s.term == nil {
+			return nil
+		}
+		safe := rtuiSanitizeSingleLine(title)
+		return s.term.write([]byte("\x1b]0;" + safe + "\x07"))
+	})
+}
+
+func rtuiSessionNotify(title, body string) error {
+	return rtuiWithSession(func(s *rtuiSession) error {
+		if s.term == nil {
+			return nil
+		}
+		safeTitle := rtuiSanitizeSingleLine(title)
+		safeBody := rtuiSanitizeSingleLine(body)
+		msg := safeTitle
+		if safeBody != "" {
+			if msg != "" {
+				msg += ": "
+			}
+			msg += safeBody
+		}
+		return s.term.write([]byte("\x1b]9;" + msg + "\x07"))
 	})
 }
 
@@ -602,8 +787,16 @@ func (s *rtuiSession) enqueueEventLocked(ev map[string]any) bool {
 	}
 	s.queueMu.Lock()
 	defer s.queueMu.Unlock()
-	if s.queueClosed || len(s.events) >= rtuiMaxQueuedEvents {
+	if s.queueClosed {
 		return false
+	}
+	if len(s.events) >= rtuiMaxQueuedEvents {
+		// Keep the newest event (especially update_error/focus events) by
+		// evicting the oldest queued event rather than silently dropping it.
+		copy(s.events, s.events[1:])
+		s.events[len(s.events)-1] = ev
+		s.queueNotifyLocked()
+		return true
 	}
 	s.events = append(s.events, ev)
 	s.queueNotifyLocked()

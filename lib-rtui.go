@@ -278,6 +278,73 @@ func buildRtuiLib() {
 			return true, nil
 		},
 
+		"clipboard_set": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("clipboard_set", args, 1, "1", "string"); !ok {
+				return nil, err
+			}
+			if err := rtuiSessionClipboardSet(args[0].(string)); err != nil {
+				return nil, err
+			}
+			return true, nil
+		},
+
+		"clipboard_get": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("clipboard_get", args, 0); !ok {
+				return nil, err
+			}
+			return rtuiSessionClipboardGet()
+		},
+
+		"set_title": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("set_title", args, 1, "1", "string"); !ok {
+				return nil, err
+			}
+			if err := rtuiSessionSetTitle(args[0].(string)); err != nil {
+				return nil, err
+			}
+			return true, nil
+		},
+
+		"notify": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("notify", args, 1, "2", "string", "string"); !ok {
+				return nil, err
+			}
+			if err := rtuiSessionNotify(args[0].(string), args[1].(string)); err != nil {
+				return nil, err
+			}
+			return true, nil
+		},
+
+		"synchronized_output": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("synchronized_output", args, 1, "1", "bool"); !ok {
+				return nil, err
+			}
+			if err := rtuiSessionSetSynchronizedOutput(args[0].(bool)); err != nil {
+				return nil, err
+			}
+			return true, nil
+		},
+
+		"bind_key": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("bind_key", args, 1, "2", "string", "string"); !ok {
+				return nil, err
+			}
+			if err := rtuiSessionBindKey(args[0].(string), args[1].(string)); err != nil {
+				return nil, err
+			}
+			return true, nil
+		},
+
+		"unbind_key": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("unbind_key", args, 1, "1", "string"); !ok {
+				return nil, err
+			}
+			if err := rtuiSessionUnbindKey(args[0].(string)); err != nil {
+				return nil, err
+			}
+			return true, nil
+		},
+
 		"from_md": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 			if ok, err := expect_args("from_md", args, 1, "1", "string"); !ok {
 				return nil, err
@@ -422,6 +489,34 @@ func buildRtuiLib() {
 		"append": {
 			in: "handle,value", out: "bool",
 			action: "Append an item to a list-like widget, a row to a table, text to an input/text area, or a line to a log viewer.",
+		},
+		"clipboard_set": {
+			in: "text", out: "bool",
+			action: "Store text in the RTUI clipboard and emit an OSC 52 clipboard sequence when supported.",
+		},
+		"clipboard_get": {
+			in: "", out: "string",
+			action: "Return the current RTUI clipboard text.",
+		},
+		"set_title": {
+			in: "title", out: "bool",
+			action: "Set the terminal window/icon title using OSC 0.",
+		},
+		"notify": {
+			in: "title,body", out: "bool",
+			action: "Emit a terminal desktop notification using OSC 9.",
+		},
+		"synchronized_output": {
+			in: "enabled", out: "bool",
+			action: "Enable or disable DEC synchronized-output framing around rendered frames.",
+		},
+		"bind_key": {
+			in: "key_spec,action", out: "bool",
+			action: "Bind a key spec (for example ctrl_l, f5, or char:q) to emit an action event before widget handling.",
+		},
+		"unbind_key": {
+			in: "key_spec", out: "bool",
+			action: "Remove a previously registered key binding.",
 		},
 		"from_md": {
 			in: "markdown", out: "handle",
