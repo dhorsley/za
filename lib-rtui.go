@@ -2,7 +2,10 @@
 
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
 func buildRtuiLib() {
 	features["rt"] = Feature{version: 1, category: "io"}
@@ -360,6 +363,32 @@ func buildRtuiLib() {
 			return id, nil
 		},
 
+		"ansi_art": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("ansi_art", args, 2, "2", "string", "string", "1", "string"); !ok {
+				return nil, err
+			}
+			encoding := "auto"
+			if len(args) == 2 {
+				encoding = args[1].(string)
+			}
+			return rtuiParseANSIArtWithEncoding(args[0].(string), encoding)
+		},
+
+		"ansi_art_file": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+			if ok, err := expect_args("ansi_art_file", args, 2, "2", "string", "string", "1", "string"); !ok {
+				return nil, err
+			}
+			encoding := "auto"
+			if len(args) == 2 {
+				encoding = args[1].(string)
+			}
+			data, err := os.ReadFile(args[0].(string))
+			if err != nil {
+				return nil, fmt.Errorf("ansi_art_file: %w", err)
+			}
+			return rtuiParseANSIArtBytes(data, encoding)
+		},
+
 		"theme_from_tui": func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 			if ok, err := expect_args("theme_from_tui", args, 2, "1", "map", "2", "map", "map"); !ok {
 				return nil, err
@@ -521,6 +550,14 @@ func buildRtuiLib() {
 		"from_md": {
 			in: "markdown", out: "handle",
 			action: "Create a scrollable RTUI markdown widget from markdown text; attach it with rt::add and configure it with rt::set.",
+		},
+		"ansi_art": {
+			in: "text[,encoding]", out: "[]",
+			action: "Parse plain or ANSI SGR art into RTUI canvas cell rows suitable for canvas items or background_art. Optional encoding is auto (default), utf8, or cp437.",
+		},
+		"ansi_art_file": {
+			in: "path[,encoding]", out: "[]",
+			action: "Read a file and parse plain or ANSI SGR art into RTUI canvas cell rows. Optional encoding is auto (default), utf8, or cp437.",
 		},
 		"theme_from_tui": {
 			in: "tui_style_map[,base_theme_map]", out: "map",

@@ -1,0 +1,462 @@
+#!/usr/bin/env za
+# RTUI example: downloadable ANSI art gallery.
+#
+# Run from the repository root:
+#   ./za eg/rt/ansigallery/ansigallery.za [base_url]
+#
+# Artwork is downloaded at runtime from 16colo.rs; no art files are stored in
+# this repository. Default base_url is https://16colo.rs (the optional argument
+# is useful for mirrors or local testing).
+#
+# Artwork sources and credits:
+# - free matrix by caynan (fbk, 1996):
+#   https://16colo.rs/pack/k0tpr0be/CA-MATRX.ANS
+#   "feel free to use it but dont touch the credz!"
+# - teeth by untamed (jasper, 2002):
+#   https://16colo.rs/pack/jasper04/UT-TEETH.ANS
+#   "feel free to use this if you like it, but all i ask, is please leave my sig in there."
+# - face by necro (Fire, 2025):
+#   https://16colo.rs/pack/fire-43/NF-FACE.ANS
+#   No explicit reuse note in the file; added at the gallery owner's request.
+# - oCat by necro (Fire, 2025):
+#   https://16colo.rs/pack/fire-43/NF-OCAT.ANS
+#   No explicit reuse note in the file; added at the gallery owner's request.
+# - halloween greetings by nail (Fire, 2025):
+#   https://16colo.rs/pack/fire-43/N-HGREET.ANS
+#   No explicit reuse note in the file; added at the gallery owner's request.
+
+def add(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+base_url = argc() > 0 ? argv()[0] : "https://16colo.rs"
+while base_url.len > 0 and base_url[base_url.len - 1] == "/"
+    base_url = base_url[0:base_url.len - 1]
+endwhile
+
+artworks = [
+    map(
+        .short "caynan",
+        .title "free matrix",
+        .artist "caynan / fbk",
+        .year "1996",
+        .license "Free to use; keep credits",
+        .path "/pack/k0tpr0be/raw/CA-MATRX.ANS"
+    ),
+    map(
+        .short "untamed",
+        .title "teeth",
+        .artist "untamed / jasper",
+        .year "2002",
+        .license "Free to use; keep signature",
+        .path "/pack/jasper04/raw/UT-TEETH.ANS"
+    ),
+    map(
+        .short "face",
+        .title "face",
+        .artist "necro / Fire",
+        .year "2025",
+        .license "Credit: necro / Fire",
+        .path "/pack/fire-43/raw/NF-FACE.ANS"
+    ),
+    map(
+        .short "oCat",
+        .title "oCat",
+        .artist "necro / Fire",
+        .year "2025",
+        .license "Credit: necro / Fire",
+        .path "/pack/fire-43/raw/NF-OCAT.ANS"
+    ),
+    map(
+        .short "hgreet",
+        .title "halloween greetings",
+        .artist "nail / Fire",
+        .year "2025",
+        .license "Credit: nail / Fire",
+        .path "/pack/fire-43/raw/N-HGREET.ANS"
+    )
+]
+
+request_id = 0
+download_tasks = map()
+selected_index = 0
+last_requested = -1
+loaded_index = -1
+art_width = 0
+art_height = 0
+view_width = 74
+view_height = 25
+pan_x = 0
+pan_y = 0
+
+header = 0
+footer = 0
+url_widget = 0
+buttons = []
+preview_panel = 0
+canvas_widget = 0
+progress_widget = 0
+status_widget = 0
+
+def content_range_total(headers, fallback)
+    total = fallback
+    if headers is map
+        if key(ref headers, "Content-Range")
+            parts = headers["Content-Range"].as_string.split("/")
+            if parts.len > 1
+                try
+                    total = trim(parts[parts.len - 1], 0).as_int
+                catch err
+                    total = fallback
+                endtry
+            endif
+        endif
+        if total <= 0 and key(ref headers, "Content-Length")
+            try
+                total = trim(headers["Content-Length"].as_string, 0).as_int
+            catch err
+                total = fallback
+            endtry
+        endif
+    endif
+    return total
+end
+
+def post_art_ready(req_id, index, rows, error_text)
+    try
+        if error_text == ""
+            rt::post(map(.type "art_ready", .request req_id, .index index, .rows rows, .error ""))
+        else
+            rt::post(map(.type "art_ready", .request req_id, .index index, .error error_text))
+        endif
+    catch err
+    endtry
+end
+
+def post_art_progress(req_id, index, value, text)
+    try
+        rt::post(map(.type "art_progress", .request req_id, .index index, .value value, .text text))
+    catch err
+    endtry
+end
+
+def download_art(req_id, index)
+    item = artworks[index]
+    url = base_url + item["path"]
+    data = ""
+    offset = 0
+    total = 0
+    chunk_size = 2048
+    try
+        while total == 0 or offset < total
+            last = offset + chunk_size - 1
+            result = web::custom("GET", url, map(.range "bytes=" + offset.as_string + "-" + last.as_string))
+            status = result[2]
+            if status != 200 and status != 206
+                post_art_ready(req_id, index, nil, "HTTP " + status.as_string)
+                return
+            endif
+            chunk = result[0].as_string
+            if status == 200
+                data = chunk
+                offset = chunk.len
+                total = chunk.len
+            else
+                if total == 0
+                    total = content_range_total(result[1], offset + chunk.len)
+                endif
+                data = data + chunk
+                offset = offset + chunk.len
+            endif
+            if total <= 0
+                total = offset
+            endif
+            pct = 100
+            if status != 200
+                pct = total > 0 ? (offset * 100 / total) : 100
+                if pct > 100
+                    pct = 100
+                endif
+            endif
+            post_art_progress(req_id, index, pct, "Downloading " + item["title"] + "  " + offset.as_string + "/" + total.as_string + " bytes  (" + pct.as_string + "%)")
+            if chunk.len == 0 or status == 200
+                break
+            endif
+            pause 25
+        endwhile
+        rows = rt::ansi_art(data, "auto")
+        post_art_ready(req_id, index, rows, "")
+    catch err
+        post_art_ready(req_id, index, nil, err.as_string)
+    endtry
+end
+
+def update_selection_buttons()
+    for i = 0 to buttons.len - 1
+        marker = i == selected_index ? "● " : "  "
+        rt::set(buttons[i], map(.text marker + artworks[i]["short"]))
+    endfor
+end
+
+def update_loaded_status()
+    if loaded_index < 0
+        return
+    endif
+    item = artworks[loaded_index]
+    panning = art_height > view_height or art_width > view_width
+    hint = panning ? "wheel + arrows pan" : "native 1:1"
+    rt::set(status_widget, map(
+        .text item["short"] + " | " + item["license"] + " | " + art_width.as_string + "x" + art_height.as_string + " | pan " + pan_x.as_string + "," + pan_y.as_string + " | " + hint + " | 1-5 pick r reload q quit",
+        .tooltip base_url + item["path"] + " | " + item["artist"] + " — " + item["title"] + " (" + item["year"] + ") | " + item["license"]
+    ))
+end
+
+def update_canvas_view()
+    if art_width == 0 or art_height == 0
+        rt::set(canvas_widget, map(.art_align "center", .art_valign "middle", .art_offset_x 0, .art_offset_y 0))
+        return
+    endif
+    max_x = art_width > view_width ? art_width - view_width : 0
+    max_y = art_height > view_height ? art_height - view_height : 0
+    if pan_x < 0
+        @pan_x = 0
+    else if pan_x > max_x
+        @pan_x = max_x
+    endif
+    if pan_y < 0
+        @pan_y = 0
+    else if pan_y > max_y
+        @pan_y = max_y
+    endif
+    align = art_width > view_width ? "left" : "center"
+    valign = art_height > view_height ? "top" : "middle"
+    rt::set(canvas_widget, map(
+        .art_align align, .art_valign valign,
+        .art_offset_x pan_x, .art_offset_y pan_y
+    ))
+end
+
+def pan_to(x, y)
+    if loaded_index < 0
+        return
+    endif
+    @pan_x = x
+    @pan_y = y
+    update_canvas_view()
+    update_loaded_status()
+end
+
+def pan_by(dx, dy)
+    pan_to(pan_x + dx, pan_y + dy)
+end
+
+def start_download(index)
+    @request_id = request_id + 1
+    @selected_index = index
+    @last_requested = index
+    item = artworks[index]
+    source_url = base_url + item["path"]
+    update_selection_buttons()
+    rt::set(progress_widget, map(.value 0))
+    rt::set(url_widget, map(
+        .text "Source: " + source_url,
+        .tooltip "Original artwork URL: " + source_url
+    ))
+    rt::set(preview_panel, map(.title "Canvas Preview — Loading " + item["short"] + "..."))
+    rt::set(status_widget, map(
+        .text "Starting " + item["title"] + "... | " + item["artist"] + " (" + item["year"] + ") | " + item["license"],
+        .tooltip source_url + " | " + item["license"]
+    ))
+    async download_tasks download_art(request_id, index) request_id
+end
+
+def layout_demo()
+    sz = rt::size()
+    w = sz[0].as_int - 4
+    on w < 72 do w = 72
+    ymax = sz[1].as_int
+    h = ymax - 4
+    on h < 18 do h = 18
+    @view_width = w - 2
+    @view_height = h - 2
+    rt::set(header, map(.x 2, .y 1, .width w, .height 1))
+    for i = 0 to buttons.len - 1
+        rt::set(buttons[i], map(.x 2 + i * 13, .y 2, .width 12, .height 1))
+    endfor
+    rt::set(progress_widget, map(.x 68, .y 2, .width w - 66, .height 1))
+    rt::set(preview_panel, map(.x 2, .y 3, .width w, .height h))
+    rt::set(url_widget, map(.x 2, .y ymax - 1, .width w, .height 1))
+    rt::set(footer, map(.x 2, .y ymax, .width w, .height 1))
+    update_canvas_view()
+    if loaded_index >= 0
+        update_loaded_status()
+    endif
+end
+
+rt::open()
+try
+    rt::set(0, map(.layout "absolute", .padding 0, .spacing 0))
+    header = add(0, "label", map(
+        .x 2, .y 1, .width 96, .height 1,
+        .text "◆ 16colo.rs ANSI Art Gallery — native cell rendering, runtime downloads in memory",
+        .style_role "accent",
+        .tooltip "Artworks are fetched at runtime from 16colo.rs; no local art files"
+    ))
+    for i = 0 to artworks.len - 1
+        b = add(0, "button", map(
+            .x 2 + i * 13, .y 2, .width 12, .height 1,
+            .text "  " + artworks[i]["short"],
+            .tooltip "Select " + artworks[i]["artist"] + " — " + artworks[i]["title"]
+        ))
+        buttons = buttons.append(b)
+    endfor
+    progress_widget = add(0, "progress", map(
+        .x 68, .y 2, .width 30, .height 1,
+        .value 0, .min 0, .max 100, .format "both"
+    ))
+    preview_panel = add(0, "panel", map(
+        .x 2, .y 3, .width 96, .height 26,
+        .title "Canvas Preview — select an artwork",
+        .layout "vertical", .spacing 0, .padding 0,
+        .background "· ", .background_role "muted"
+    ))
+    canvas_widget = add(preview_panel, "canvas", map(
+        .items ["Loading..."],
+        .art_fit "none", .art_align "center", .art_valign "middle",
+        .art_offset_x 0, .art_offset_y 0,
+        .expand true
+    ))
+    url_widget = add(0, "label", map(
+        .x 2, .y 29, .width 96, .height 1,
+        .text "Source: " + base_url + artworks[0]["path"],
+        .style_role "muted", .ellipsis true,
+        .tooltip "Original artwork URL: " + base_url + artworks[0]["path"]
+    ))
+    status_widget = add(0, "label", map(
+        .x 2, .y 30, .width 96, .height 1,
+        .text "1-5 select  |  wheel/arrows/PgUp/PgDn pan  |  r reload  |  q quit",
+        .style_role "muted", .ellipsis true
+    ))
+    footer = status_widget
+
+    layout_demo()
+    update_selection_buttons()
+    rt::render()
+    rt::focus(buttons[0])
+    start_download(0)
+    quit = false
+    while not quit
+        ev = rt::poll(100)
+        continue if ev == nil
+        case ev["type"]
+        is "resize"
+            layout_demo()
+            rt::render()
+        is "key"
+            key = ev["key"]
+            ch = ev["ch"].as_string
+            if key == "ctrl_c" or (key == "char" and ch == "q")
+                quit = true
+            else if key == "char" and ch == "r"
+                start_download(selected_index)
+            else if key == "char" and ch == "1" and artworks.len > 0
+                start_download(0)
+            else if key == "char" and ch == "2" and artworks.len > 1
+                start_download(1)
+            else if key == "char" and ch == "3" and artworks.len > 2
+                start_download(2)
+            else if key == "char" and ch == "4" and artworks.len > 3
+                start_download(3)
+            else if key == "char" and ch == "5" and artworks.len > 4
+                start_download(4)
+            else if key == "up"
+                pan_by(0, -1)
+            else if key == "down"
+                pan_by(0, 1)
+            else if key == "left"
+                pan_by(-1, 0)
+            else if key == "right"
+                pan_by(1, 0)
+            else if key == "page_up"
+                pan_by(0, -(view_height > 1 ? view_height - 1 : 1))
+            else if key == "page_down"
+                pan_by(0, view_height > 1 ? view_height - 1 : 1)
+            else if key == "home"
+                pan_to(pan_x, 0)
+            else if key == "end"
+                pan_to(pan_x, art_height > view_height ? art_height - view_height : 0)
+            endif
+        is "mouse"
+            action = ev["action"].as_string
+            if action == "wheel_up"
+                pan_by(0, -3)
+            else if action == "wheel_down"
+                pan_by(0, 3)
+            endif
+        is "art_progress"
+            if ev["request"].as_int == request_id
+                rt::set(progress_widget, map(.value ev["value"]))
+                rt::set(status_widget, map(
+                    .text ev["text"].as_string,
+                    .tooltip base_url + artworks[ev["index"].as_int]["path"] + " | " + artworks[ev["index"].as_int]["license"]
+                ))
+            endif
+        is "activate"
+            idx = -1
+            for i = 0 to buttons.len - 1
+                if ev["widget"] == buttons[i]
+                    idx = i
+                endif
+            endfor
+            if idx >= 0 and idx != selected_index
+                start_download(idx)
+            else if idx >= 0 and idx == selected_index and idx != loaded_index
+                start_download(idx)
+            endif
+        is "art_ready"
+            if ev["request"].as_int == request_id
+                if ev["error"].as_string != ""
+                    rt::set(progress_widget, map(.value 0))
+                    rt::set(status_widget, map(.text "Download failed: " + ev["error"].as_string))
+                else
+                    index = ev["index"].as_int
+                    @loaded_index = index
+                    item = artworks[index]
+                    rows = ev["rows"]
+                    h = rows.len
+                    w = 0
+                    for i = 0 to h - 1
+                        rw = rows[i].len
+                        if rw > w
+                            w = rw
+                        endif
+                    endfor
+                    @art_width = w
+                    @art_height = h
+                    @pan_x = 0
+                    @pan_y = 0
+                    source_url = base_url + item["path"]
+                    rt::set(url_widget, map(
+                        .text "Source: " + source_url,
+                        .tooltip "Original artwork URL: " + source_url
+                    ))
+                    rt::set(canvas_widget, map(.items rows))
+                    update_canvas_view()
+                    rt::set(progress_widget, map(.value 100))
+                    rt::set(preview_panel, map(.title "Canvas Preview — " + item["artist"] + " — " + item["title"] + " (" + w.as_string + "x" + h.as_string + ")"))
+                    update_loaded_status()
+                endif
+            endif
+        endcase
+    endwhile
+catch err
+    try
+        rt::close()
+    catch cerr
+    endtry
+    throw err
+endtry
+rt::close()

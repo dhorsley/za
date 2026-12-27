@@ -60,6 +60,25 @@ func (t *rtuiRealTerminal) write(p []byte) error {
 	return nil
 }
 
+type rtuiLayoutSnapshot struct {
+	parentID    int
+	childIDs    []int
+	floating    bool
+	floatX      int
+	floatY      int
+	floatW      int
+	floatH      int
+	floatZ      int
+	tileBreak   bool
+	tileH       int
+	tileW       float64
+	tileSpan    int
+	flex        float64
+	width       int
+	height      int
+	splitRatios []float64
+}
+
 type rtuiSession struct {
 	mu                  sync.Mutex
 	term                rtuiTerminal
@@ -94,7 +113,40 @@ type rtuiSession struct {
 	syncOutput          bool
 	keyBindings         map[string]string
 	lastClickID         int
+	lastClickSig        string
 	lastClickTime       time.Time
+	itemDragArmed       bool
+	itemDragActive      bool
+	itemDragSourceID    int
+	itemDragSourceIndex int
+	itemDragStartX      int
+	itemDragStartY      int
+	itemDragType        string
+	itemDragBase        map[string]any
+	itemDragTargetID    int
+	itemDragTargetIdx   int
+	itemDragTargetItem  any
+	itemDragZone        string
+	itemDragSourceRect  rtuiRect
+	itemDragTargetRect  rtuiRect
+	mouseX              int
+	mouseY              int
+	tooltipHoverID      int
+	tooltipHoverText    string
+	tooltipSince        time.Time
+	tooltipWidgetID     int
+	tooltipText         string
+	scrollDragWidgetID  int
+	scrollDragStartY    int
+	scrollDragStartOff  int
+	scrollDragThumbTop  int
+	scrollDragThumbLen  int
+	scrollDragTrackH    int
+	scrollDragActive    bool
+	layoutSnapshot      map[int]rtuiLayoutSnapshot
+	snapshotOp          string
+	clearEffects        []rtuiRenderClearEffect
+	lastAnimFrame       time.Time
 	resizeWidgetID      int
 	resizeDivider       int
 	resizeStartX        int
@@ -364,6 +416,203 @@ func (s *rtuiSession) clearTableResizeLocked() {
 	s.tableResizeBase = nil
 }
 
+func (s *rtuiSession) hideTooltipLocked() {
+	if s.tooltipText != "" || s.tooltipHoverID != 0 || s.tooltipHoverText != "" || !s.tooltipSince.IsZero() {
+		s.tooltipHoverID = 0
+		s.tooltipHoverText = ""
+		s.tooltipSince = time.Time{}
+		s.tooltipWidgetID = 0
+		s.tooltipText = ""
+		s.renderDirty = true
+	}
+}
+
+func (s *rtuiSession) rootReducedMotionLocked() bool {
+	return s.root != nil && s.root.reducedMotion
+}
+
+func (s *rtuiSession) effectFrameIntervalLocked() time.Duration {
+	fps := 30
+	if s.root != nil && s.root.effectFps > 0 {
+		fps = s.root.effectFps
+	}
+	for _, w := range s.widgets {
+		if w != nil && w.effectActive && w.effectFps > 0 && w.effectFps < fps {
+			fps = w.effectFps
+		}
+	}
+	if fps < 1 {
+		fps = 1
+	}
+	if fps > 120 {
+		fps = 120
+	}
+	return time.Second / time.Duration(fps)
+}
+
+func (s *rtuiSession) tickTooltipLocked(now time.Time) bool {
+	w := s.widgets[s.hoverID]
+	if w == nil || w == s.root || !w.enabled || w.hidden || s.activeMenubarLocked() != nil || s.itemDragActive || s.itemDragArmed || s.moveWidgetID != 0 || s.resizeWidgetID != 0 || s.tableResizeWidgetID != 0 || s.scrollDragActive {
+		if s.tooltipText != "" || s.tooltipHoverID != 0 || s.tooltipHoverText != "" || !s.tooltipSince.IsZero() {
+			s.hideTooltipLocked()
+			return true
+		}
+		return false
+	}
+	text := s.tooltipForWidgetAtLocked(w, s.mouseX, s.mouseY)
+	if text == "" {
+		if s.tooltipText != "" || s.tooltipHoverID != 0 || s.tooltipHoverText != "" || !s.tooltipSince.IsZero() {
+			s.hideTooltipLocked()
+			return true
+		}
+		return false
+	}
+	if s.tooltipHoverID != w.id || s.tooltipHoverText != text {
+		s.tooltipHoverID = w.id
+		s.tooltipHoverText = text
+		s.tooltipSince = now
+		if s.tooltipText != "" {
+			s.tooltipText = ""
+			s.tooltipWidgetID = 0
+			s.renderDirty = true
+		}
+	}
+	delay := 500
+	if s.root != nil && s.root.tooltipDelayMs >= 0 {
+		delay = s.root.tooltipDelayMs
+	}
+	if s.tooltipText == "" && (delay == 0 || now.Sub(s.tooltipSince) >= time.Duration(delay)*time.Millisecond) {
+		s.tooltipText = text
+		s.tooltipWidgetID = w.id
+		s.renderDirty = true
+		return true
+	}
+	return false
+}
+
+func (s *rtuiSession) saveLayoutSnapshotLocked(op string) {
+	snapshot := make(map[int]rtuiLayoutSnapshot, len(s.widgets))
+	for _, w := range s.widgets {
+		if w == nil {
+			continue
+		}
+		parentID := -1
+		if w.parent != nil {
+			parentID = w.parent.id
+		}
+		ids := make([]int, len(w.children))
+		for i, ch := range w.children {
+			if ch != nil {
+				ids[i] = ch.id
+			}
+		}
+		snapshot[w.id] = rtuiLayoutSnapshot{
+			parentID: parentID, childIDs: ids,
+			floating: w.floating, floatX: w.floatX, floatY: w.floatY,
+			floatW: w.floatWidth, floatH: w.floatHeight, floatZ: w.floatZ,
+			tileBreak: w.tileBreak, tileH: w.tileRowHeight, tileW: w.tileRowWeight,
+			tileSpan: w.tileRowSpan, flex: w.flex, width: w.width, height: w.height,
+			splitRatios: append([]float64(nil), w.splitRatios...),
+		}
+	}
+	s.layoutSnapshot = snapshot
+	s.snapshotOp = op
+}
+
+func (s *rtuiSession) restoreLayoutSnapshotLocked() bool {
+	if len(s.layoutSnapshot) == 0 {
+		return false
+	}
+	for id, snap := range s.layoutSnapshot {
+		w := s.widgets[id]
+		if w == nil {
+			continue
+		}
+		w.floating = snap.floating
+		w.floatX, w.floatY = snap.floatX, snap.floatY
+		w.floatWidth, w.floatHeight, w.floatZ = snap.floatW, snap.floatH, snap.floatZ
+		w.tileBreak, w.tileRowHeight, w.tileRowWeight = snap.tileBreak, snap.tileH, snap.tileW
+		w.tileRowSpan = snap.tileSpan
+		w.flex, w.width, w.height = snap.flex, snap.width, snap.height
+		w.splitRatios = append([]float64(nil), snap.splitRatios...)
+		if snap.parentID >= 0 {
+			if parent := s.widgets[snap.parentID]; parent != nil {
+				w.parent = parent
+			}
+		}
+	}
+	for id, snap := range s.layoutSnapshot {
+		w := s.widgets[id]
+		if w == nil {
+			continue
+		}
+		children := make([]*rtuiWidget, 0, len(snap.childIDs))
+		for _, cid := range snap.childIDs {
+			if ch := s.widgets[cid]; ch != nil {
+				children = append(children, ch)
+			}
+		}
+		w.children = children
+	}
+	s.layoutSnapshot = nil
+	s.snapshotOp = ""
+	s.renderDirty = true
+	return true
+}
+
+func (s *rtuiSession) tickEffectsLocked(now time.Time) bool {
+	dirty := false
+	active := false
+	reduced := s.rootReducedMotionLocked()
+	for _, w := range s.widgets {
+		if w == nil || !w.effectActive {
+			continue
+		}
+		dur := w.effectMs
+		if dur <= 0 {
+			dur = 300
+		}
+		elapsed := now.Sub(w.effectStart).Milliseconds()
+		if reduced || (!w.effectLoop && elapsed >= int64(dur)) {
+			w.effectActive = false
+			dirty = true
+			s.enqueueEventLocked(map[string]any{
+				"type": "effect_end", "widget": w.id, "effect": w.effect,
+				"reduced_motion": reduced,
+			})
+			continue
+		}
+		active = true
+	}
+	kept := s.clearEffects[:0]
+	for _, eff := range s.clearEffects {
+		dur := eff.durationMs
+		if dur <= 0 {
+			dur = 300
+		}
+		if reduced || now.Sub(eff.start).Milliseconds() >= int64(dur) {
+			dirty = true
+			s.enqueueEventLocked(map[string]any{
+				"type": "effect_end", "widget": eff.widgetID, "effect": eff.kind, "clear": true,
+			})
+			continue
+		}
+		active = true
+		kept = append(kept, eff)
+	}
+	s.clearEffects = kept
+	if active {
+		interval := s.effectFrameIntervalLocked()
+		if s.lastAnimFrame.IsZero() || now.Sub(s.lastAnimFrame) >= interval {
+			s.lastAnimFrame = now
+			dirty = true
+		}
+	} else {
+		s.lastAnimFrame = time.Time{}
+	}
+	return dirty
+}
+
 func (s *rtuiSession) renderLocked() error {
 	if s.suspended {
 		return errors.New("rtui session is suspended")
@@ -374,6 +623,8 @@ func (s *rtuiSession) renderLocked() error {
 	s.drainPendingUpdatesLocked()
 	if s.widgetMode {
 		s.ensureFocusLocked()
+		now := time.Now()
+		s.tickTooltipLocked(now)
 		s.renderer.focusID = s.focusID
 		s.renderer.hoverID = s.hoverID
 		s.renderer.pressedID = s.pressedID
@@ -382,6 +633,33 @@ func (s *rtuiSession) renderLocked() error {
 		s.renderer.moveDropEdge = 0
 		s.renderer.tableResizeID = s.tableResizeWidgetID
 		s.renderer.tableResizeCol = s.tableResizeColumn
+		s.renderer.dragSourceRect = rtuiRect{}
+		s.renderer.dragTargetRect = rtuiRect{}
+		s.renderer.dragGhostText = ""
+		s.renderer.dragGhostX = s.mouseX
+		s.renderer.dragGhostY = s.mouseY
+		s.renderer.tooltipText = s.tooltipText
+		s.renderer.tooltipX = s.mouseX
+		s.renderer.tooltipY = s.mouseY
+		s.renderer.tooltipRole = "tooltip"
+		s.renderer.tooltipBorderRole = "tooltip_border"
+		if s.tooltipWidgetID != 0 {
+			if tw := s.widgets[s.tooltipWidgetID]; tw != nil {
+				s.renderer.tooltipRole = tw.tooltipRole
+				s.renderer.tooltipBorderRole = tw.tooltipBorderRole
+			}
+		}
+		if s.itemDragActive {
+			s.renderer.dragSourceRect = s.itemDragSourceRect
+			s.renderer.dragTargetRect = s.itemDragTargetRect
+			if src := s.widgets[s.itemDragSourceID]; src != nil && src.dragGhost {
+				s.renderer.dragGhostText = rtuiDragGhostText(s.itemDragBase)
+			}
+		}
+		s.renderer.translateX = 0
+		s.renderer.translateY = 0
+		s.renderer.effectNow = now
+		s.renderer.clearEffects = append([]rtuiRenderClearEffect(nil), s.clearEffects...)
 		if s.moveWidgetID != 0 && s.moveChildID != 0 {
 			if moved, ok := s.widgets[s.moveChildID]; ok && moved != nil {
 				s.renderer.moveChildID = moved.id
@@ -395,9 +673,12 @@ func (s *rtuiSession) renderLocked() error {
 		s.root.rect = rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height}
 		rtuiLayoutWidget(s.root, s.theme)
 		s.renderer.drawWidgetTree(s.root, s.theme, rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height})
+		s.renderer.drawClearEffects(s.theme)
+		s.renderer.drawDragOverlays(s.theme)
 		if mb := s.activeMenubarLocked(); mb != nil {
 			s.renderer.drawMenubarOverlay(mb, s.theme, rtuiRect{x: 0, y: 0, w: s.renderer.width, h: s.renderer.height})
 		}
+		s.renderer.drawTooltip(s.theme)
 	}
 	writeFrame := func(p []byte) error {
 		if !s.syncOutput {
@@ -481,8 +762,31 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 	oldPath := w.path
 	wasResizable := w.resizable
 	wasFloating := w.floating
+	wasHidden := w.hidden
 	if err := w.applyOptions(opts, s.theme); err != nil {
 		return err
+	}
+	if _, ok := opts["effect"]; ok {
+		if w.effect != "" && w.effect != "none" && !s.rootReducedMotionLocked() {
+			w.effectActive = true
+			w.effectStart = time.Now()
+		} else {
+			w.effectActive = false
+		}
+	}
+	if !wasHidden && w.hidden && w.effect != "" && w.effect != "none" && w.rect.w > 0 && w.rect.h > 0 && !s.rootReducedMotionLocked() {
+		dur := w.effectMs
+		if dur <= 0 {
+			dur = 300
+		}
+		s.clearEffects = append(s.clearEffects, rtuiRenderClearEffect{
+			widgetID: w.id, rect: w.rect, kind: w.effect, dir: w.effectDir, easing: w.effectEasing,
+			styleRole: w.styleRole, start: time.Now(), durationMs: dur,
+		})
+	}
+	if wasHidden && !w.hidden && w.effect != "" && w.effect != "none" && !s.rootReducedMotionLocked() {
+		w.effectActive = true
+		w.effectStart = time.Now()
 	}
 	if !wasFloating && w.floating {
 		if _, ok := opts["float_z"]; !ok {

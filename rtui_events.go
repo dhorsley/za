@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,12 +58,17 @@ func rtuiActivateEvent(w *rtuiWidget) map[string]any {
 }
 
 func rtuiChangeEvent(w *rtuiWidget) map[string]any {
-	if w.kind == "checkbox" {
+	if w.kind == "checkbox" || w.kind == "switch" {
+		state := "unchecked"
+		if w.indeterminate {
+			state = "mixed"
+		} else if w.checked {
+			state = "checked"
+		}
 		return map[string]any{
-			"type":    "change",
-			"widget":  w.id,
-			"checked": w.checked,
-			"value":   w.checked,
+			"type": "change", "widget": w.id,
+			"checked": w.checked, "indeterminate": w.indeterminate,
+			"state": state, "value": w.checked,
 		}
 	}
 	return map[string]any{"type": "change", "widget": w.id}
@@ -290,11 +296,15 @@ func (r *rtuiRenderer) drawCheckboxWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 	}
 	style := theme.widgetInteractiveStyle(r, w)
 	glyph := theme.glyphs["checkbox_unchecked"]
-	if w.checked {
+	if w.indeterminate {
+		glyph = theme.glyphs["checkbox_mixed"]
+	} else if w.checked {
 		glyph = theme.glyphs["checkbox_checked"]
 	}
 	if glyph == "" {
-		if w.checked {
+		if w.indeterminate {
+			glyph = "[-]"
+		} else if w.checked {
 			glyph = "[x]"
 		} else {
 			glyph = "[ ]"
@@ -319,6 +329,868 @@ func (r *rtuiRenderer) drawCheckboxWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 		y += (content.h - 1) / 2
 	}
 	r.putStyledTextClip(y, x, line, style, content.x, content.y, content.w, content.h)
+}
+
+func (s *rtuiSession) toggleCheckboxLocked(w *rtuiWidget) map[string]any {
+	if w == nil {
+		return nil
+	}
+	if w.kind == "switch" {
+		w.checked = !w.checked
+		w.indeterminate = false
+	} else if w.tristate {
+		if w.indeterminate {
+			w.indeterminate = false
+			w.checked = false
+		} else if w.checked {
+			w.checked = false
+			w.indeterminate = true
+		} else {
+			w.checked = true
+			w.indeterminate = false
+		}
+	} else {
+		w.checked = !w.checked
+		w.indeterminate = false
+	}
+	s.renderDirty = true
+	return rtuiChangeEvent(w)
+}
+
+func rtuiCheckboxGroupEvent(w *rtuiWidget, idx int, checked bool) map[string]any {
+	indices := []any{}
+	labels := []any{}
+	for i := 0; i < len(w.items); i++ {
+		if w.groupChecked != nil && w.groupChecked[i] {
+			indices = append(indices, i)
+			labels = append(labels, rtuiCheckboxGroupLabel(w.items[i]))
+		}
+	}
+	ev := map[string]any{
+		"type": "change", "widget": w.id, "index": idx, "checked": checked,
+		"value": checked, "checked_items": indices, "checked_indices": indices,
+		"checked_labels": labels,
+	}
+	if idx >= 0 && idx < len(w.items) {
+		ev["label"] = rtuiCheckboxGroupLabel(w.items[idx])
+		ev["description"] = rtuiCheckboxGroupDescription(w.items[idx])
+		ev["accessible_label"] = rtuiCheckboxGroupAccessibleLabel(w.items[idx])
+	}
+	for k, v := range rtuiCheckboxGroupStates(w) {
+		if k != "checked_indices" && k != "checked_items" {
+			ev[k] = v
+		}
+	}
+	return ev
+}
+
+func (s *rtuiSession) toggleCheckboxGroupLocked(w *rtuiWidget, idx int) map[string]any {
+	if w == nil || idx < 0 || idx >= len(w.items) || rtuiCheckboxGroupDisabled(w.items[idx]) {
+		return nil
+	}
+	if w.groupChecked == nil {
+		w.groupChecked = map[int]bool{}
+	}
+	w.groupChecked[idx] = !w.groupChecked[idx]
+	if !w.groupChecked[idx] {
+		delete(w.groupChecked, idx)
+	}
+	if m, ok := w.items[idx].(map[string]any); ok {
+		m["checked"] = w.groupChecked[idx]
+		m["indeterminate"] = false
+	}
+	s.renderDirty = true
+	return rtuiCheckboxGroupEvent(w, idx, w.groupChecked[idx])
+}
+
+func rtuiCalendarEventFields(w *rtuiWidget, t time.Time, typ string) map[string]any {
+	date := rtuiFormatDateValue(t)
+	ev := map[string]any{
+		"type": typ, "widget": w.id, "value": date, "date": date,
+		"year": t.Year(), "month": int(t.Month()), "day": t.Day(),
+	}
+	rangeEnd := w.rangeEnd
+	if rangeEnd == "" {
+		rangeEnd = date
+	}
+	startT, endT, hasRange := rtuiCalendarRangeBounds(w)
+	if !hasRange {
+		startT, _ = rtuiParseDateValue(date)
+		endT = startT
+	}
+	ev["range_start"] = rtuiFormatDateValue(startT)
+	ev["range_end"] = rtuiFormatDateValue(endT)
+	ev["range"] = []any{rtuiFormatDateValue(startT), rtuiFormatDateValue(endT)}
+	if w.timezone != "" {
+		ev["timezone"] = w.timezone
+	}
+	return ev
+}
+
+func (s *rtuiSession) calendarBounds(w *rtuiWidget) (time.Time, time.Time, bool, bool) {
+	minT, hasMin := rtuiParseDateValue(w.minDate)
+	maxT, hasMax := rtuiParseDateValue(w.maxDate)
+	return minT, maxT, hasMin, hasMax
+}
+
+func (s *rtuiSession) setCalendarDateLocked(w *rtuiWidget, t time.Time, extendRange bool) map[string]any {
+	minT, maxT, hasMin, hasMax := s.calendarBounds(w)
+	t = rtuiClampDate(t, minT, maxT, hasMin, hasMax)
+	if rtuiCalendarDateDisabled(w, t) {
+		return nil
+	}
+	oldDate := w.dateValue
+	w.dateValue = rtuiFormatDateValue(t)
+	w.calYear, w.calMonth, w.calDay = t.Year(), int(t.Month()), t.Day()
+	if w.rangeSelect {
+		anchor := w.calRangeAnchor
+		if _, ok := rtuiParseDateValue(anchor); !ok {
+			anchor = oldDate
+		}
+		if extendRange {
+			if anchor == "" {
+				anchor = w.dateValue
+			}
+			w.rangeEnd = w.dateValue
+		} else {
+			w.calRangeAnchor = w.dateValue
+			w.rangeEnd = w.dateValue
+		}
+	}
+	s.renderDirty = true
+	return rtuiCalendarEventFields(w, t, "change")
+}
+
+func (s *rtuiSession) handleCalendarKeyLocked(w *rtuiWidget, key, ch string, space bool, shift bool) (map[string]any, bool) {
+	t := rtuiCalendarState(w)
+	orig := t
+	switch key {
+	case "left":
+		t = t.AddDate(0, 0, -1)
+	case "right":
+		t = t.AddDate(0, 0, 1)
+	case "up":
+		t = t.AddDate(0, 0, -7)
+	case "down":
+		t = t.AddDate(0, 0, 7)
+	case "page_up":
+		t = t.AddDate(0, -1, 0)
+	case "page_down":
+		t = t.AddDate(0, 1, 0)
+	case "home":
+		t = time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location())
+	case "end":
+		t = time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, t.Location())
+	case "enter":
+		return rtuiCalendarEventFields(w, t, "activate"), true
+	case "char":
+		if !space || ch != " " {
+			return nil, false
+		}
+		return rtuiCalendarEventFields(w, t, "activate"), true
+	default:
+		if key == "space" {
+			return rtuiCalendarEventFields(w, t, "activate"), true
+		}
+		return nil, false
+	}
+	minT, maxT, hasMin, hasMax := s.calendarBounds(w)
+	t = rtuiClampDate(t, minT, maxT, hasMin, hasMax)
+	if t.Equal(orig) {
+		return nil, true
+	}
+	ev := s.setCalendarDateLocked(w, t, shift)
+	if ev == nil {
+		return nil, true
+	}
+	return ev, true
+}
+
+func rtuiTimePickerParts(w *rtuiWidget) int {
+	parts := 2
+	if w.showSeconds {
+		parts++
+	}
+	if w.hour12 {
+		parts++
+	}
+	return parts
+}
+
+func rtuiTimePickerPeriod(h int) string {
+	if h < 12 {
+		return "AM"
+	}
+	return "PM"
+}
+
+func rtuiTimePickerUTCTime(w *rtuiWidget) string {
+	t := time.Date(2000, 1, 1, w.timeHour, w.timeMinute, w.timeSecond, 0, time.UTC)
+	t = t.Add(-time.Duration(w.timezoneOffset) * time.Minute)
+	return fmt.Sprintf("%02d:%02d:%02d", t.Hour(), t.Minute(), t.Second())
+}
+
+func (s *rtuiSession) handleTimePickerKeyLocked(w *rtuiWidget, key, ch string, space bool) (map[string]any, bool) {
+	if w.timeValue == "" {
+		w.timeValue = rtuiFormatTimeValue(w.timeHour, w.timeMinute, w.timeSecond, w.showSeconds)
+	}
+	parts := rtuiTimePickerParts(w)
+	if w.timePart < 0 || w.timePart >= parts {
+		w.timePart = 0
+	}
+	changed := false
+	step := 0
+	switch key {
+	case "left":
+		w.timePart = (w.timePart - 1 + parts) % parts
+		s.renderDirty = true
+		return rtuiTimePickerEvent(w, "change", false), true
+	case "right":
+		w.timePart = (w.timePart + 1) % parts
+		s.renderDirty = true
+		return rtuiTimePickerEvent(w, "change", false), true
+	case "up":
+		step = 1
+	case "down":
+		step = -1
+	case "page_up":
+		step = 5
+	case "page_down":
+		step = -5
+	case "home":
+		step = -60
+	case "end":
+		step = 60
+	case "enter", "space":
+		return rtuiTimePickerEvent(w, "activate", true), true
+	case "char":
+		if !space || ch != " " {
+			return nil, false
+		}
+		return rtuiTimePickerEvent(w, "activate", true), true
+	default:
+		return nil, false
+	}
+	if step != 0 {
+		periodPart := -1
+		if w.hour12 {
+			periodPart = parts - 1
+		}
+		secondPart := -1
+		if w.showSeconds {
+			secondPart = 2
+		}
+		if w.timePart == 0 {
+			w.timeHour = ((w.timeHour+step)%24 + 24) % 24
+		} else if w.timePart == 1 {
+			w.timeMinute = ((w.timeMinute+step)%60 + 60) % 60
+		} else if secondPart >= 0 && w.timePart == secondPart {
+			w.timeSecond = ((w.timeSecond+step)%60 + 60) % 60
+		} else if periodPart >= 0 && w.timePart == periodPart {
+			if step%2 != 0 {
+				w.timeHour = (w.timeHour + 12) % 24
+			}
+		}
+		changed = true
+	}
+	w.timeValue = rtuiFormatTimeValue(w.timeHour, w.timeMinute, w.timeSecond, w.showSeconds)
+	if changed {
+		s.renderDirty = true
+	}
+	return rtuiTimePickerEvent(w, "change", changed), true
+}
+
+func rtuiTimePickerEvent(w *rtuiWidget, typ string, active bool) map[string]any {
+	value := rtuiFormatTimeValue(w.timeHour, w.timeMinute, w.timeSecond, w.showSeconds)
+	ev := map[string]any{
+		"type": typ, "widget": w.id, "value": value, "time": value,
+		"hour": w.timeHour, "minute": w.timeMinute, "second": w.timeSecond,
+		"part": w.timePart, "active": active,
+	}
+	if w.hour12 {
+		h := w.timeHour % 12
+		if h == 0 {
+			h = 12
+		}
+		ev["hour12"] = true
+		ev["display_hour"] = h
+		ev["period"] = rtuiTimePickerPeriod(w.timeHour)
+	}
+	if w.timezone != "" {
+		ev["timezone"] = w.timezone
+	}
+	if w.timezoneOffset != 0 || w.timezone != "" {
+		ev["offset_minutes"] = w.timezoneOffset
+		ev["utc_time"] = rtuiTimePickerUTCTime(w)
+	}
+	return ev
+}
+
+func (s *rtuiSession) colorPickerChangeEvent(w *rtuiWidget, typ string) map[string]any {
+	r, g, b := rtuiColorWithParts(w.colorValue)
+	return map[string]any{
+		"type": typ, "widget": w.id, "value": rtuiColorHex(w.colorValue),
+		"color": int(w.colorValue), "hex": rtuiColorHex(w.colorValue),
+		"r": r, "g": g, "b": b, "channel": w.colorChannel,
+		"mode": w.pickerMode, "active": typ == "activate",
+	}
+}
+
+func (s *rtuiSession) setColorPickerChannelLocked(w *rtuiWidget, channel, value int) bool {
+	if channel < 0 || channel > 2 {
+		return false
+	}
+	if value < 0 {
+		value = 0
+	}
+	if value > 255 {
+		value = 255
+	}
+	r, g, b := rtuiColorWithParts(w.colorValue)
+	switch channel {
+	case 0:
+		r = value
+	case 1:
+		g = value
+	case 2:
+		b = value
+	}
+	next := rtuiColorRGB(uint8(r), uint8(g), uint8(b))
+	if next == w.colorValue {
+		return false
+	}
+	w.colorValue = next
+	s.renderDirty = true
+	return true
+}
+
+func (s *rtuiSession) handleColorPickerKeyLocked(w *rtuiWidget, key, ch string, space bool) (map[string]any, bool) {
+	changed := false
+	if key == "char" && !space && (ch == "m" || ch == "M") {
+		if w.pickerMode == "rgb" {
+			w.pickerMode = "palette"
+		} else {
+			w.pickerMode = "rgb"
+		}
+		s.renderDirty = true
+		return s.colorPickerChangeEvent(w, "change"), true
+	}
+	switch w.pickerMode {
+	case "rgb":
+		switch key {
+		case "left":
+			w.colorChannel = (w.colorChannel + 2) % 3
+			s.renderDirty = true
+			return s.colorPickerChangeEvent(w, "change"), true
+		case "right":
+			w.colorChannel = (w.colorChannel + 1) % 3
+			s.renderDirty = true
+			return s.colorPickerChangeEvent(w, "change"), true
+		case "up":
+			r, g, b := rtuiColorWithParts(w.colorValue)
+			vals := []int{r, g, b}
+			changed = s.setColorPickerChannelLocked(w, w.colorChannel, vals[w.colorChannel]+1)
+		case "down":
+			r, g, b := rtuiColorWithParts(w.colorValue)
+			vals := []int{r, g, b}
+			changed = s.setColorPickerChannelLocked(w, w.colorChannel, vals[w.colorChannel]-1)
+		case "page_up":
+			r, g, b := rtuiColorWithParts(w.colorValue)
+			vals := []int{r, g, b}
+			changed = s.setColorPickerChannelLocked(w, w.colorChannel, vals[w.colorChannel]+16)
+		case "page_down":
+			r, g, b := rtuiColorWithParts(w.colorValue)
+			vals := []int{r, g, b}
+			changed = s.setColorPickerChannelLocked(w, w.colorChannel, vals[w.colorChannel]-16)
+		case "home":
+			changed = s.setColorPickerChannelLocked(w, w.colorChannel, 0)
+		case "end":
+			changed = s.setColorPickerChannelLocked(w, w.colorChannel, 255)
+		case "enter", "space":
+			return s.colorPickerChangeEvent(w, "activate"), true
+		case "char":
+			if space || ch == " " {
+				return s.colorPickerChangeEvent(w, "activate"), true
+			}
+			if ch == "+" || ch == "=" || ch == "-" || ch == "_" {
+				delta := 1
+				if ch == "-" || ch == "_" {
+					delta = -1
+				}
+				r, g, b := rtuiColorWithParts(w.colorValue)
+				vals := []int{r, g, b}
+				changed = s.setColorPickerChannelLocked(w, w.colorChannel, vals[w.colorChannel]+delta)
+			} else {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	default:
+		palette := rtuiColorPickerPalette(w)
+		if len(palette) == 0 {
+			return nil, false
+		}
+		cols := rtuiColorPickerColumns(w)
+		if cols > len(palette) {
+			cols = len(palette)
+		}
+		if w.selected < 0 || w.selected >= len(palette) {
+			w.selected = 0
+		}
+		idx := w.selected
+		switch key {
+		case "left":
+			idx--
+		case "right":
+			idx++
+		case "up":
+			idx -= cols
+		case "down":
+			idx += cols
+		case "home":
+			idx = 0
+		case "end":
+			idx = len(palette) - 1
+		case "enter", "space":
+			w.colorValue = palette[w.selected]
+			s.renderDirty = true
+			return s.colorPickerChangeEvent(w, "activate"), true
+		case "char":
+			if !space && ch != " " {
+				if ch == "+" || ch == "=" || ch == "-" || ch == "_" {
+					delta := 1
+					if ch == "-" || ch == "_" {
+						delta = -1
+					}
+					r, g, b := rtuiColorWithParts(w.colorValue)
+					changed = s.setColorPickerChannelLocked(w, w.colorChannel, []int{r, g, b}[w.colorChannel]+delta)
+					break
+				}
+				return nil, false
+			}
+			w.colorValue = palette[w.selected]
+			s.renderDirty = true
+			return s.colorPickerChangeEvent(w, "activate"), true
+		default:
+			return nil, false
+		}
+		if idx < 0 {
+			idx = len(palette) - 1
+		}
+		if idx >= len(palette) {
+			idx = 0
+		}
+		if idx != w.selected {
+			w.selected = idx
+			s.renderDirty = true
+		}
+		if key == "enter" || key == "space" {
+			w.colorValue = palette[w.selected]
+			return s.colorPickerChangeEvent(w, "activate"), true
+		}
+		return s.colorPickerChangeEvent(w, "change"), true
+	}
+	if changed {
+		return s.colorPickerChangeEvent(w, "change"), true
+	}
+	return nil, true
+}
+
+func (r *rtuiRenderer) drawSwitchWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	style := theme.widgetInteractiveStyle(r, w)
+	glyph := theme.glyphs["switch_off"]
+	if w.checked {
+		glyph = theme.glyphs["switch_on"]
+	}
+	if glyph == "" {
+		if w.checked {
+			glyph = "●"
+		} else {
+			glyph = "○"
+		}
+	}
+	line := "[" + glyph + "]"
+	if w.text != "" {
+		line += " " + w.text
+	}
+	r.putStyledTextClip(content.y, content.x, line, style, content.x, content.y, content.w, content.h)
+}
+
+func (r *rtuiRenderer) drawCheckboxGroupWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 || len(w.items) == 0 {
+		return
+	}
+	offset := rtuiListOffset(w, content.h)
+	checkedGlyph := theme.glyphs["checkbox_checked"]
+	if checkedGlyph == "" {
+		checkedGlyph = "[x]"
+	}
+	uncheckedGlyph := theme.glyphs["checkbox_unchecked"]
+	if uncheckedGlyph == "" {
+		uncheckedGlyph = "[ ]"
+	}
+	mixedGlyph := theme.glyphs["checkbox_mixed"]
+	if mixedGlyph == "" {
+		mixedGlyph = "[-]"
+	}
+	for row := 0; row < content.h && offset+row < len(w.items); row++ {
+		idx := offset + row
+		item := w.items[idx]
+		glyph := uncheckedGlyph
+		if rtuiCheckboxGroupIndeterminate(item) {
+			glyph = mixedGlyph
+		} else if w.groupChecked != nil && w.groupChecked[idx] {
+			glyph = checkedGlyph
+		}
+		role := w.styleRole
+		if rtuiCheckboxGroupDisabled(item) {
+			role = "disabled"
+		} else if idx == w.selected {
+			role = r.selectionStyleRole(w)
+		}
+		style := theme.widgetStyle(w, role)
+		line := glyph + " " + rtuiCheckboxGroupLabel(item)
+		if desc := rtuiCheckboxGroupDescription(item); desc != "" {
+			descLine := "  " + desc
+			remain := content.w - rtuiLineDisplayWidth(line)
+			if remain > rtuiLineDisplayWidth(descLine) {
+				r.putStyledTextClip(content.y+row, content.x, line, style, content.x, content.y+row, content.w, 1)
+				descStyle := theme.widgetStyle(w, "muted")
+				if !w.enabled {
+					descStyle = theme.widgetStyle(w, "disabled")
+				}
+				r.putStyledTextClip(content.y+row, content.x+rtuiLineDisplayWidth(line), descLine, descStyle, content.x, content.y+row, content.w, 1)
+				continue
+			}
+		}
+		r.putStyledTextClip(content.y+row, content.x, line, style, content.x, content.y+row, content.w, 1)
+	}
+}
+
+func (r *rtuiRenderer) drawDateTimePickerWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	full := w.contentRect(theme)
+	if full.w <= 0 || full.h <= 0 {
+		return
+	}
+	if full.h == 1 {
+		tw := *w
+		tw.rect = rtuiRect{x: full.x, y: full.y, w: full.w, h: 1}
+		tw.padding = rtuiPadding{}
+		tw.border = "none"
+		tw.kind = "time_picker"
+		if !w.dateTimeTime && w.id == r.focusID {
+			tw.timePart = -1
+		}
+		r.drawTimePickerWidget(&tw, theme, clip)
+		return
+	}
+	cw := *w
+	cw.rect = rtuiRect{x: full.x, y: full.y, w: full.w, h: full.h - 1}
+	cw.padding = rtuiPadding{}
+	cw.border = "none"
+	cw.kind = "calendar"
+	r.drawCalendarWidget(&cw, theme, clip)
+	tw := *w
+	tw.rect = rtuiRect{x: full.x, y: full.y + full.h - 1, w: full.w, h: 1}
+	tw.padding = rtuiPadding{}
+	tw.border = "none"
+	tw.kind = "time_picker"
+	if !w.dateTimeTime && w.id == r.focusID {
+		tw.timePart = -1
+	}
+	r.drawTimePickerWidget(&tw, theme, clip)
+}
+
+func rtuiDateTimeEvent(w *rtuiWidget, ev map[string]any) map[string]any {
+	if w == nil || ev == nil {
+		return ev
+	}
+	date := w.dateValue
+	if date == "" {
+		date = rtuiFormatDateValue(rtuiCalendarState(w))
+	}
+	timeValue := rtuiFormatTimeValue(w.timeHour, w.timeMinute, w.timeSecond, w.showSeconds)
+	ev["date"] = date
+	ev["time"] = timeValue
+	ev["datetime"] = date + "T" + timeValue
+	if w.timezone != "" {
+		ev["timezone"] = w.timezone
+	}
+	if w.timezoneOffset != 0 || w.timezone != "" {
+		ev["offset_minutes"] = w.timezoneOffset
+	}
+	return ev
+}
+
+func rtuiTimePickerPartAt(w *rtuiWidget, x int, content rtuiRect) int {
+	rel := x - content.x
+	part := 0
+	if rel >= 3 {
+		part = 1
+	}
+	if w.showSeconds && rel >= 6 {
+		part = 2
+	}
+	if w.hour12 {
+		parts := rtuiTimePickerParts(w)
+		periodStart := 6
+		if w.showSeconds {
+			periodStart = 9
+		}
+		if rel >= periodStart {
+			part = parts - 1
+		}
+	}
+	parts := rtuiTimePickerParts(w)
+	if part >= parts {
+		part = parts - 1
+	}
+	return part
+}
+
+func rtuiCalendarWeekdays(weekStart int) []string {
+	sun := []string{"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"}
+	if weekStart == 0 {
+		return sun
+	}
+	out := make([]string, 0, 7)
+	for i := 1; i < 7; i++ {
+		out = append(out, sun[i])
+	}
+	out = append(out, sun[0])
+	return out
+}
+
+func (r *rtuiRenderer) drawCalendarWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	t := rtuiCalendarState(w)
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	titleStyle := theme.widgetStyle(w, "accent")
+	mutedStyle := theme.widgetStyle(w, "muted")
+	if !w.enabled {
+		titleStyle = theme.widgetStyle(w, "disabled")
+		mutedStyle = titleStyle
+	}
+	header := fmt.Sprintf("%04d-%02d %s", t.Year(), int(t.Month()), rtuiCalendarMonthName(w, int(t.Month())))
+	r.putStyledTextClip(content.y, content.x, header, titleStyle, content.x, content.y, content.w, content.h)
+	y := content.y + 1
+	if y >= content.y+content.h {
+		return
+	}
+	weekdays := rtuiCalendarWeekdayLabels(w)
+	var wdLine strings.Builder
+	for _, wd := range weekdays {
+		wdLine.WriteString(fmt.Sprintf("%3s", rtuiEllipsisText(wd, 3)))
+	}
+	r.putStyledTextClip(y, content.x, wdLine.String(), mutedStyle, content.x, y, content.w, 1)
+	y++
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location())
+	weekday := int(first.Weekday())
+	offset := (weekday - w.weekStart + 7) % 7
+	daysInMonth := time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, t.Location()).Day()
+	today := time.Now()
+	selected := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+	rangeStart, rangeEnd, hasRange := rtuiCalendarRangeBounds(w)
+	for row := 0; row < 6 && y+row < content.y+content.h; row++ {
+		for col := 0; col < 7; col++ {
+			cellIndex := row*7 + col - offset
+			if cellIndex < 0 || cellIndex >= daysInMonth {
+				continue
+			}
+			day := cellIndex + 1
+			dayT := time.Date(t.Year(), t.Month(), day, 0, 0, 0, 0, t.Location())
+			role := baseRole
+			disabled := rtuiCalendarDateDisabled(w, dayT)
+			if disabled {
+				role = "disabled"
+			} else if dayT.Equal(selected) {
+				role = r.selectionStyleRole(w)
+			} else if hasRange && !dayT.Before(rangeStart) && !dayT.After(rangeEnd) {
+				role = "selected"
+			} else if rtuiCalendarDateMarked(w, dayT) {
+				role = w.markedRole
+			} else if dayT.Year() == today.Year() && dayT.Month() == today.Month() && dayT.Day() == today.Day() {
+				role = "accent"
+			}
+			style := theme.widgetStyle(w, role)
+			text := fmt.Sprintf("%3d", day)
+			if disabled && style.attr&rtuiAttrDim == 0 && !theme.hasStyleRole("disabled") {
+				style.attr |= rtuiAttrDim
+			}
+			r.putStyledTextClip(y+row, content.x+col*3, text, style, content.x, content.y, content.w, content.h)
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawTimePickerWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	baseStyle := theme.widgetStyle(w, w.styleRole)
+	if !w.enabled {
+		baseStyle = theme.widgetStyle(w, "disabled")
+	}
+	focusStyle := theme.widgetStyle(w, "focused")
+	h, m, sec := w.timeHour, w.timeMinute, w.timeSecond
+	if h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 59 {
+		h, m, sec = 0, 0, 0
+	}
+	displayHour := h
+	period := ""
+	if w.hour12 {
+		displayHour = h % 12
+		if displayHour == 0 {
+			displayHour = 12
+		}
+		if h < 12 {
+			period = "AM"
+		} else {
+			period = "PM"
+		}
+	}
+	parts := []string{fmt.Sprintf("%02d", displayHour), fmt.Sprintf("%02d", m)}
+	if w.showSeconds {
+		parts = append(parts, fmt.Sprintf("%02d", sec))
+	}
+	if w.hour12 {
+		parts = append(parts, period)
+	}
+	x := content.x
+	y := content.y
+	for i, part := range parts {
+		style := baseStyle
+		if i == w.timePart && w.id == r.focusID && w.enabled {
+			style = focusStyle
+		}
+		r.putStyledTextClip(y, x, part, style, content.x, content.y, content.w, content.h)
+		x += len(part)
+		if i < len(parts)-1 {
+			sep := ":"
+			if w.hour12 && i == len(parts)-2 {
+				sep = " "
+			}
+			r.putStyledTextClip(y, x, sep, baseStyle, content.x, content.y, content.w, content.h)
+			x += len(sep)
+		}
+	}
+	if w.timezone != "" {
+		r.putStyledTextClip(y, x, " "+w.timezone, baseStyle, content.x, content.y, content.w, content.h)
+	}
+}
+
+func (r *rtuiRenderer) drawColorPickerWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	baseStyle := theme.widgetStyle(w, baseRole)
+	swatchGlyph := theme.glyphs["color_swatch"]
+	if swatchGlyph == "" || rtuiLineDisplayWidth(swatchGlyph) != 2 {
+		swatchGlyph = "██"
+	}
+	selectionGlyph := theme.glyphs["color_selected"]
+	if selectionGlyph == "" {
+		selectionGlyph = "›"
+	}
+	selectedStyle := theme.widgetStyle(w, r.selectionStyleRole(w))
+	palette := rtuiColorPickerPalette(w)
+	cols := rtuiColorPickerColumns(w)
+	if cols > len(palette) && len(palette) > 0 {
+		cols = len(palette)
+	}
+	if cols < 1 {
+		cols = 1
+	}
+	y := content.y
+	if w.pickerMode == "palette" {
+		sel := w.selected
+		if sel < 0 || sel >= len(palette) {
+			sel = 0
+		}
+		rows := (len(palette) + cols - 1) / cols
+		for row := 0; row < rows && y+row < content.y+content.h; row++ {
+			x := content.x
+			for col := 0; col < cols; col++ {
+				idx := row*cols + col
+				if idx >= len(palette) {
+					break
+				}
+				if x+2 > content.x+content.w {
+					break
+				}
+				if idx == sel {
+					r.putStyledTextClip(y+row, x, selectionGlyph, selectedStyle, content.x, content.y+row, content.w, 1)
+					x += 1
+				} else {
+					x += 1
+				}
+				style := theme.widgetStyle(w, baseRole)
+				style.fg = rtuiQuantizeColor(palette[idx], theme.colorMode)
+				if idx == sel && w.id == r.focusID && w.enabled {
+					focus := theme.widgetStyle(w, "focused")
+					style.bg = focus.bg
+					style.attr |= rtuiAttrBold
+				}
+				if x+2 <= content.x+content.w {
+					r.putStyledTextClip(y+row, x, swatchGlyph, style, content.x, content.y+row, content.w, 1)
+				}
+				x += 2
+			}
+		}
+		y += rows
+	}
+	if y < content.y+content.h {
+		previewStyle := baseStyle
+		previewStyle.bg = rtuiQuantizeColor(w.colorValue, theme.colorMode)
+		previewStyle.fg = theme.widgetStyle(w, "base").fg
+		if previewStyle.bg == 0 {
+			previewStyle.attr |= rtuiAttrReverse
+		}
+		label := " " + rtuiColorHex(w.colorValue) + " "
+		r.putStyledTextClip(y, content.x, label, previewStyle, content.x, y, content.w, 1)
+		if content.w > rtuiLineDisplayWidth(label)+1 {
+			mode := "palette"
+			if w.pickerMode == "rgb" {
+				mode = "rgb"
+			}
+			r.putStyledTextClip(y, content.x+rtuiLineDisplayWidth(label)+1, mode, baseStyle, content.x, y, content.w, 1)
+		}
+		y++
+	}
+	if y < content.y+content.h {
+		cr, cg, cb := rtuiColorWithParts(w.colorValue)
+		channels := []string{fmt.Sprintf("R:%03d", cr), fmt.Sprintf("G:%03d", cg), fmt.Sprintf("B:%03d", cb)}
+		x := content.x
+		for i, part := range channels {
+			style := baseStyle
+			if w.pickerMode == "rgb" && i == w.colorChannel && w.id == r.focusID && w.enabled {
+				style = theme.widgetStyle(w, "focused")
+			}
+			r.putStyledTextClip(y, x, part, style, content.x, y, content.w, 1)
+			x += rtuiLineDisplayWidth(part)
+			if i < len(channels)-1 {
+				r.putStyledTextClip(y, x, " ", baseStyle, content.x, y, content.w, 1)
+				x++
+			}
+		}
+	}
 }
 
 func rtuiListOffset(w *rtuiWidget, height int) int {
@@ -530,6 +1402,61 @@ func (s *rtuiSession) handleKeyEventLocked(ev map[string]any) map[string]any {
 		return s.handleMenubarKeyLocked(active, ev)
 	}
 	key, _ := ev["key"].(string)
+	if key == "escape" {
+		s.hideTooltipLocked()
+	}
+	if key == "escape" && (s.itemDragArmed || s.itemDragActive) {
+		active := s.itemDragActive
+		sourceID := s.itemDragSourceID
+		evOut := s.dragTargetEventLocked("drag_end", 0, -1, nil, "", rtuiRect{}, 0, 0)
+		if evOut == nil {
+			evOut = map[string]any{"type": "drag_end", "source": sourceID}
+		}
+		evOut["type"] = "drag_end"
+		evOut["source"] = sourceID
+		evOut["dropped"] = false
+		evOut["cancelled"] = active
+		s.clearItemDragLocked()
+		s.renderDirty = true
+		return evOut
+	}
+	if key == "escape" && s.scrollDragActive {
+		widgetID := s.scrollDragWidgetID
+		if info, ok := rtuiScrollbarForWidget(s.widgets[widgetID], s.theme); ok {
+			s.setScrollbarOffsetLocked(info, s.scrollDragStartOff)
+		}
+		s.scrollDragActive = false
+		s.scrollDragWidgetID = 0
+		s.renderDirty = true
+		return map[string]any{"type": "scroll_end", "widget": widgetID, "scroll": s.scrollDragStartOff, "cancelled": true}
+	}
+	if key == "escape" && len(s.layoutSnapshot) > 0 && (s.moveWidgetID != 0 || s.moveChildID != 0 || s.resizeWidgetID != 0) {
+		op := s.snapshotOp
+		areaID := s.moveWidgetID
+		childID := s.moveChildID
+		resizeID := s.resizeWidgetID
+		floatID := s.resizeFloatPanelID
+		edge := s.resizeFloatEdge
+		s.restoreLayoutSnapshotLocked()
+		s.clearMoveStateLocked()
+		s.resizeWidgetID = 0
+		s.resizeBase = nil
+		s.resizeTileAxis = ""
+		s.resizeTileRow = 0
+		s.resizeFloatPanelID = 0
+		s.resizeFloatEdge = ""
+		s.renderDirty = true
+		if op == "move" {
+			return map[string]any{
+				"type": "move_end", "widget": areaID, "from_widget": areaID, "child": childID,
+				"cancelled": true, "moved": false,
+			}
+		}
+		return map[string]any{
+			"type": "resize_end", "widget": resizeID, "floating": floatID != 0,
+			"edge": edge, "cancelled": true,
+		}
+	}
 	if key == "escape" && s.tableResizeWidgetID != 0 {
 		w, ok := s.widgets[s.tableResizeWidgetID]
 		col := s.tableResizeColumn
@@ -591,11 +1518,63 @@ func (s *rtuiSession) handleKeyEventLocked(ev map[string]any) map[string]any {
 			s.renderDirty = true
 			return rtuiActivateEvent(w)
 		}
-	case "checkbox":
+	case "checkbox", "switch":
 		if key == "enter" || space {
-			w.checked = !w.checked
+			return s.toggleCheckboxLocked(w)
+		}
+	case "checkbox_group":
+		content := w.contentRect(s.theme)
+		page := content.h
+		if page < 1 {
+			page = 1
+		}
+		if idx, moved := rtuiSelectionMove(w, key, page); moved {
+			w.selected = idx
 			s.renderDirty = true
-			return rtuiChangeEvent(w)
+			return rtuiSelectEvent(w)
+		}
+		if key == "enter" || space {
+			if ev := s.toggleCheckboxGroupLocked(w, w.selected); ev != nil {
+				return ev
+			}
+		}
+	case "calendar":
+		shift, _ := ev["shift"].(bool)
+		if res, handled := s.handleCalendarKeyLocked(w, key, ch, space, shift); handled {
+			if res != nil {
+				return res
+			}
+			return ev
+		}
+	case "datetime_picker":
+		if key == "char" && !space && (ch == "t" || ch == "T") {
+			w.dateTimeTime = !w.dateTimeTime
+			s.renderDirty = true
+			return ev
+		}
+		shift, _ := ev["shift"].(bool)
+		if w.dateTimeTime {
+			if res, handled := s.handleTimePickerKeyLocked(w, key, ch, space); handled {
+				return rtuiDateTimeEvent(w, res)
+			}
+		} else {
+			if res, handled := s.handleCalendarKeyLocked(w, key, ch, space, shift); handled {
+				if res == nil {
+					return ev
+				}
+				return rtuiDateTimeEvent(w, res)
+			}
+		}
+	case "time_picker":
+		if res, handled := s.handleTimePickerKeyLocked(w, key, ch, space); handled {
+			return res
+		}
+	case "color_picker":
+		if res, handled := s.handleColorPickerKeyLocked(w, key, ch, space); handled {
+			if res != nil {
+				return res
+			}
+			return ev
 		}
 	case "radio_group", "select_list":
 		content := w.contentRect(s.theme)
@@ -1869,6 +2848,1107 @@ func rtuiReorderVisibleChild(w *rtuiWidget, moved *rtuiWidget, targetVisible int
 	return true
 }
 
+func (s *rtuiSession) clearItemDragLocked() {
+	s.itemDragArmed = false
+	s.itemDragActive = false
+	s.itemDragSourceID = 0
+	s.itemDragSourceIndex = -1
+	s.itemDragType = ""
+	s.itemDragBase = nil
+	s.itemDragTargetID = 0
+	s.itemDragTargetIdx = -1
+	s.itemDragTargetItem = nil
+	s.itemDragZone = ""
+	s.itemDragSourceRect = rtuiRect{}
+	s.itemDragTargetRect = rtuiRect{}
+}
+
+func (s *rtuiSession) dragSourceWidgetLocked(hit *rtuiWidget) *rtuiWidget {
+	for p := hit; p != nil && p != s.root; p = p.parent {
+		if p.draggable && p.enabled && !p.hidden {
+			return p
+		}
+	}
+	return nil
+}
+
+func (s *rtuiSession) dragSourceInfoLocked(w *rtuiWidget, x, y int) (int, any, any, map[string]any, string, bool) {
+	if w == nil {
+		return -1, nil, nil, nil, "", false
+	}
+	idx := -1
+	var item any
+	var value any
+	extra := map[string]any{}
+	switch w.kind {
+	case "table":
+		content := w.contentRect(s.theme)
+		if y == content.y {
+			return -1, nil, nil, nil, "", false
+		}
+		idx = rtuiTableRowAt(w, content, y)
+		if idx < 0 {
+			return -1, nil, nil, nil, "", false
+		}
+		if w.tree {
+			rows := rtuiTableVisibleRows(w)
+			if idx < len(rows) {
+				item = rows[idx].row
+				value = rows[idx].cells
+				extra["values"] = rows[idx].cells
+				extra["depth"] = rows[idx].depth
+			}
+		} else if idx < len(w.rows) {
+			item = w.rows[idx]
+			value = rtuiTableRowCells(item)
+			extra["values"] = value
+			extra["row"] = idx
+			if w.multiSelect {
+				selected := rtuiTableSelectedRowIndices(w)
+				if len(selected) > 1 {
+					items := make([]any, 0, len(selected))
+					valuesList := make([]any, 0, len(selected))
+					indices := make([]any, 0, len(selected))
+					for _, ri := range selected {
+						if ri < 0 || ri >= len(w.rows) {
+							continue
+						}
+						items = append(items, w.rows[ri])
+						valuesList = append(valuesList, rtuiTableRowCells(w.rows[ri]))
+						indices = append(indices, ri)
+					}
+					if len(items) > 1 {
+						extra["items"] = items
+						extra["values"] = valuesList
+						extra["indices"] = indices
+						extra["count"] = len(items)
+					}
+				}
+			}
+		}
+	case "tree":
+		content := w.contentRect(s.theme)
+		idx = rtuiTreeRowAt(w, content, y)
+		if idx < 0 {
+			return -1, nil, nil, nil, "", false
+		}
+		nodes := rtuiTreeVisibleNodes(w.items)
+		if idx < len(nodes) {
+			item = nodes[idx].node
+			value = nodes[idx].text
+			extra["text"] = nodes[idx].text
+			extra["depth"] = nodes[idx].depth
+		}
+	case "radio_group", "select_list":
+		idx = s.itemAtLocked(w, x, y)
+		if idx < 0 || idx >= len(w.items) {
+			return -1, nil, nil, nil, "", false
+		}
+		item = w.items[idx]
+		value = item
+	case "checkbox_group":
+		content := w.contentRect(s.theme)
+		idx = rtuiListOffset(w, content.h) + (y - content.y)
+		if idx < 0 || idx >= len(w.items) {
+			return -1, nil, nil, nil, "", false
+		}
+		item = w.items[idx]
+		value = rtuiCheckboxGroupLabel(item)
+	case "file_selector":
+		content := w.contentRect(s.theme)
+		idx = rtuiStage7FileRowAt(w, content, y)
+		if idx < 0 || idx >= len(w.items) {
+			return -1, nil, nil, nil, "", false
+		}
+		item = w.items[idx]
+		name := fmt.Sprint(item)
+		if name != ".." && !strings.HasSuffix(name, "/") {
+			value = filepath.Join(w.path, name)
+			extra["path"] = value
+			extra["name"] = name
+		} else {
+			value = name
+		}
+	case "fuzzy_selector", "command_palette":
+		content := w.contentRect(s.theme)
+		if y <= content.y {
+			return -1, nil, nil, nil, "", false
+		}
+		filtered := rtuiFuzzyFiltered(w)
+		listH := content.h - 1
+		if listH < 1 {
+			listH = 1
+		}
+		offset := 0
+		if len(filtered) > listH && w.selected >= listH {
+			offset = w.selected - listH + 1
+		}
+		idx = offset + (y - content.y - 1)
+		if idx < 0 || idx >= len(filtered) {
+			return -1, nil, nil, nil, "", false
+		}
+		item = filtered[idx]
+		value = rtuiStage7ItemLabel(item)
+	case "menu", "dropdown":
+		idx = rtuiMenuItemAt(s, w, x, y)
+		if idx < 0 || idx >= len(w.items) {
+			return -1, nil, nil, nil, "", false
+		}
+		item = w.items[idx]
+		value = rtuiStage7ItemLabel(item)
+	default:
+		value = w.dragData
+		if value == nil {
+			if w.text != "" {
+				value = w.text
+			} else if w.title != "" {
+				value = w.title
+			} else {
+				value = w.kind
+			}
+		}
+		item = value
+	}
+	if m, ok := item.(map[string]any); ok {
+		if raw, exists := m["draggable"]; exists {
+			if b, ok := raw.(bool); ok && !b {
+				return -1, nil, nil, nil, "", false
+			}
+		}
+		if raw, exists := m["drag_data"]; exists {
+			value = raw
+		}
+	}
+	dragType := w.dragType
+	if dragType == "" {
+		dragType = w.kind
+	}
+	if m, ok := item.(map[string]any); ok {
+		if raw, exists := m["drag_type"]; exists {
+			if s, ok := raw.(string); ok && s != "" {
+				dragType = s
+			}
+		}
+	}
+	return idx, item, value, extra, dragType, true
+}
+
+func (s *rtuiSession) dragItemRectLocked(w *rtuiWidget, idx int) rtuiRect {
+	if w == nil {
+		return rtuiRect{}
+	}
+	content := w.contentRect(s.theme)
+	switch w.kind {
+	case "table":
+		if idx < 0 {
+			return w.rect
+		}
+		offset, _, _ := rtuiTableVisible(w, content.h)
+		row := content.y + rtuiTableHeaderRows(w) + (idx - offset)
+		return rtuiRect{x: content.x, y: row, w: content.w, h: 1}
+	case "tree":
+		if idx < 0 {
+			return w.rect
+		}
+		offset := rtuiTreeOffset(w, content.h)
+		return rtuiRect{x: content.x, y: content.y + idx - offset, w: content.w, h: 1}
+	case "radio_group", "select_list", "checkbox_group":
+		if idx < 0 {
+			return w.rect
+		}
+		offset := rtuiListOffset(w, content.h)
+		return rtuiRect{x: content.x, y: content.y + idx - offset, w: content.w, h: 1}
+	case "file_selector":
+		if idx < 0 {
+			return w.rect
+		}
+		offset := 0
+		if len(w.items) > content.h && w.selected >= content.h {
+			offset = w.selected - content.h + 1
+		}
+		return rtuiRect{x: content.x, y: content.y + idx - offset, w: content.w, h: 1}
+	case "fuzzy_selector", "command_palette":
+		if idx < 0 {
+			return w.rect
+		}
+		filtered := rtuiFuzzyFiltered(w)
+		listH := content.h - 1
+		if listH < 1 {
+			listH = 1
+		}
+		offset := 0
+		if len(filtered) > listH && w.selected >= listH {
+			offset = w.selected - listH + 1
+		}
+		return rtuiRect{x: content.x, y: content.y + 1 + idx - offset, w: content.w, h: 1}
+	}
+	return w.rect
+}
+
+func (s *rtuiSession) armItemDragLocked(hit *rtuiWidget, x, y int) {
+	s.clearItemDragLocked()
+	if hit == nil {
+		return
+	}
+	src := s.dragSourceWidgetLocked(hit)
+	if src == nil {
+		return
+	}
+	idx, item, value, extra, dtype, ok := s.dragSourceInfoLocked(src, x, y)
+	if !ok {
+		return
+	}
+	base := map[string]any{
+		"source": src.id, "source_widget": src.id,
+		"source_index": idx, "index": idx,
+		"item": item, "value": value, "drag_type": dtype,
+	}
+	for k, v := range extra {
+		base[k] = v
+	}
+	s.itemDragArmed = true
+	s.itemDragActive = false
+	s.itemDragSourceID = src.id
+	s.itemDragSourceIndex = idx
+	s.itemDragStartX = x
+	s.itemDragStartY = y
+	s.itemDragType = dtype
+	s.itemDragBase = base
+}
+
+func (s *rtuiSession) targetItemAtLocked(w *rtuiWidget, x, y int) (int, any, rtuiRect, bool) {
+	idx := -1
+	var item any
+	rect := w.rect
+	switch w.kind {
+	case "table":
+		content := w.contentRect(s.theme)
+		idx = rtuiTableRowAt(w, content, y)
+		if idx >= 0 {
+			if w.tree {
+				rows := rtuiTableVisibleRows(w)
+				if idx < len(rows) {
+					item = rows[idx].row
+				}
+			} else if idx < len(w.rows) {
+				item = w.rows[idx]
+			}
+			rect = s.dragItemRectLocked(w, idx)
+		}
+	case "tree":
+		content := w.contentRect(s.theme)
+		idx = rtuiTreeRowAt(w, content, y)
+		if idx >= 0 {
+			nodes := rtuiTreeVisibleNodes(w.items)
+			if idx < len(nodes) {
+				item = nodes[idx].node
+			}
+			rect = s.dragItemRectLocked(w, idx)
+		}
+	case "radio_group", "select_list":
+		idx = s.itemAtLocked(w, x, y)
+		if idx >= 0 && idx < len(w.items) {
+			item = w.items[idx]
+			rect = s.dragItemRectLocked(w, idx)
+		}
+	case "checkbox_group":
+		content := w.contentRect(s.theme)
+		idx = rtuiListOffset(w, content.h) + (y - content.y)
+		if idx >= 0 && idx < len(w.items) {
+			item = w.items[idx]
+			rect = s.dragItemRectLocked(w, idx)
+		}
+	case "file_selector":
+		content := w.contentRect(s.theme)
+		idx = rtuiStage7FileRowAt(w, content, y)
+		if idx >= 0 && idx < len(w.items) {
+			item = w.items[idx]
+			rect = s.dragItemRectLocked(w, idx)
+		}
+	case "fuzzy_selector", "command_palette":
+		content := w.contentRect(s.theme)
+		if y > content.y {
+			filtered := rtuiFuzzyFiltered(w)
+			listH := content.h - 1
+			if listH < 1 {
+				listH = 1
+			}
+			offset := 0
+			if len(filtered) > listH && w.selected >= listH {
+				offset = w.selected - listH + 1
+			}
+			idx = offset + (y - content.y - 1)
+			if idx >= 0 && idx < len(filtered) {
+				item = filtered[idx]
+				rect = s.dragItemRectLocked(w, idx)
+			}
+		}
+	}
+	return idx, item, rect, idx >= 0
+}
+
+func (s *rtuiSession) dragTypesAccept(w *rtuiWidget, dragType string) bool {
+	if w == nil || len(w.dropTypes) == 0 {
+		return true
+	}
+	for _, t := range w.dropTypes {
+		if t == dragType || t == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *rtuiSession) dragFilterAccept(w *rtuiWidget, payload map[string]any) bool {
+	if w == nil || len(w.dropFilter) == 0 {
+		return true
+	}
+	value := payload["value"]
+	asMap := func(v any) map[string]any {
+		if m, ok := v.(map[string]any); ok {
+			return m
+		}
+		return nil
+	}
+	payloadMap := asMap(value)
+	if payloadMap == nil {
+		payloadMap = asMap(payload["item"])
+	}
+	text := ""
+	switch v := value.(type) {
+	case string:
+		text = v
+	case map[string]any, []any:
+	default:
+		if value != nil {
+			text = fmt.Sprint(value)
+		}
+	}
+	itemCount := 1
+	if count, ok := rtuiIntFromAny(payload["count"]); ok && count > 0 {
+		itemCount = count
+	} else if arr, ok := value.([]any); ok {
+		itemCount = len(arr)
+	}
+	if f := w.dropFilter; f != nil {
+		if raw, ok := f["prefix"]; ok {
+			prefix := fmt.Sprint(raw)
+			if !strings.HasPrefix(text, prefix) {
+				return false
+			}
+		}
+		if raw, ok := f["contains"]; ok {
+			needle := fmt.Sprint(raw)
+			if !strings.Contains(text, needle) {
+				return false
+			}
+		}
+		if raw, ok := f["min_items"]; ok {
+			if minItems, ok := rtuiIntFromAny(raw); ok && itemCount < minItems {
+				return false
+			}
+		}
+		if raw, ok := f["max_items"]; ok {
+			if maxItems, ok := rtuiIntFromAny(raw); ok && itemCount > maxItems {
+				return false
+			}
+		}
+		if raw, ok := f["keys"]; ok {
+			keys, err := rtuiParseAnyArray(raw, "drop_filter.keys")
+			if err != nil {
+				return false
+			}
+			for _, keyRaw := range keys {
+				key := fmt.Sprint(keyRaw)
+				if payloadMap == nil {
+					return false
+				}
+				if _, exists := payloadMap[key]; !exists {
+					if m, ok := payload[key].(map[string]any); !ok || m == nil {
+						return false
+					} else if _, exists := m[key]; !exists {
+						return false
+					}
+				}
+			}
+		}
+		if raw, ok := f["match"]; ok {
+			matchMap, ok := raw.(map[string]any)
+			if !ok {
+				return false
+			}
+			for key, want := range matchMap {
+				var got any
+				found := false
+				if payloadMap != nil {
+					got, found = payloadMap[key]
+				}
+				if !found {
+					if top, ok := payload[key]; ok {
+						got, found = top, true
+					}
+				}
+				if !found || fmt.Sprint(got) != fmt.Sprint(want) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (s *rtuiSession) dropTargetAtLocked(x, y int, dragType string, payload map[string]any) (*rtuiWidget, int, any, string, rtuiRect, bool) {
+	if s.root == nil {
+		return nil, -1, nil, "", rtuiRect{}, false
+	}
+	rootW := s.root
+	if modal := s.activeModalLocked(); modal != nil {
+		rootW = modal
+	}
+	hit := s.atPointLocked(rootW, x, y)
+	if hit == nil {
+		return nil, -1, nil, "", rtuiRect{}, false
+	}
+	for p := hit; p != nil && p != s.root; p = p.parent {
+		if !p.droppable || !p.enabled || p.hidden {
+			continue
+		}
+		if !s.dragTypesAccept(p, dragType) {
+			continue
+		}
+		if !s.dragFilterAccept(p, payload) {
+			continue
+		}
+		idx, item, rect, onItem := s.targetItemAtLocked(p, x, y)
+		if !onItem {
+			idx = -1
+			item = nil
+			rect = p.rect
+		}
+		return p, idx, item, "inside", rect, true
+	}
+	return nil, -1, nil, "", rtuiRect{}, false
+}
+
+func (s *rtuiSession) autoScrollDragLocked(x, y int) bool {
+	hit := s.widgetAtLocked(x, y)
+	for w := hit; w != nil && w != s.root; w = w.parent {
+		content := w.contentRect(s.theme)
+		if x < content.x || x >= content.x+content.w || y < content.y-1 || y > content.y+content.h {
+			continue
+		}
+		switch w.kind {
+		case "table":
+			info, ok := rtuiScrollbarForWidget(w, s.theme)
+			if !ok {
+				continue
+			}
+			delta := 0
+			bodyTop := content.y + rtuiTableHeaderRows(w)
+			if y <= bodyTop {
+				delta = -1
+			} else if y >= content.y+content.h-1 {
+				delta = 1
+			}
+			if delta != 0 && s.setScrollbarOffsetLocked(info, info.offset+delta) {
+				return true
+			}
+		case "scroll_view", "panel_area":
+			if w.scrollMax <= 0 {
+				continue
+			}
+			delta := 0
+			if y <= content.y {
+				delta = -1
+			} else if y >= content.y+content.h-1 {
+				delta = 1
+			}
+			if delta != 0 && s.adjustScrollViewLocked(w, delta) {
+				return true
+			}
+		case "log_view", "markdown":
+			delta := 0
+			if y <= content.y {
+				delta = -1
+			} else if y >= content.y+content.h-1 {
+				delta = 1
+			}
+			if delta == 0 {
+				continue
+			}
+			if w.kind == "log_view" {
+				if _, ok := s.handleLogScrollLocked(w, delta, false); ok {
+					return true
+				}
+			} else {
+				if _, ok := s.handleMarkdownScrollLocked(w, delta, false); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *rtuiSession) dragTargetEventLocked(typ string, targetID int, targetIdx int, item any, zone string, rect rtuiRect, x, y int) map[string]any {
+	ev := map[string]any{}
+	for k, v := range s.itemDragBase {
+		ev[k] = v
+	}
+	ev["type"] = typ
+	ev["target"] = targetID
+	ev["target_widget"] = targetID
+	ev["widget"] = targetID
+	ev["target_index"] = targetIdx
+	ev["target_item"] = item
+	ev["zone"] = zone
+	ev["x"] = x + 1
+	ev["y"] = y + 1
+	return ev
+}
+
+func (s *rtuiSession) handleItemDragMouseLocked(x, y int, ev map[string]any, action string) (map[string]any, bool) {
+	if !s.itemDragArmed && !s.itemDragActive {
+		return nil, false
+	}
+	if action == "move" && !s.itemDragActive {
+		src, ok := s.widgets[s.itemDragSourceID]
+		if !ok || src == nil {
+			s.clearItemDragLocked()
+			return nil, false
+		}
+		threshold := src.dragThreshold
+		if threshold < 1 {
+			threshold = 2
+		}
+		dx := x - s.itemDragStartX
+		dy := y - s.itemDragStartY
+		if dx < 0 {
+			dx = -dx
+		}
+		if dy < 0 {
+			dy = -dy
+		}
+		if dx < threshold && dy < threshold {
+			return nil, false
+		}
+		s.itemDragActive = true
+		rect := s.dragItemRectLocked(src, s.itemDragSourceIndex)
+		if src.kind == "table" && src.multiSelect {
+			if count, ok := rtuiIntFromAny(s.itemDragBase["count"]); ok && count > 1 {
+				if indices, ok := s.itemDragBase["indices"].([]any); ok && len(indices) > 1 {
+					firstIdx, _ := rtuiIntFromAny(indices[0])
+					lastIdx, _ := rtuiIntFromAny(indices[len(indices)-1])
+					firstRect := s.dragItemRectLocked(src, firstIdx)
+					lastRect := s.dragItemRectLocked(src, lastIdx)
+					if firstRect.h > 0 && lastRect.h > 0 && firstRect.y <= lastRect.y {
+						rect = rtuiRect{x: firstRect.x, y: firstRect.y, w: firstRect.w, h: lastRect.y - firstRect.y + lastRect.h}
+					}
+				}
+			}
+		}
+		s.itemDragSourceRect = rect
+		s.itemDragTargetRect = rtuiRect{}
+		s.itemDragTargetID = 0
+		s.itemDragTargetIdx = -1
+		s.itemDragTargetItem = nil
+		s.itemDragZone = ""
+		evOut := map[string]any{}
+		for k, v := range s.itemDragBase {
+			evOut[k] = v
+		}
+		evOut["type"] = "drag_start"
+		evOut["widget"] = src.id
+		evOut["x"] = x + 1
+		evOut["y"] = y + 1
+		s.renderDirty = true
+		return evOut, true
+	}
+	if action == "move" && s.itemDragActive {
+		s.autoScrollDragLocked(x, y)
+		oldID, oldIdx, oldItem, oldZone := s.itemDragTargetID, s.itemDragTargetIdx, s.itemDragTargetItem, s.itemDragZone
+		target, idx, item, zone, rect, ok := s.dropTargetAtLocked(x, y, s.itemDragType, s.itemDragBase)
+		newID := 0
+		if ok && target != nil {
+			newID = target.id
+		} else {
+			idx = -1
+			item = nil
+			zone = ""
+			rect = rtuiRect{}
+		}
+		changed := newID != oldID || idx != oldIdx || zone != oldZone
+		if changed {
+			s.itemDragTargetID = newID
+			s.itemDragTargetIdx = idx
+			s.itemDragTargetItem = item
+			s.itemDragZone = zone
+			s.itemDragTargetRect = rect
+			s.renderDirty = true
+			var leave map[string]any
+			if oldID != 0 {
+				leave = s.dragTargetEventLocked("drag_leave", oldID, oldIdx, oldItem, oldZone, rtuiRect{}, x, y)
+			}
+			if newID != 0 {
+				enter := s.dragTargetEventLocked("drag_enter", newID, idx, item, zone, rect, x, y)
+				if leave != nil {
+					s.enqueueEventLocked(leave)
+				}
+				return enter, true
+			}
+			if leave != nil {
+				return leave, true
+			}
+		}
+		return nil, true
+	}
+	if action == "release" {
+		if !s.itemDragActive {
+			s.clearItemDragLocked()
+			return nil, false
+		}
+		targetID := s.itemDragTargetID
+		targetIdx := s.itemDragTargetIdx
+		item := s.itemDragTargetItem
+		zone := s.itemDragZone
+		rect := s.itemDragTargetRect
+		sourceID := s.itemDragSourceID
+		if targetID != 0 {
+			evOut := s.dragTargetEventLocked("drop", targetID, targetIdx, item, zone, rect, x, y)
+			ctrl, _ := ev["ctrl"].(bool)
+			shift, _ := ev["shift"].(bool)
+			alt, _ := ev["alt"].(bool)
+			evOut["ctrl"] = ctrl
+			evOut["shift"] = shift
+			evOut["alt"] = alt
+			s.clearItemDragLocked()
+			s.renderDirty = true
+			return evOut, true
+		}
+		evOut := s.dragTargetEventLocked("drag_end", 0, -1, nil, "", rtuiRect{}, x, y)
+		evOut["source"] = sourceID
+		evOut["dropped"] = false
+		evOut["cancelled"] = false
+		s.clearItemDragLocked()
+		s.renderDirty = true
+		return evOut, true
+	}
+	return nil, false
+}
+
+func rtuiItemTooltip(item any) string {
+	if m, ok := item.(map[string]any); ok {
+		for _, key := range []string{"tooltip", "description", "help", "accessible_description"} {
+			if raw, ok := m[key]; ok && raw != nil {
+				if text := fmt.Sprint(raw); text != "" {
+					return text
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (s *rtuiSession) tooltipForWidgetAtLocked(w *rtuiWidget, x, y int) string {
+	if w == nil {
+		return ""
+	}
+	var item any
+	switch w.kind {
+	case "table":
+		content := w.contentRect(s.theme)
+		if idx := rtuiTableRowAt(w, content, y); idx >= 0 {
+			if w.tree {
+				rows := rtuiTableVisibleRows(w)
+				if idx < len(rows) {
+					item = rows[idx].row
+				}
+			} else if idx < len(w.rows) {
+				item = w.rows[idx]
+			}
+		}
+	case "tree":
+		content := w.contentRect(s.theme)
+		if idx := rtuiTreeRowAt(w, content, y); idx >= 0 {
+			nodes := rtuiTreeVisibleNodes(w.items)
+			if idx < len(nodes) {
+				item = nodes[idx].node
+			}
+		}
+	case "radio_group", "select_list":
+		if idx := s.itemAtLocked(w, x, y); idx >= 0 && idx < len(w.items) {
+			item = w.items[idx]
+		}
+	case "checkbox_group":
+		content := w.contentRect(s.theme)
+		idx := rtuiListOffset(w, content.h) + (y - content.y)
+		if idx >= 0 && idx < len(w.items) {
+			item = w.items[idx]
+		}
+	case "file_selector":
+		content := w.contentRect(s.theme)
+		if idx := rtuiStage7FileRowAt(w, content, y); idx >= 0 && idx < len(w.items) {
+			item = w.items[idx]
+		}
+	case "fuzzy_selector", "command_palette":
+		content := w.contentRect(s.theme)
+		if y > content.y {
+			filtered := rtuiFuzzyFiltered(w)
+			listH := content.h - 1
+			if listH < 1 {
+				listH = 1
+			}
+			offset := 0
+			if len(filtered) > listH && w.selected >= listH {
+				offset = w.selected - listH + 1
+			}
+			idx := offset + (y - content.y - 1)
+			if idx >= 0 && idx < len(filtered) {
+				item = filtered[idx]
+			}
+		}
+	case "menu", "dropdown":
+		if idx := rtuiMenuItemAt(s, w, x, y); idx >= 0 && idx < len(w.items) {
+			item = w.items[idx]
+		}
+	case "calendar":
+		if day, ok := s.calendarDayAt(w, x, y); ok {
+			return fmt.Sprintf("%s | %s", rtuiFormatDateValue(day), rtuiCalendarMonthName(w, int(day.Month())))
+		}
+	}
+	if tip := rtuiItemTooltip(item); tip != "" {
+		return tip
+	}
+	if w.tooltip != "" {
+		return w.tooltip
+	}
+	return w.accessibleDesc
+}
+
+func rtuiDragGhostText(base map[string]any) string {
+	if base == nil {
+		return ""
+	}
+	if count, ok := rtuiIntFromAny(base["count"]); ok && count > 1 {
+		return fmt.Sprintf("%d items", count)
+	}
+	if value, ok := base["value"]; ok && value != nil {
+		if m, ok := value.(map[string]any); ok {
+			for _, key := range []string{"label", "text", "name", "value"} {
+				if raw, ok := m[key]; ok && raw != nil {
+					return fmt.Sprint(raw)
+				}
+			}
+		}
+		if arr, ok := value.([]any); ok {
+			parts := make([]string, 0, len(arr))
+			for i, raw := range arr {
+				if i >= 3 {
+					break
+				}
+				parts = append(parts, fmt.Sprint(raw))
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, " ")
+			}
+		}
+		return fmt.Sprint(value)
+	}
+	if item, ok := base["item"]; ok && item != nil {
+		if m, ok := item.(map[string]any); ok {
+			for _, key := range []string{"label", "text", "name", "value"} {
+				if raw, ok := m[key]; ok && raw != nil {
+					return fmt.Sprint(raw)
+				}
+			}
+		}
+		return fmt.Sprint(item)
+	}
+	return ""
+}
+
+func (s *rtuiSession) updateHoverLocked(newID, x, y int, emit bool) {
+	if s.hoverID == newID {
+		return
+	}
+	oldID := s.hoverID
+	s.hoverID = newID
+	if s.tooltipHoverID != newID {
+		s.tooltipHoverID = 0
+		s.tooltipHoverText = ""
+		s.tooltipSince = time.Time{}
+		if s.tooltipText != "" {
+			s.tooltipText = ""
+			s.tooltipWidgetID = 0
+		}
+	}
+	s.renderDirty = true
+	if emit {
+		if oldID != 0 {
+			s.enqueueEventLocked(map[string]any{
+				"type": "hover_leave", "widget": oldID, "x": x + 1, "y": y + 1,
+			})
+		}
+		if newID != 0 {
+			s.enqueueEventLocked(map[string]any{
+				"type": "hover_enter", "widget": newID, "x": x + 1, "y": y + 1,
+			})
+		}
+	}
+}
+
+type rtuiScrollbarInfo struct {
+	w         *rtuiWidget
+	x         int
+	trackY    int
+	trackH    int
+	thumbLen  int
+	thumbTop  int
+	maxOffset int
+	offset    int
+	kind      string
+}
+
+func rtuiScrollbarForWidget(w *rtuiWidget, theme *rtuiTheme) (rtuiScrollbarInfo, bool) {
+	if w == nil || theme == nil {
+		return rtuiScrollbarInfo{}, false
+	}
+	content := w.contentRect(theme)
+	if content.w <= 0 || content.h <= 0 {
+		return rtuiScrollbarInfo{}, false
+	}
+	switch w.kind {
+	case "scroll_view", "panel_area":
+		if w.scrollMax <= 0 {
+			return rtuiScrollbarInfo{}, false
+		}
+		trackH := content.h
+		thumbLen := trackH * trackH / (trackH + w.scrollMax)
+		if thumbLen < 1 {
+			thumbLen = 1
+		}
+		if thumbLen > trackH {
+			thumbLen = trackH
+		}
+		thumbTop := 0
+		if w.scrollMax > 0 && trackH > thumbLen {
+			thumbTop = w.scroll * (trackH - thumbLen) / w.scrollMax
+		}
+		return rtuiScrollbarInfo{
+			w: w, x: content.x + content.w - 1, trackY: content.y, trackH: trackH,
+			thumbLen: thumbLen, thumbTop: thumbTop, maxOffset: w.scrollMax,
+			offset: w.scroll, kind: w.kind,
+		}, true
+	case "table":
+		contentH := content.h - rtuiTableHeaderRows(w)
+		if contentH < 1 || content.w <= 0 {
+			return rtuiScrollbarInfo{}, false
+		}
+		total := rtuiTableVisibleRowCount(w)
+		if total <= contentH {
+			return rtuiScrollbarInfo{}, false
+		}
+		offset, _, _ := rtuiTableVisible(w, content.h)
+		thumbLen := contentH * contentH / total
+		if thumbLen < 1 {
+			thumbLen = 1
+		}
+		if thumbLen > contentH {
+			thumbLen = contentH
+		}
+		maxOffset := total - contentH
+		thumbTop := 0
+		if maxOffset > 0 && contentH > thumbLen {
+			thumbTop = offset * (contentH - thumbLen) / maxOffset
+		}
+		return rtuiScrollbarInfo{
+			w: w, x: content.x + content.w - 1,
+			trackY: content.y + rtuiTableHeaderRows(w), trackH: contentH,
+			thumbLen: thumbLen, thumbTop: thumbTop, maxOffset: maxOffset,
+			offset: offset, kind: "table",
+		}, true
+	}
+	return rtuiScrollbarInfo{}, false
+}
+
+func (s *rtuiSession) scrollWidgetAtLocked(hit *rtuiWidget, x, y int) (rtuiScrollbarInfo, bool) {
+	for w := hit; w != nil && w != s.root; w = w.parent {
+		info, ok := rtuiScrollbarForWidget(w, s.theme)
+		if !ok {
+			continue
+		}
+		if x == info.x && y >= info.trackY && y < info.trackY+info.trackH {
+			return info, true
+		}
+	}
+	return rtuiScrollbarInfo{}, false
+}
+
+func (s *rtuiSession) setScrollbarOffsetLocked(info rtuiScrollbarInfo, offset int) bool {
+	if info.w == nil {
+		return false
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > info.maxOffset {
+		offset = info.maxOffset
+	}
+	switch info.kind {
+	case "scroll_view", "panel_area":
+		if info.w.scroll == offset {
+			return false
+		}
+		info.w.scroll = offset
+		s.renderDirty = true
+		return true
+	case "table":
+		content := info.w.contentRect(s.theme)
+		available := content.h - rtuiTableHeaderRows(info.w)
+		if available < 1 {
+			available = 1
+		}
+		total := rtuiTableVisibleRowCount(info.w)
+		selected := 0
+		if offset > 0 {
+			selected = offset + available - 1
+		}
+		if selected >= total {
+			selected = total - 1
+		}
+		if selected < 0 {
+			selected = 0
+		}
+		oldOffset, _, _ := rtuiTableVisible(info.w, content.h)
+		if oldOffset == offset && info.w.selected == selected {
+			return false
+		}
+		info.w.selected = selected
+		if info.w.multiSelect {
+			info.w.selectedRows = map[int]bool{selected: true}
+		}
+		s.renderDirty = true
+		return true
+	}
+	return false
+}
+
+func (s *rtuiSession) handleScrollbarDragLocked(x, y int, action string) (map[string]any, bool) {
+	if !s.scrollDragActive {
+		return nil, false
+	}
+	info, ok := rtuiScrollbarForWidget(s.widgets[s.scrollDragWidgetID], s.theme)
+	if !ok {
+		s.scrollDragActive = false
+		s.scrollDragWidgetID = 0
+		return nil, false
+	}
+	if action == "release" {
+		offset := info.offset
+		id := info.w.id
+		s.scrollDragActive = false
+		s.scrollDragWidgetID = 0
+		return map[string]any{"type": "scroll_end", "widget": id, "scroll": offset}, true
+	}
+	delta := y - s.scrollDragStartY
+	thumbTop := s.scrollDragThumbTop + delta
+	travel := info.trackH - info.thumbLen
+	if thumbTop < 0 {
+		thumbTop = 0
+	}
+	if thumbTop > travel {
+		thumbTop = travel
+	}
+	offset := s.scrollDragStartOff
+	if travel > 0 && info.maxOffset > 0 {
+		offset = thumbTop * info.maxOffset / travel
+	}
+	s.setScrollbarOffsetLocked(info, offset)
+	return map[string]any{"type": "scroll", "widget": info.w.id, "scroll": offset}, true
+}
+
+func (s *rtuiSession) mouseClickSignatureLocked(w *rtuiWidget, x, y int) string {
+	if w == nil {
+		return ""
+	}
+	switch w.kind {
+	case "table":
+		content := w.contentRect(s.theme)
+		if y == content.y {
+			return fmt.Sprintf("header:%d", rtuiTableColumnAt(w, content, x))
+		}
+		idx := rtuiTableRowAt(w, content, y)
+		return fmt.Sprintf("row:%d", idx)
+	case "tree":
+		content := w.contentRect(s.theme)
+		return fmt.Sprintf("row:%d", rtuiTreeRowAt(w, content, y))
+	case "radio_group", "select_list":
+		return fmt.Sprintf("item:%d", s.itemAtLocked(w, x, y))
+	case "checkbox_group":
+		content := w.contentRect(s.theme)
+		idx := rtuiListOffset(w, content.h) + (y - content.y)
+		return fmt.Sprintf("item:%d", idx)
+	case "file_selector":
+		content := w.contentRect(s.theme)
+		return fmt.Sprintf("row:%d", rtuiStage7FileRowAt(w, content, y))
+	case "fuzzy_selector", "command_palette":
+		content := w.contentRect(s.theme)
+		if y <= content.y {
+			return "query"
+		}
+		filtered := rtuiFuzzyFiltered(w)
+		listH := content.h - 1
+		if listH < 1 {
+			listH = 1
+		}
+		offset := 0
+		if len(filtered) > listH && w.selected >= listH {
+			offset = w.selected - listH + 1
+		}
+		return fmt.Sprintf("item:%d", offset+(y-content.y-1))
+	case "calendar":
+		if day, ok := s.calendarDayAt(w, x, y); ok {
+			return "day:" + rtuiFormatDateValue(day)
+		}
+		return "calendar"
+	case "time_picker":
+		content := w.contentRect(s.theme)
+		return fmt.Sprintf("part:%d:%d", w.timePart, x-content.x)
+	case "menu", "dropdown":
+		idx := rtuiMenuItemAt(s, w, x, y)
+		return fmt.Sprintf("item:%d", idx)
+	}
+	return fmt.Sprintf("body:%d:%d", x-w.rect.x, y-w.rect.y)
+}
+
+func rtuiWordSelectionBounds(text string, cursor int) (int, int) {
+	runes := []rune(text)
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	isSpace := func(r rune) bool {
+		return unicode.IsSpace(r)
+	}
+	start := cursor
+	if start > 0 && start == len(runes) {
+		start--
+	}
+	for start > 0 && !isSpace(runes[start-1]) {
+		start--
+	}
+	end := start
+	for end < len(runes) && !isSpace(runes[end]) {
+		end++
+	}
+	if start == end && cursor < len(runes) && isSpace(runes[cursor]) {
+		end = cursor + 1
+	}
+	return start, end
+}
+
 func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 	action, _ := ev["action"].(string)
 	row, _ := rtuiIntFromAny(ev["row"])
@@ -1878,9 +3958,18 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 		return ev
 	}
 	x, y := col-1, row-1
+	s.mouseX, s.mouseY = x, y
+	if action == "press" || action == "wheel_up" || action == "wheel_down" {
+		s.hideTooltipLocked()
+	}
 	if active := s.activeMenubarLocked(); active != nil {
 		if result, handled := s.handleMenubarMouseLocked(active, ev, action, button, x, y); handled {
 			return result
+		}
+	}
+	if s.scrollDragActive && (action == "move" || action == "release") {
+		if evOut, handled := s.handleScrollbarDragLocked(x, y, action); handled {
+			return evOut
 		}
 	}
 	if s.tableResizeWidgetID != 0 && (action == "move" || action == "release") {
@@ -2354,6 +4443,11 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 		s.resizeTileAxis = ""
 		s.resizeTileRow = 0
 	}
+	if (s.itemDragArmed || s.itemDragActive) && (action == "move" || action == "release") {
+		if evOut, handled := s.handleItemDragMouseLocked(x, y, ev, action); handled {
+			return evOut
+		}
+	}
 	if action == "move" && s.dragWidgetID != 0 {
 		if w, ok := s.widgets[s.dragWidgetID]; ok && w.enabled && !w.hidden {
 			pos := s.inputPositionAtPointLocked(w, x, y)
@@ -2373,15 +4467,11 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 			s.pressedID = 0
 			s.renderDirty = true
 		}
+		newHover := 0
 		if hit := s.widgetAtLocked(x, y); hit != nil && hit != s.root && hit.enabled && !hit.hidden {
-			if s.hoverID != hit.id {
-				s.hoverID = hit.id
-				s.renderDirty = true
-			}
-		} else if s.hoverID != 0 {
-			s.hoverID = 0
-			s.renderDirty = true
+			newHover = hit.id
 		}
+		s.updateHoverLocked(newHover, x, y, true)
 		return ev
 	}
 	if action == "move" {
@@ -2390,20 +4480,47 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 			if hit := s.widgetAtLocked(x, y); hit != nil && hit != s.root && hit.enabled && !hit.hidden {
 				newHover = hit.id
 			}
-			if newHover != s.hoverID {
-				s.hoverID = newHover
-				s.renderDirty = true
-			}
+			s.updateHoverLocked(newHover, x, y, true)
 		}
 		return ev
 	}
 	if action == "press" && button == 1 {
+		s.hideTooltipLocked()
 		if pressed := s.widgetAtLocked(x, y); pressed != nil {
 			if fp := rtuiFloatingAncestor(pressed); fp != nil {
 				s.raiseFloatingPanelLocked(fp)
 			}
+			if info, ok := s.scrollWidgetAtLocked(pressed, x, y); ok {
+				onThumb := y >= info.trackY+info.thumbTop && y < info.trackY+info.thumbTop+info.thumbLen
+				thumbTop := info.thumbTop
+				offset := info.offset
+				if !onThumb {
+					thumbTop = y - info.trackY - info.thumbLen/2
+					travel := info.trackH - info.thumbLen
+					if thumbTop < 0 {
+						thumbTop = 0
+					}
+					if thumbTop > travel {
+						thumbTop = travel
+					}
+					if travel > 0 && info.maxOffset > 0 {
+						offset = thumbTop * info.maxOffset / travel
+					}
+					s.setScrollbarOffsetLocked(info, offset)
+				}
+				s.scrollDragActive = true
+				s.scrollDragWidgetID = info.w.id
+				s.scrollDragStartY = y
+				s.scrollDragStartOff = offset
+				s.scrollDragThumbTop = thumbTop
+				s.scrollDragThumbLen = info.thumbLen
+				s.scrollDragTrackH = info.trackH
+				s.renderDirty = true
+				return map[string]any{"type": "scroll", "widget": info.w.id, "scroll": offset, "dragging": true}
+			}
 		}
 		if area, panel, edge, ok := rtuiFindFloatingResizeTarget(s.root, x, y); ok && area != nil && panel != nil {
+			s.saveLayoutSnapshotLocked("resize")
 			panelID := panel.id
 			s.resizeWidgetID = area.id
 			s.resizeBase = []int{panel.floatX, panel.floatY, panel.floatWidth, panel.floatHeight}
@@ -2432,6 +4549,7 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 				sizes = rtuiPanelAreaSizes(rows, "v")
 			}
 			if len(sizes) > 0 {
+				s.saveLayoutSnapshotLocked("resize")
 				s.resizeWidgetID = area.id
 				s.resizeDivider = boundary
 				s.resizeStartX = x
@@ -2454,6 +4572,7 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 			}
 		}
 		if container, childIdx, child, ok := rtuiFindPanelMoveTarget(s.root, x, y, ev); ok && container != nil && child != nil {
+			s.saveLayoutSnapshotLocked("move")
 			s.moveWidgetID = container.id
 			s.moveChildID = child.id
 			s.moveChildIndex = childIdx
@@ -2482,6 +4601,7 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 			return map[string]any{"type": "move_start", "widget": container.id, "from_widget": container.id, "child": child.id, "index": childIdx, "from": childIdx, "to": visIdx, "floating": child.floating}
 		}
 		if container, idx, ok := rtuiFindEdgeResizeTarget(s.root, x, y); ok && container != nil {
+			s.saveLayoutSnapshotLocked("resize")
 			visible := rtuiSplitVisibleChildren(container)
 			sizes := rtuiSplitCurrentSizes(container, visible)
 			ratios := rtuiContainerRatiosFromSizes(container, visible, sizes)
@@ -2517,26 +4637,57 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 	}
 	hit := s.widgetAtLocked(x, y)
 	if hit == nil || hit == s.root || !hit.enabled || hit.hidden {
-		if s.hoverID != 0 {
-			s.hoverID = 0
-			s.renderDirty = true
-		}
+		s.updateHoverLocked(0, x, y, action == "move" || action == "release")
 		return ev
+	}
+	if action == "press" && button == 3 {
+		evOut := map[string]any{
+			"type": "context", "widget": hit.id, "button": button,
+			"x": x + 1, "y": y + 1, "row": row, "col": col,
+		}
+		if idx, item, _, onItem := s.targetItemAtLocked(hit, x, y); onItem {
+			evOut["index"] = idx
+			evOut["item"] = item
+			evOut["value"] = item
+		} else if hit.kind == "table" {
+			content := hit.contentRect(s.theme)
+			if idx := rtuiTableRowAt(hit, content, y); idx >= 0 {
+				evOut["index"] = idx
+			}
+		} else if hit.kind == "calendar" {
+			if day, ok := s.calendarDayAt(hit, x, y); ok {
+				evOut["date"] = rtuiFormatDateValue(day)
+				evOut["value"] = rtuiFormatDateValue(day)
+			}
+		}
+		s.enqueueEventLocked(evOut)
+		ev["context"] = true
+		ev["widget"] = hit.id
+		for _, key := range []string{"index", "item", "value", "date"} {
+			if raw, ok := evOut[key]; ok {
+				ev[key] = raw
+			}
+		}
 	}
 	clickCount := 1
 	if action == "press" && button == 1 {
 		now := time.Now()
-		if s.lastClickID == hit.id && now.Sub(s.lastClickTime) <= 450*time.Millisecond {
+		sig := s.mouseClickSignatureLocked(hit, x, y)
+		if s.lastClickID == hit.id && s.lastClickSig == sig && now.Sub(s.lastClickTime) <= 450*time.Millisecond {
 			clickCount = 2
 		} else {
 			clickCount = 1
 		}
 		s.lastClickID = hit.id
+		s.lastClickSig = sig
 		s.lastClickTime = now
 		s.pressedID = hit.id
-		s.hoverID = hit.id
+		s.updateHoverLocked(hit.id, x, y, false)
 		s.renderDirty = true
 		ev["click_count"] = clickCount
+		s.armItemDragLocked(hit, x, y)
+	} else if action == "press" {
+		s.clearItemDragLocked()
 	}
 	var focusEv map[string]any
 	if hit.focusable {
@@ -2556,15 +4707,24 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 				case "button":
 					s.renderDirty = true
 					actionEv = rtuiActivateEvent(hit)
-				case "checkbox":
-					hit.checked = !hit.checked
-					s.renderDirty = true
-					actionEv = rtuiChangeEvent(hit)
+				case "checkbox", "switch":
+					actionEv = s.toggleCheckboxLocked(hit)
+				case "checkbox_group":
+					content := hit.contentRect(s.theme)
+					idx := rtuiListOffset(hit, content.h) + (y - content.y)
+					if idx >= 0 && idx < len(hit.items) {
+						hit.selected = idx
+						actionEv = s.toggleCheckboxGroupLocked(hit, idx)
+					}
 				case "radio_group", "select_list":
 					if idx := s.itemAtLocked(hit, x, y); idx >= 0 {
 						hit.selected = idx
 						s.renderDirty = true
-						actionEv = rtuiSelectEvent(hit)
+						if clickCount >= 2 {
+							actionEv = rtuiActivateEvent(hit)
+						} else {
+							actionEv = rtuiSelectEvent(hit)
+						}
 					}
 				}
 			}
@@ -2720,6 +4880,13 @@ func rtuiSessionPoll(timeoutMs int) (map[string]any, error) {
 			return ev, nil
 		}
 		s.drainPendingUpdatesLocked()
+		now := time.Now()
+		if s.tickEffectsLocked(now) {
+			s.renderDirty = true
+		}
+		if s.tickTooltipLocked(now) {
+			s.renderDirty = true
+		}
 		if s.renderDirty {
 			if err := s.renderIfDirtyLocked(); err != nil {
 				s.mu.Unlock()
@@ -4145,6 +6312,42 @@ func (s *rtuiSession) inputPositionAtPointLocked(w *rtuiWidget, x, y int) int {
 	return w.inputCursor
 }
 
+func (s *rtuiSession) calendarDayAt(w *rtuiWidget, x, y int) (time.Time, bool) {
+	content := w.contentRect(s.theme)
+	if x < content.x || x >= content.x+content.w || y < content.y || y >= content.y+content.h {
+		return time.Time{}, false
+	}
+	row := y - content.y - 2
+	col := (x - content.x) / 3
+	if row < 0 || row >= 6 || col < 0 || col >= 7 {
+		return time.Time{}, false
+	}
+	t := rtuiCalendarState(w)
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location())
+	weekday := int(first.Weekday())
+	offset := (weekday - w.weekStart + 7) % 7
+	day := row*7 + col - offset + 1
+	daysInMonth := time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, t.Location()).Day()
+	if day < 1 || day > daysInMonth {
+		return time.Time{}, false
+	}
+	dayT := time.Date(t.Year(), t.Month(), day, 0, 0, 0, 0, t.Location())
+	if rtuiCalendarDateDisabled(w, dayT) {
+		return time.Time{}, false
+	}
+	return dayT, true
+}
+
+func rtuiMouseClickCount(ev map[string]any) int {
+	if ev == nil {
+		return 1
+	}
+	if n, ok := rtuiIntFromAny(ev["click_count"]); ok && n > 0 {
+		return n
+	}
+	return 1
+}
+
 func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]any, action string, button, x, y int) (map[string]any, bool) {
 	if action == "wheel_up" || action == "wheel_down" {
 		delta := -3
@@ -4206,6 +6409,7 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if idx < 0 {
 			return nil, false
 		}
+		s.saveLayoutSnapshotLocked("resize")
 		visible := rtuiSplitVisibleChildren(hit)
 		s.resizeWidgetID = hit.id
 		s.resizeDivider = idx
@@ -4242,6 +6446,113 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 			s.renderDirty = true
 		}
 		return map[string]any{"type": "change", "widget": hit.id, "value": hit.value}, true
+	case "checkbox_group":
+		content := hit.contentRect(s.theme)
+		idx := rtuiListOffset(hit, content.h) + (y - content.y)
+		if idx >= 0 && idx < len(hit.items) {
+			hit.selected = idx
+			if ch := s.toggleCheckboxGroupLocked(hit, idx); ch != nil {
+				return ch, true
+			}
+		}
+		s.renderDirty = true
+		return rtuiSelectEvent(hit), true
+	case "calendar":
+		if day, ok := s.calendarDayAt(hit, x, y); ok {
+			shift, _ := ev["shift"].(bool)
+			evOut := s.setCalendarDateLocked(hit, day, shift)
+			if evOut == nil {
+				return ev, true
+			}
+			if rtuiMouseClickCount(ev) >= 2 {
+				evOut["type"] = "activate"
+			}
+			return evOut, true
+		}
+		return ev, true
+	case "datetime_picker":
+		content := hit.contentRect(s.theme)
+		if y >= content.y+content.h-1 {
+			hit.dateTimeTime = true
+			hit.timePart = rtuiTimePickerPartAt(hit, x, rtuiRect{x: content.x, y: content.y + content.h - 1, w: content.w, h: 1})
+			s.renderDirty = true
+			evOut := rtuiTimePickerEvent(hit, "change", false)
+			if rtuiMouseClickCount(ev) >= 2 {
+				evOut["type"] = "activate"
+			}
+			return rtuiDateTimeEvent(hit, evOut), true
+		}
+		hit.dateTimeTime = false
+		if day, ok := s.calendarDayAt(hit, x, y); ok {
+			shift, _ := ev["shift"].(bool)
+			evOut := s.setCalendarDateLocked(hit, day, shift)
+			if evOut == nil {
+				return ev, true
+			}
+			if rtuiMouseClickCount(ev) >= 2 {
+				evOut["type"] = "activate"
+			}
+			return rtuiDateTimeEvent(hit, evOut), true
+		}
+		return ev, true
+	case "time_picker":
+		content := hit.contentRect(s.theme)
+		hit.timePart = rtuiTimePickerPartAt(hit, x, content)
+		s.renderDirty = true
+		return rtuiTimePickerEvent(hit, "change", false), true
+	case "color_picker":
+		content := hit.contentRect(s.theme)
+		sel := hit.selected
+		evOut := map[string]any{}
+		if hit.pickerMode == "palette" {
+			palette := rtuiColorPickerPalette(hit)
+			cols := rtuiColorPickerColumns(hit)
+			if cols > len(palette) {
+				cols = len(palette)
+			}
+			if cols < 1 {
+				cols = 1
+			}
+			rows := (len(palette) + cols - 1) / cols
+			if y >= content.y && y < content.y+rows && x >= content.x {
+				relX := x - content.x
+				col := relX / 3
+				row := y - content.y
+				if col >= 0 && col < cols {
+					idx := row*cols + col
+					if idx >= 0 && idx < len(palette) {
+						hit.selected = idx
+						if rtuiMouseClickCount(ev) >= 2 {
+							hit.colorValue = palette[idx]
+							evOut = s.colorPickerChangeEvent(hit, "activate")
+						} else {
+							hit.colorValue = palette[idx]
+							evOut = s.colorPickerChangeEvent(hit, "change")
+						}
+						s.renderDirty = true
+						return evOut, true
+					}
+				}
+			}
+		} else {
+			relX := x - content.x
+			channel := 0
+			if relX >= 12 {
+				channel = 2
+			} else if relX >= 6 {
+				channel = 1
+			}
+			if channel != hit.colorChannel {
+				hit.colorChannel = channel
+				s.renderDirty = true
+				return s.colorPickerChangeEvent(hit, "change"), true
+			}
+		}
+		if rtuiMouseClickCount(ev) >= 2 {
+			return s.colorPickerChangeEvent(hit, "activate"), true
+		}
+		_ = sel
+		return s.colorPickerChangeEvent(hit, "change"), true
 	case "file_selector", "fuzzy_selector", "command_palette":
 		if ev, handled := s.handleStage7MouseLocked(hit, ev, action, button, x, y); handled {
 			return ev, true
@@ -4252,7 +6563,13 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if rtuiInputMoveCursor(hit, pos, false) {
 			s.renderDirty = true
 		}
-		hit.inputSelect = hit.inputCursor
+		if rtuiMouseClickCount(ev) >= 2 {
+			start, end := rtuiWordSelectionBounds(hit.text, hit.inputCursor)
+			hit.inputSelect = start
+			rtuiInputMoveCursor(hit, end, false)
+		} else {
+			hit.inputSelect = hit.inputCursor
+		}
 		s.dragWidgetID = hit.id
 		return rtuiInputCursorEvent(hit), true
 	case "text_area":
@@ -4260,7 +6577,13 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if rtuiInputMoveCursor(hit, pos, false) {
 			s.renderDirty = true
 		}
-		hit.inputSelect = hit.inputCursor
+		if rtuiMouseClickCount(ev) >= 2 {
+			start, end := rtuiWordSelectionBounds(hit.text, hit.inputCursor)
+			hit.inputSelect = start
+			rtuiInputMoveCursor(hit, end, false)
+		} else {
+			hit.inputSelect = hit.inputCursor
+		}
 		s.dragWidgetID = hit.id
 		return rtuiInputCursorEvent(hit), true
 	case "table":
@@ -4323,13 +6646,28 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 				}
 			}
 			s.renderDirty = true
-			return rtuiTableSelectEvent(hit), true
+			out := rtuiTableSelectEvent(hit)
+			if rtuiMouseClickCount(ev) >= 2 {
+				if hit.tree {
+					rows := rtuiTableVisibleRows(hit)
+					if idx < len(rows) && rows[idx].branch {
+						if expanded, ok := rtuiTableToggleRow(rows[idx].row); ok {
+							return rtuiTableToggleEvent(hit, idx, rows[idx], expanded), true
+						}
+					}
+				}
+				out["type"] = "activate"
+			}
+			return out, true
 		}
 		return ev, true
 	case "menu":
 		if idx := rtuiMenuItemAt(s, hit, x, y); idx >= 0 {
 			hit.selected = idx
 			s.renderDirty = true
+			if rtuiMouseClickCount(ev) >= 2 {
+				return rtuiActivateEvent(hit), true
+			}
 			return rtuiSelectEvent(hit), true
 		}
 		return ev, true
@@ -4375,6 +6713,20 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if idx := rtuiTreeRowAt(hit, content, y); idx >= 0 {
 			hit.selected = idx
 			s.renderDirty = true
+			if rtuiMouseClickCount(ev) >= 2 {
+				nodes := rtuiTreeVisibleNodes(hit.items)
+				if idx < len(nodes) && nodes[idx].branch {
+					if expanded, ok, text := rtuiTreeToggleNode(hit.items, idx); ok {
+						return rtuiTreeToggleEvent(hit, idx, expanded, text), true
+					}
+				}
+				if idx < len(nodes) {
+					return map[string]any{
+						"type": "activate", "widget": hit.id, "index": idx,
+						"selected": idx, "value": nodes[idx].text, "text": nodes[idx].text,
+					}, true
+				}
+			}
 			return rtuiTreeSelectEvent(hit, idx), true
 		}
 		return ev, true

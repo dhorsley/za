@@ -2,7 +2,10 @@ package main
 
 import (
 	"errors"
+	"math"
 	"strconv"
+	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -515,6 +518,41 @@ type rtuiRenderer struct {
 	moveDropEdge      int
 	tableResizeID     int
 	tableResizeCol    int
+	dragSourceRect    rtuiRect
+	dragTargetRect    rtuiRect
+	dragGhostText     string
+	dragGhostX        int
+	dragGhostY        int
+	tooltipText       string
+	tooltipX          int
+	tooltipY          int
+	tooltipRole       string
+	tooltipBorderRole string
+	translateX        int
+	translateY        int
+	effectNow         time.Time
+	activeEffect      *rtuiRenderWidgetEffect
+	clearEffects      []rtuiRenderClearEffect
+}
+
+type rtuiRenderWidgetEffect struct {
+	kind      string
+	dir       string
+	rect      rtuiRect
+	progress  float64
+	fadeBg    uint32
+	colorMode string
+}
+
+type rtuiRenderClearEffect struct {
+	widgetID   int
+	rect       rtuiRect
+	kind       string
+	dir        string
+	easing     string
+	styleRole  string
+	start      time.Time
+	durationMs int
 }
 
 func newRTUIRenderer(width, height int) *rtuiRenderer {
@@ -551,6 +589,277 @@ func (r *rtuiRenderer) invalidate() {
 	r.invalid = true
 }
 
+func rtuiEffectCellRevealed(kind, dir string, rect rtuiRect, x, y int, progress float64) bool {
+	if progress < 0 {
+		progress = 0
+	}
+	if progress >= 1 {
+		return true
+	}
+	switch kind {
+	case "wipe", "slide", "clear":
+		switch dir {
+		case "right":
+			start := rect.x + rect.w - int(math.Ceil(float64(rect.w)*progress))
+			return x >= start
+		case "up":
+			start := rect.y + rect.h - int(math.Ceil(float64(rect.h)*progress))
+			return y >= start
+		case "down":
+			end := rect.y + int(math.Ceil(float64(rect.h)*progress))
+			return y < end
+		default:
+			end := rect.x + int(math.Ceil(float64(rect.w)*progress))
+			return x < end
+		}
+	default:
+		h := uint32(x*73856093) ^ uint32(y*19349663)
+		h = (h ^ (h >> 13)) * 1274126177
+		threshold := uint32(progress * 255)
+		return (h & 255) <= threshold
+	}
+}
+
+func (r *rtuiRenderer) drawClearEffects(theme *rtuiTheme) {
+	if r == nil || theme == nil || len(r.clearEffects) == 0 || r.effectNow.IsZero() {
+		return
+	}
+	for _, eff := range r.clearEffects {
+		if eff.durationMs <= 0 || eff.rect.w <= 0 || eff.rect.h <= 0 {
+			continue
+		}
+		progress := r.effectNow.Sub(eff.start).Seconds() * 1000.0 / float64(eff.durationMs)
+		if progress < 0 {
+			progress = 0
+		}
+		if progress >= 1 {
+			continue
+		}
+		progress = rtuiEffectEase(progress, eff.easing)
+		role := eff.styleRole
+		if role == "" {
+			role = "base"
+		}
+		style := theme.styles[role]
+		if style.bg == 0 && style.fg == 0 && style.attr == 0 {
+			style = theme.styles["base"]
+		}
+		rect := rtuiIntersectRect(eff.rect, rtuiRect{x: 0, y: 0, w: r.width, h: r.height})
+		for yy := rect.y; yy < rect.y+rect.h; yy++ {
+			for xx := rect.x; xx < rect.x+rect.w; xx++ {
+				if rtuiEffectCellRevealed(eff.kind, eff.dir, eff.rect, xx, yy, progress) {
+					continue
+				}
+				if xx >= 0 && yy >= 0 && xx < r.width && yy < r.height {
+					r.desired.setCell(xx, yy, " ", 1, style.fg, style.bg, style.attr)
+				}
+			}
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawDragOverlays(theme *rtuiTheme) {
+	if r == nil || theme == nil {
+		return
+	}
+	fillOverlay := func(rect rtuiRect, role string) {
+		rect = rtuiIntersectRect(rect, rtuiRect{x: 0, y: 0, w: r.width, h: r.height})
+		if rect.w <= 0 || rect.h <= 0 {
+			return
+		}
+		style := theme.styles[role]
+		if style.bg == 0 {
+			style.attr |= rtuiAttrReverse
+		}
+		for yy := rect.y; yy < rect.y+rect.h; yy++ {
+			for xx := rect.x; xx < rect.x+rect.w; xx++ {
+				if xx < 0 || yy < 0 || xx >= r.width || yy >= r.height {
+					continue
+				}
+				cell := &r.desired.cells[yy*r.desired.width+xx]
+				cell.fg = style.fg
+				cell.bg = style.bg
+				cell.attr = style.attr
+			}
+		}
+	}
+	if r.dragSourceRect.w > 0 && r.dragSourceRect.h > 0 {
+		fillOverlay(r.dragSourceRect, "dragging")
+	}
+	if r.dragTargetRect.w > 0 && r.dragTargetRect.h > 0 {
+		fillOverlay(r.dragTargetRect, "drop_target")
+	}
+	if r.dragGhostText != "" {
+		text := rtuiSanitizeSingleLine(r.dragGhostText)
+		style := theme.styles["dragging"]
+		if style.bg == 0 {
+			style.attr |= rtuiAttrReverse
+		}
+		ghost := " " + rtuiEllipsisText(text, 24) + " "
+		w := rtuiLineDisplayWidth(ghost)
+		x := r.dragGhostX + 2
+		y := r.dragGhostY + 1
+		if x+w > r.width {
+			x = r.width - w
+		}
+		if x < 0 {
+			x = 0
+		}
+		if y >= r.height {
+			y = r.height - 1
+		}
+		if y < 0 {
+			y = 0
+		}
+		r.fillRect(x, y, w, 1, style)
+		r.putStyledTextClip(y, x, ghost, style, x, y, w, 1)
+	}
+}
+
+func rtuiBlendPackedColors(from, to uint32, amount float64, mode string) uint32 {
+	if amount <= 0 {
+		return rtuiQuantizeColor(from, mode)
+	}
+	if amount >= 1 {
+		return rtuiQuantizeColor(to, mode)
+	}
+	fr, fg, fb, fok := rtuiColorRGBParts(from)
+	tr, tg, tb, tok := rtuiColorRGBParts(to)
+	if !fok || !tok {
+		return rtuiQuantizeColor(to, mode)
+	}
+	blend := func(a, b int) uint8 {
+		v := int(math.Round(float64(a)*(1-amount) + float64(b)*amount))
+		if v < 0 {
+			v = 0
+		} else if v > 255 {
+			v = 255
+		}
+		return uint8(v)
+	}
+	return rtuiQuantizeColor(rtuiColorRGB(blend(fr, tr), blend(fg, tg), blend(fb, tb)), mode)
+}
+
+func (r *rtuiRenderer) effectStyle(style rtuiStyle) rtuiStyle {
+	eff := r.activeEffect
+	if eff == nil || eff.kind != "fade" {
+		return style
+	}
+	progress := eff.progress
+	if progress < 0 {
+		progress = 0
+	}
+	if progress > 1 {
+		progress = 1
+	}
+	bgFrom := eff.fadeBg
+	if bgFrom == 0 {
+		bgFrom = style.bg
+	}
+	if style.fg != 0 {
+		style.fg = rtuiBlendPackedColors(bgFrom, style.fg, progress, eff.colorMode)
+	}
+	if style.bg != 0 && eff.fadeBg != 0 {
+		style.bg = rtuiBlendPackedColors(eff.fadeBg, style.bg, progress, eff.colorMode)
+	}
+	return style
+}
+
+func (r *rtuiRenderer) drawTooltip(theme *rtuiTheme) {
+	if r == nil || theme == nil || r.tooltipText == "" || r.width <= 0 || r.height <= 0 {
+		return
+	}
+	lines := strings.Split(rtuiSanitizeMultiline(r.tooltipText), "\n")
+	if len(lines) == 0 {
+		return
+	}
+	if len(lines) > 8 {
+		lines = lines[:8]
+	}
+	maxW := r.width - 2
+	if maxW < 4 {
+		maxW = 4
+	}
+	textW := 0
+	for i, line := range lines {
+		lines[i] = rtuiEllipsisText(line, maxW-2)
+		if lw := rtuiLineDisplayWidth(lines[i]); lw > textW {
+			textW = lw
+		}
+	}
+	boxW := textW + 2
+	if boxW > maxW {
+		boxW = maxW
+	}
+	boxH := len(lines) + 2
+	x := r.tooltipX + 2
+	y := r.tooltipY + 1
+	if x+boxW > r.width {
+		x = r.width - boxW
+	}
+	if y+boxH > r.height {
+		y = r.tooltipY - boxH
+	}
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	if x+boxW > r.width {
+		boxW = r.width - x
+	}
+	if y+boxH > r.height {
+		boxH = r.height - y
+	}
+	if boxW <= 0 || boxH <= 0 {
+		return
+	}
+	bodyRole := r.tooltipRole
+	if bodyRole == "" {
+		bodyRole = "tooltip"
+	}
+	borderRole := r.tooltipBorderRole
+	if borderRole == "" {
+		borderRole = "tooltip_border"
+	}
+	bodyStyle := theme.styles[bodyRole]
+	if bodyStyle.bg == 0 && bodyStyle.fg == 0 && bodyStyle.attr == 0 {
+		bodyStyle = theme.styles["tooltip"]
+	}
+	if bodyStyle.bg == 0 {
+		bodyStyle.attr |= rtuiAttrReverse
+	}
+	borderStyle := theme.styles[borderRole]
+	if borderStyle.bg == 0 && bodyStyle.bg != 0 {
+		borderStyle.bg = bodyStyle.bg
+	}
+	if borderStyle.fg == 0 && bodyStyle.fg != 0 {
+		borderStyle.fg = bodyStyle.fg
+	}
+	chars := theme.borderStyle("tooltip")
+	if chars.TL == "" {
+		chars = rtuiSingleBorder()
+	}
+	r.fillRect(x, y, boxW, boxH, bodyStyle)
+	if boxW >= 2 && boxH >= 2 {
+		top := chars.TL + strings.Repeat(chars.TM, boxW-2) + chars.TR
+		bottom := chars.BL + strings.Repeat(chars.BM, boxW-2) + chars.BR
+		r.putStyledTextClip(y, x, top, borderStyle, x, y, boxW, 1)
+		r.putStyledTextClip(y+boxH-1, x, bottom, borderStyle, x, y+boxH-1, boxW, 1)
+		for yy := y + 1; yy < y+boxH-1; yy++ {
+			r.putStyledTextClip(yy, x, chars.LM, borderStyle, x, yy, 1, 1)
+			r.putStyledTextClip(yy, x+boxW-1, chars.RM, borderStyle, x+boxW-1, yy, 1, 1)
+		}
+	}
+	for i, line := range lines {
+		if i+1 >= boxH-1 {
+			break
+		}
+		r.putStyledTextClip(y+1+i, x+1, line, bodyStyle, x+1, y+1+i, boxW-2, 1)
+	}
+}
+
 func (r *rtuiRenderer) putText(row, col int, text string) int {
 	return r.putStyledText(row, col, text, rtuiStyle{})
 }
@@ -582,6 +891,8 @@ func (r *rtuiRenderer) putStyledTextClip(row, col int, text string, style rtuiSt
 	if clipW <= 0 || clipH <= 0 {
 		return 0
 	}
+	style = r.effectStyle(style)
+	tx, ty := r.translateX, r.translateY
 	startX := col
 	x := col
 	y := row
@@ -597,8 +908,9 @@ func (r *rtuiRenderer) putStyledTextClip(row, col int, text string, style rtuiSt
 			}
 			nextTab := startX + ((x-startX)/rtuiTabWidth+1)*rtuiTabWidth
 			for x < nextTab {
-				if y >= clipY && y < clipBottom && x >= clipX && x < clipRight {
-					r.desired.setCell(x, y, " ", 1, style.fg, style.bg, style.attr)
+				dx, dy := x+tx, y+ty
+				if dy >= clipY && dy < clipBottom && dx >= clipX && dx < clipRight && r.effectCellVisible(dx, dy) {
+					r.desired.setCell(dx, dy, " ", 1, style.fg, style.bg, style.attr)
 					placed++
 				}
 				x++
@@ -607,32 +919,80 @@ func (r *rtuiRenderer) putStyledTextClip(row, col int, text string, style rtuiSt
 			if tok.width <= 0 {
 				continue
 			}
-			if y >= clipBottom {
+			dx, dy := x+tx, y+ty
+			if dy >= clipBottom {
 				return placed
 			}
-			if y < clipY || x >= clipRight || x+tok.width > clipRight {
+			if dy < clipY || dx >= clipRight || dx+tok.width > clipRight {
 				x += tok.width
 				continue
 			}
-			if x < clipX {
+			if dx < clipX {
 				x += tok.width
 				continue
 			}
-			r.desired.setCell(x, y, tok.text, tok.width, style.fg, style.bg, style.attr)
-			placed++
+			if r.effectCellVisible(dx, dy) {
+				r.desired.setCell(dx, dy, tok.text, tok.width, style.fg, style.bg, style.attr)
+				placed++
+			}
 			x += tok.width
 		}
 	}
 	return placed
 }
 
+func (r *rtuiRenderer) effectCellVisible(x, y int) bool {
+	eff := r.activeEffect
+	if eff == nil {
+		return true
+	}
+	if eff.kind == "slide" || eff.kind == "fade" {
+		return true
+	}
+	if x < eff.rect.x || x >= eff.rect.x+eff.rect.w || y < eff.rect.y || y >= eff.rect.y+eff.rect.h {
+		return true
+	}
+	if eff.kind == "wipe" {
+		switch eff.dir {
+		case "right":
+			return x >= eff.rect.x+eff.rect.w-int(math.Ceil(float64(eff.rect.w)*eff.progress))
+		case "up":
+			return y >= eff.rect.y+eff.rect.h-int(math.Ceil(float64(eff.rect.h)*eff.progress))
+		case "down":
+			return y < eff.rect.y+int(math.Ceil(float64(eff.rect.h)*eff.progress))
+		default:
+			return x < eff.rect.x+int(math.Ceil(float64(eff.rect.w)*eff.progress))
+		}
+	}
+	if eff.progress >= 1 {
+		return true
+	}
+	h := uint32(x*73856093) ^ uint32(y*19349663)
+	h = (h ^ (h >> 13)) * 1274126177
+	threshold := uint32(eff.progress * 255)
+	return (h & 255) <= threshold
+}
+
 func (r *rtuiRenderer) fillRect(x, y, w, h int, style rtuiStyle) {
 	if r.desired == nil {
 		return
 	}
+	x += r.translateX
+	y += r.translateY
+	if eff := r.activeEffect; eff != nil && eff.kind == "slide" {
+		if eff.rect.w <= 0 || eff.rect.h <= 0 {
+			return
+		}
+		rect := rtuiIntersectRect(rtuiRect{x: x, y: y, w: w, h: h}, eff.rect)
+		x, y, w, h = rect.x, rect.y, rect.w, rect.h
+	}
+	style = r.effectStyle(style)
 	for yy := y; yy < y+h; yy++ {
 		for xx := x; xx < x+w; xx++ {
 			if xx < 0 || yy < 0 || xx >= r.width || yy >= r.height {
+				continue
+			}
+			if !r.effectCellVisible(xx, yy) {
 				continue
 			}
 			r.desired.setCell(xx, yy, " ", 1, style.fg, style.bg, style.attr)

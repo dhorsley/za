@@ -136,7 +136,7 @@ func (t *rtuiRealTerminal) leaveAlt() error {
 }
 
 func (t *rtuiRealTerminal) enableMouse() error {
-	if err := t.write([]byte("\x1b[?1000h\x1b[?1002h\x1b[?1015h\x1b[?1006h")); err != nil {
+	if err := t.write([]byte("\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h")); err != nil {
 		return err
 	}
 	t.mouse = true
@@ -147,7 +147,7 @@ func (t *rtuiRealTerminal) disableMouse() error {
 	if !t.mouse {
 		return nil
 	}
-	err := t.write([]byte("\x1b[?1006l\x1b[?1015l\x1b[?1002l\x1b[?1000l"))
+	err := t.write([]byte("\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l"))
 	t.mouse = false
 	return err
 }

@@ -122,6 +122,10 @@ E. [Appendix E - Worked Example Script](#appendix-e-worked-example-script)
 
 F. [Appendix F - C Library Imports (FFI)](#appendix-f-c-library-imports-ffi)
 
+G. [Appendix G - RTUI Tutorial](#appendix-g-rtui-tutorial)
+
+H. [Appendix H - RTUI Reference](#appendix-h-rtui-reference)
+
 <div style="page-break-after: always;"></div>
 
 # Preface
@@ -3258,609 +3262,95 @@ The TUI system uses maps to configure display properties like position (Row, Col
 
 ### 38.15 Retained-Mode TUI (RTUI)
 
-RTUI provides an owned terminal session, retained cell-buffer renderer, widget
-tree with layout, progress bars, interactive controls, and a validated theme
-layer. Its functions live in the `rt` category namespace with short
-category-local names; they are not flat global functions or `std::` functions.
+RTUI is Za's retained-mode terminal interface toolkit. Instead of writing
+escape sequences or redrawing the screen by hand, you create widgets, attach
+them to a widget tree, update their options, and let RTUI handle layout,
+focus, rendering, events, and terminal cleanup. It is suited to interactive
+dashboards, monitors, editors, and other full-screen terminal tools.
 
-Use qualified names in help and discovery: `help rt::open` shows one function,
-`help rt` lists the RTUI category, and `funcs("rt")` searches the category and
-qualified names. A bare name shared with a flat function (for example `help
-remove`) lists every matching candidate. `func_categories()` includes
-namespace categories such as `rt`, with each category mapped to its sorted
-bare local function names; the returned category lists can be indexed normally,
-for example `func_categories()["rt"]`. `func_inputs()`, `func_outputs()`, and
-`func_descriptions()` remain flat, while `func_namespace_metadata()` returns
-category-scoped maps with `category`, `name`, `qualified`, `in`, `out`, and
-`action` for tools and documentation generation.
+RTUI functions live in the `rt::` namespace and are called as `rt::open()`,
+`rt::create(...)`, and so on. They are not flat global functions. Use
+`help rt::open`, `help rt` or `funcs("rt")` to explore the API.
+
+RTUI owns the alternate screen, mouse reporting, raw keyboard input, and
+cursor visibility while a session is open. Do not mix `println`, logging, or
+blocking input/TUI calls into an active RTUI session. RTUI requires an
+interactive terminal; it works on Unix-like terminals and on Windows consoles
+with virtual-terminal support.
+
+#### A minimal session
 
 ```za
 rt::open()
 try
-    rt::theme_set(map(
-        .styles: map(.brand: map(.fg: rt::color_rgb(120, 200, 255), .bold: true)),
-        .formats: map(.progress_percent: "{value}/{max} ({percent}%)")
-    ))
     panel = rt::create("panel")
     rt::set(panel, map(
-        .x: 2, .y: 2, .width: 40, .height: 8,
+        .x: 2, .y: 1, .width: 40, .height: 6,
         .layout: "vertical", .padding: 1, .spacing: 1,
-        .border: "default", .title: "Status"
+        .title: "Hello RTUI"
     ))
     rt::add(0, panel)
 
     label = rt::create("label")
-    rt::set(label, map(.text: "Wide glyph: 界  combining: e\u0301", .style_role: "brand"))
+    rt::set(label, map(.text: "Press q to quit"))
     rt::add(panel, label)
 
-    progress = rt::create("progress")
-    rt::set(progress, map(.value: 42, .min: 0, .max: 100, .expand: true))
-    rt::add(panel, progress)
-
     rt::render()
+    quit = false
+    while not quit
+        ev = rt::poll(200)
+        continue if ev == nil
+        if ev["type"] == "key" and ev["key"] == "char" and ev["ch"] == "q"
+            quit = true
+        endif
+    endwhile
 catch err
-    rt::close()
+    try
+        rt::close()
+    catch cerr
+    endtry
     throw err
 endtry
 rt::close()
 ```
 
-#### Session and renderer functions
+The `try`/`catch` block guarantees that `rt::close()` restores the terminal
+even when your application fails. `rt::close()` is idempotent.
 
-| Function | Description |
-| --- | --- |
-| `rt::open()` | Enter raw mode, alternate screen, and hide cursor; one session only |
-| `rt::close()` | Restore terminal state; idempotent |
-| `rt::size()` | Return `[columns, rows]`, refreshing on terminal resize |
-| `rt::clear()` | Clear the desired cell buffer |
-| `rt::put(row, col, text)` | Place sanitized text at 1-based row/column (manual renderer mode) |
-| `rt::render()` | Compose widgets when active, otherwise emit changed manual cells |
-| `rt::invalidate()` | Force a full redraw on next render |
+#### Core ideas
 
-#### Theme and color functions
+- **Session:** `rt::open()` starts the terminal session; `rt::poll()` waits for
+  input and returns event maps; `rt::render()` forces an explicit redraw.
+  Widget updates and `rt::poll()` redraw changed cells incrementally.
+- **Widget tree:** `rt::create(type)` returns a handle, `rt::set(handle, opts)`
+  updates it, and `rt::add(parent, child)` attaches it. Handle `0` is the root
+  widget. `rt::get(handle)` inspects normalized options and allocated
+  geometry; `rt::remove(handle)` destroys a subtree.
+- **Layout:** the root uses absolute placement by default, while panels and
+  containers stack children vertically. Use `horizontal`, `grid`, `dock`,
+  `panel_area`, `split_pane`, `splitter`, or `scroll_view` for other layouts,
+  plus `flex`, `width_pct`, `min_*`/`max_*`, `padding`, and `spacing`.
+- **Events:** `Tab`/`Shift-Tab` move focus; arrows and Enter/Space operate the
+  focused widget; mouse presses and wheel events are routed automatically.
+  Widgets emit events such as `select`, `change`, `activate`, `submit`,
+  `toggle`, `scroll`, `resize`, and drag/move events.
+- **Themes:** semantic theme roles (`accent`, `selected`, `focused`, `panel`,
+  `tooltip`, etc.) style widgets. Color options accept packed colors, named
+  colors, and `#rgb`/`#rrggbb` strings.
+- **Advanced interaction:** RTUI includes tooltips, double-click activation,
+  modal overlays, panel resizing/reordering/floating, drag-and-drop with typed
+  payloads and filters, scrollbar dragging, effects, and asynchronous widget
+  updates.
 
-| Function | Description |
-| --- | --- |
-| `rt::color_rgb(r, g, b)` | Pack an RGB color (`0..255` components) |
-| `rt::color_index(index)` | Pack an indexed color (`0..255`) |
-| `rt::theme_default()` | Restore the built-in default theme |
-| `rt::theme_set(theme_map)` | Validate and apply a partial or complete theme over defaults |
-| `rt::theme_get()` | Return the active normalized theme map |
-| `rt::clipboard_set(text)` | Store text in the RTUI clipboard and emit OSC 52 when supported |
-| `rt::clipboard_get()` | Return the RTUI clipboard text |
-| `rt::set_title(title)` | Set the terminal title via OSC 0 |
-| `rt::notify(title, body)` | Emit a terminal notification via OSC 9 |
-| `rt::synchronized_output(enabled)` | Frame renders with DEC synchronized-output markers |
+#### Where to go next
 
-Theme maps accept these optional sections:
-
-- `styles` (alias `colors`): semantic roles mapped to `fg`/`bg` packed colors
-  and boolean attributes `bold`, `dim`, `italic`, `underline`, `blink`,
-  `reverse`, `hidden`, and `crossed`. Default roles include `base`, `muted`,
-  `accent`, `success`, `warning`, `error`, `panel`, `panel_border`,
-  `panel_title`, `focused`, `selected`, `input`, `cursor`, `button`,
-  `button_focus`, `hover`, `pressed`, `dragging`, `drop_target`, `status`,
-  `disabled`, `progress_fill`, `progress_empty`, and `progress_label`.
-  Roles are layered over `base`: when a role omits `fg` or
-  `bg`, the corresponding base color is inherited (set `base` colors to theme
-  the default text and background); explicit role colors and per-widget
-  `.fg`/`.bg` overrides win. Providing explicit `fg`/`bg` in a role style
-  clears any inherited `reverse` attribute unless `reverse` is also specified
-  (so colored cursors/selection/focus bars do not silently invert), and
-  `rt::theme_from_tui` clears the default reverse attributes when converting
-  explicit TUI highlight/selection colors. `focused` styles the current
-  keyboard cursor row/item when a table, tree, list/radio group, dropdown,
-  file/fuzzy selector, command palette, or deepest open menubar row has focus;
-  `selected` styles persistent highlighted rows/items when the widget does not
-  have focus, selected tabs, and highlighted parent rows in an open menubar
-  path. `cursor` styles the text insertion caret separately from text
-  selections, which use `selected`. `dragging` styles the picked-up panel
-  border/title during a reorder drag, and `drop_target` styles the sibling
-  panel currently under the pointer. The default theme gives `focused`,
-  `selected`, and `cursor` distinct colors.
-- `border_styles`: named border glyph sets using keys `tl`, `tr`, `bl`, `br`,
-  `tm`, `bm`, `lm`, `rm`, `iv`, and `ih`; a value can also be an existing style
-  name alias. Every glyph must be one printable single-cell glyph.
-- `borders`: widget/role to border-style names used when `border` is `default`
-  (built-ins include `panel`, `modal`, `focused`, `dragging`, `drop_target`,
-  and `default`). Built-in border styles are `single`, `rounded`, `double`,
-  `heavy`, `dashed`, `ascii`, and `none`.
-- `glyphs`: flat named UI glyphs such as `selection`, `cursor`,
-  `checkbox_checked`, `arrow_up`, `divider_h`, and `tree_branch`, plus nested
-  `progress_h` and `progress_v` sets with `filled`, `partial`, `empty`, and
-  `head`.
-- `formats`: progress templates such as `progress_percent`, `progress_count`,
-  `progress_both`, and `progress_none`. Placeholders are `{percent}`,
-  `{value}`, `{max}`, `{remaining}`, and `{width}`.
-- `color_mode`: `auto`, `truecolor`, `256`, `16`, `mono`, or output color
-  quantization applied to theme/widget styles.
-
-Theme validation rejects unknown sections/keys, malformed or out-of-range
-colors, control-character glyphs/formats, non-single-cell border/bar glyphs,
-unknown border references, and unknown format placeholders. Failed updates
-leave the active theme unchanged.
-
-#### Widget functions
-
-| Function | Description |
-| --- | --- |
-| `rt::create(type)` | Create a widget: `label`, `panel`, `container`, `spacer`, `progress`, `button`, `checkbox`, `radio_group`, `select_list`, `input`, `status_bar`, `text_area`, `table`, `menu`, `dropdown`, `menubar` (alias `menu_bar`), `log_view`, `scroll_view`, `panel_area`, `tabs`, `split_pane`, `modal`, `tree`, `grid`, `dock`, `file_selector`, `fuzzy_selector`, `command_palette`, `chart`, `markdown`, `slider`, `spinner`, or `splitter`; returns handle |
-| `rt::set(handle, options)` | Validate and merge widget options; handle `0` is the root |
-| `rt::get(handle)` | Return normalized options plus last computed allocation geometry |
-| `rt::add(parent, child)` | Attach a widget under root `0` or another widget; cycles are rejected |
-| `rt::remove(handle)` | Detach and destroy a widget and its descendant subtree |
-| `rt::append(handle, value)` | Append an item to list-like widgets (`items`), append a row to a table, append text to an input/text area, or append a line to a log viewer |
-| `rt::from_md(markdown)` | Create a scrollable `markdown` widget from Markdown text |
-| `rt::bind_key(key_spec, action)` | Bind a key (`ctrl_l`, `f5`, `char:q`, etc.) to emit an `action` event |
-| `rt::unbind_key(key_spec)` | Remove a key binding |
-
-Widget options include absolute placement (`x`, `y`, `width`, `height`),
-minimum sizes (`min_width`, `min_height`), layout (`absolute`, `vertical`,
-`horizontal`, `grid`, `dock`), `padding` (integer or `top`/`right`/`bottom`/`left` map),
-`spacing`, `expand`, `align` (`left`/`center`/`right`), `valign`
-(`top`/`middle`/`bottom`), `hidden`, `enabled`, `focusable`, `border`
-(boolean, `default`, `none`, or theme border style name), `title`, `text`,
-`value`/`min`/`max`, `checked`, `items`, `selected`, `placeholder`,
-`detail`, `max_length`, `cursor`, `scroll`, `scroll_x`, `open`, `follow`, `headers`,
-`rows`, `ratio`, `columns`, `dock`, `path`, `values`, `series`, `gradient`,
-`gradient_roles`, `chart`, `resample`, `graph_background`, `sortable`, `sort_column`,
-`sort_desc`, `tree`, `tree_column`, `tree_role`, `max_width`, `max_height`,
-`flex`, `width_pct`, `height_pct`, `wrap`, `ellipsis`, `tab_index`, `masked`
-(alias `password`), `column_widths`, `resizable_columns`, `hscroll`, `multi_select`, `step`,
-`interval_ms`, `ratios`, `resizable`, `linked`, `reorderable`, `scrollable`,
-`row_spacing`, `tile_break`, `tile_row_height`, `tile_row_weight`,
-`tile_row_span`, `floating`, `float_x`, `float_y`, `float_width`,
-`float_height`, `float_z`, `dock_modifier`,
-`move_modifier` (`alt`/`ctrl`/`shift`/`none`), `movable`, `child_order`
-(array of child handles used to reorder children programmatically),
-`accessible_role`,
-`accessible_label`, `accessible_description`, `dir` (`ltr`/`rtl`/`auto`
-metadata), `orientation`
-(`horizontal`/`vertical`), `direction`
-(`ltr`/`rtl`/`btt`/`ttb`, with `up`/`down` aliases), `format` (`percent`, `count`, `both`, `none`, or a
-validated template), and style selectors `style_role`, `border_role`,
-`title_role`, `fill_role`, `empty_role`, `label_role`, `tree_role`, plus direct `fg`/`bg`
-and attribute overrides (`hidden_attr` selects the hidden text attribute).
-Containers and panels default to vertical layout, the root defaults to
-absolute layout, and panels draw a border by default. In horizontal/vertical
-layouts, `flex` allocates remaining main-axis space by weight (falling back to
-equal `expand` sharing), `width_pct`/`height_pct` size non-flex children by
-percentage, and `max_width`/`max_height` cap allocated sizes; `label` supports
-`wrap` and `ellipsis`. `tab_index` changes focus traversal order stable-sorted
-by value. Accessible role/label/description and `dir` are exposed via
-`rt::get()` for external accessibility tooling; terminal-level RTL shaping is
-not implemented.
-
-Interactive widget kinds are `button`, `checkbox`, `radio_group` (alias
-`radio`), `select_list` (aliases `select`, `list`), `input` (alias
-`text_input`), `text_area` (aliases `textarea`, `multiline`), `table`,
-`menu`, `dropdown`, `log_view` (alias `log`), `markdown`, `scroll_view` (alias
-`scroll`), `tabs` (alias `tab`), `tree`, `markdown`, `slider`, and `split_pane` (alias
-`split`) containers.
-They are focusable by default (except containers where noted) and support
-`checked` (boolean), `items` (array), and `selected` (zero-based index)
-options. `rt::get()` includes these values plus `focused`, the ordered
-`children` handle array, `allocated_x`, `allocated_y`, `allocated_width`, and
-`allocated_height`.
-
-#### Text entry and status widgets
-
-- `input`: single-line editing with `text`, `placeholder`, `max_length`,
-  `cursor`, and `selected` options. Left/Right/Home/End move the cursor over
-  grapheme clusters (a base glyph plus combining marks, variation selectors,
-  emoji modifiers, keycap suffixes, ZWJ sequences, or regional-indicator flag
-  pairs);
-  Shift+Left/Right extends a selection by cluster (Ctrl-A selects all);
-  Backspace/Delete delete the selection or adjacent cluster; printable
-  characters and bracketed paste insert text (single-line sanitized); Enter
-  emits `submit`. Supports Undo/Redo (`Ctrl-Z`/`Ctrl-Y`), copy/cut/paste
-  (`Ctrl-C`/`Ctrl-X`/`Ctrl-V`) through the RTUI clipboard, mouse-drag selection,
-  and `masked` (`password`) display that hides content without changing events.
-- `text_area`: simple multiline edit box with the same selection/deletion/
-  paste behavior plus Enter inserting a newline, Up/Down preserving display
-  column and grapheme boundaries across lines (including wide/emoji clusters),
-  Home/End per line, and PageUp/PageDown. It keeps the cursor visible by scrolling vertically
-  (`scroll`) and horizontally (`scroll_x`, in display columns) as needed.
-  Ctrl-S emits `submit` with the current text and Escape emits `cancel` with
-  the current text; `change`/`cursor` events continue to report edits and
-  cursor movement. Applications decide what save/cancel mean.
-- `status_bar` (alias `status`): fills content with the `status` style and
-  draws `text` left and optional `detail` right.
-- Editing changes emit `change` with `widget`, `value`/`text`, and `cursor`;
-  cursor-only moves emit `cursor` (including `selection_start`, and `row`/`col`
-  for `text_area`); Enter on `input` emits `submit`.
-
-#### Advanced widgets
-
-- `table`: `headers` and `rows` arrays, column-aligned rendering, `selected`
-  row navigation with Up/Down/Home/End/PageUp/PageDown, Enter activation, mouse
-  row selection, mouse-wheel scrolling, and a scrollbar when rows exceed the
-  visible height. Cell text ellipsizes automatically when its column is
-  narrower than the content (set `ellipsis false` to opt out), so scripts should
-  pass full values rather than pre-truncating cells. `column_widths` overrides automatic column sizing,
-  `hscroll` enables horizontal scrolling (Left/Right and `scroll_x`), and
-  `multi_select` enables Ctrl-click multi-row selection with `Ctrl-C` copying
-  selected rows as tab-separated text to the RTUI clipboard. `resizable_columns`
-  (default `true`) enables interactive column resizing by dragging the `│`
-  separator between adjacent headers or the trailing header space after the
-  last column; widths clamp to a minimum. Non-`hscroll` tables first grow into
-  unused table width and then compensate by shrinking columns to the right,
-  while shrinking a divider transfers width to the adjacent column; `hscroll`
-  tables resize only the dragged column. Active separators are highlighted and `column_resize_start`,
-  `column_resize`, and `column_resize_end` events carry `widget`, `column`,
-  `width`, and `widths`; Escape cancels an active drag and restores the prior
-  widths (`cancelled true`). `resolved_column_widths` is available through
-  `rt::get()` for introspection. Setting `sortable` makes header clicks emit `sort` events
-  (`widget`, `column`, `descending`, `label`); `sort_column`/`sort_desc`
-  select the displayed sort indicator (`▲`/`▼`). Setting `tree` enables
-  hierarchical rows: a row map accepts `cells`, optional `children`, `expanded`
-  (default `true`), `id`, `style_role`, and `cell_styles` (per-cell theme role
-  names), while array rows remain leaves. `tree_column` chooses the cell that
-  receives connector prefixes (default `0`) and `tree_role` styles them. Tree
-  rendering draws `│`, `├─`, and `└─` connectors while keeping fixed columns
-  aligned; nodes start expanded, Left/Right and Enter/Space (or clicking the
-  prefix) collapse/expand branches and emit `toggle` events with `widget`,
-  `index`, `expanded`, and optional `id`, and selection events include `id`
-  when present. Tree-aware wheel scrolling, scrollbar sizing, and sort-header
-  clicks follow the visible row count.
-- `menu`: vertical selectable menu with arrow/Home/End/Page navigation, Enter
-  activation, and mouse selection. `dropdown` displays the selected item with
-  an arrow; Enter/Space or click opens it, arrows change selection, and
-  Enter/Space or row click commits and closes.
-- `menubar` (alias `menu_bar`): horizontal menu bar with opaque dropdown
-  popups, nested submenus, separators, disabled entries, checkmarks, shortcut
-  display text, and commands. `items` is an array of top-level menu maps
-  (`label`, `items`); leaf items accept `label`, `command`/`value`,
-  `shortcut`, `enabled`, `checked`, `separator`, and nested `items`. Prefix a
-  label character with `&` to define a mnemonic accelerator (`&File` displays
-  `File`, activates with Alt+F, and underlines the mnemonic glyph); `&&`
-  displays a literal `&`; an explicit `.mnemonic` string overrides the label
-  marker. Matching is case-insensitive and works for UTF-8 labels. Alt+key
-  activates the matching top-level menu globally (even while an input or
-  another widget is focused, unless blocked by a modal), moves focus to the
-  menubar, and opens/switches/toggles that menu; ESC+key, xterm
-  modifyOtherKeys, and kitty keyboard Alt encodings are accepted. F10 opens
-  the focused/selected top-level menu from anywhere and closes it when
-  toggled. Focused menubar uses
-  Left/Right to choose a top-level menu and Down/Enter/Space to open it. While
-  open: Up/Down/Home/End/Page keys navigate (skipping disabled entries and
-  separators), Enter/Space activates or opens submenus, Right opens submenus
-  or moves to the next top-level menu, Left closes a submenu or moves to the
-  previous top-level menu, item mnemonic characters activate/open their item
-  immediately, other typed letters select matching items by prefix, Escape
-  closes one level at a time, and Tab closes the popup. Mouse clicks
-  open/switch top-level menus, activate items, or dismiss on an outside click.
-  Popups are clipped/positioned within the terminal, drawn after normal
-  widgets, and scroll when long. Events: `open` (`widget`, `index`, `label`,
-  `path`, `indices`), `select` (`widget`, `index`, `selected`, `value`,
-  `path`, `indices`), `close` (`widget`, `reason`, `path`, `indices`), and
-  `activate` (`widget`, `label`, `command`/`value`, optional `shortcut`,
-  `checked`, `path`, `indices`).
-- `log_view`: `items` rendered as log lines; follows the tail by default
-  (`follow` true), with Up/Down/PageUp/PageDown/Home/End and wheel scrolling.
-- `markdown`: renders Markdown text using RTUI theme roles with word wrapping.
-  Supports headings, paragraphs, bold/italic/strikethrough, inline code,
-  links/images, bullet and ordered lists, blockquotes, fenced code blocks,
-  pipe tables, and horizontal rules. Up/Down/PageUp/PageDown/Home/End and mouse wheel scroll the
-  rendered content; `rt::from_md(markdown)` is a convenience that creates and
-  populates this widget. Legacy `md2ansi()` and RTUI markdown share the same
-  parser with separate output backends.
-- `slider`: horizontal or vertical value control using `value`, `min`, `max`,
-  and `step`; arrow keys, Page keys, Home/End, and mouse clicks change the value
-  and emit `change` events.
-- `spinner`: animated single-frame indicator using `items` frames,
-  `interval_ms`, and `selected` (used when `interval_ms` is 0).
-- `scroll_view`: vertically lays out children in a scrollable viewport with
-  `scroll`/`scroll_max`, wheel/PageUp/PageDown/Home/End scrolling, and a
-  scrollbar using `scrollbar_track`/`scrollbar_thumb` glyphs. Positive child
-  `flex` values act as explicit row heights, allowing opt-in vertical
-  panel-edge resizing and reordering of scroll-view rows.
-- `panel_area`: implicit tiled panel container for direct panel children; no
-  per-row wrapper containers are required. Rows are derived from each child's
-  `tile_break` (first child always starts a row), with horizontal `spacing`
-  between panels and optional `row_spacing`. A child with `tile_row_span`
-  greater than 1 occupies consecutive rows; later rows skip the occupied
-  column and widths align across the spanned group, allowing side-column
-  mosaics without wrapper containers. Scrollable areas use explicit
-  `tile_row_height` values; non-scrollable areas distribute viewport height by
-  row `tile_row_weight`. Horizontal/vertical panel-edge resizing (`resizable`)
-  updates panel `flex` widths or row heights/weights, and `reorderable` panel
-  moves/drops join, reorder, wrap, or create implicit rows using child
-  `min_width` fit checks. Resize events include `axis` (`horizontal` or
-  `vertical`); panel moves emit the standard `move_start`/`move`/`move_end`
-  events and drop feedback uses filled `drop_target` rectangles. A direct
-  child can be detached into a floating overlay with `floating true`, an
-  explicit relative rectangle (`float_x`/`float_y` are 1-based within the panel
-  area; `float_width`/`float_height`) and `float_z` ordering; floating panels
-  are excluded from implicit rows, clamped to the panel area, drawn above
-  tiled panels, and hit-tested topmost first. Clicking raises a floating panel.
-  Dragging a floating title moves it, dragging its left/right/bottom edges or
-  bottom corners resizes it, dragging a tiled panel outside the panel area
-  detaches it, and `dock_modifier` (default `ctrl`) plus a drop onto a tiled
-  target previews the normal filled drop target and redocks it; setting
-  `floating false` also returns it to tiled layout. Floating move/resize events
-  include `floating true` plus the rectangle fields and `edge`/`z` as
-  applicable (`move_end` reports `docked`), and `rt::get()` exposes the current
-  floating state and geometry. Inactive or zero-size geometry should not be
-  treated as a layout snapshot.
-- `tabs`: `items` tab labels (or child titles) with child pages; only the
-  selected page is laid out/focused/rendered. Left/Right/Home/End and header
-  clicks change tabs and emit `select`.
-- `split_pane`: splits content between the first two children using
-  `orientation` (`horizontal` = side-by-side, `vertical` = stacked) and
-  `ratio` (0..1), drawing a divider glyph.
-- `splitter`: optional N-child tiling split container using `orientation` and
-  `ratios` weights with explicit 1-cell dividers. Layout resizing is opt-in
-  with `resizable true` (default `false`); dragging a divider transfers space
-  between adjacent panes and respects child `min_*`/`max_*` constraints.
-  `linked true` lets overflow redistribute to further siblings in the group.
-  `resizable` can be toggled at runtime without changing current geometry;
-  disabling cancels drags, enabling after layout derives ratios from the
-  current child rectangles. Dividers highlight on hover/drag and resize
-  activities emit `resize_start`, `resize`, and `resize_end`.
-- Panel-edge resize on existing `horizontal`/`vertical` containers: setting
-  `resizable true` (default false) opts into direct panel-edge resizing
-  without adding divider cells or glyphs. Dragging a child panel's own edge or
-  border transfers space to adjacent siblings using their `flex` weights and
-  `min_*`/`max_*` constraints; `linked true` redistributes overflow within the
-  sibling group. Runtime `resizable` changes preserve current geometry.
-- Panel reordering: `reorderable true` (default false) on horizontal/vertical
-  containers allows movable children (`movable`, default true) to be dragged
-  to a new sibling position by their panel title bar or with the configured
-  `move_modifier` (default `alt`). The drag target follows pointer overlap, so
-  entering an adjacent sibling reorders the moved child toward that sibling,
-  including drops on its title bar. The picked panel uses the `dragging` style
-  with a heavy border. Drop positions are rendered as filled `drop_target`
-  rectangles over the resolved insertion zone (leading/trailing half for
-  before/after, with the underlying glyphs preserved); target borders are not
-  restyled. Drag targets are resolved across the
-  layout tree: dropping on any panel/container resolves the deepest visible
-  reorderable container under the pointer and reparents the dragged child into
-  that container. Dropping over a target panel's main area inserts before/to
-  the left of it; only the trailing horizontal edge strip (last few columns)
-  inserts after/to the right of it (below it in a vertical stack). Horizontal rows
-  check child `min_width` plus spacing against the row width; if the moved
-  child does not fit, the drop wraps to the next row down (or a new row below
-  the target row). Empty leading/trailing space inserts at the start/end.
-  Reordering and cross-container moves emit `move_start`, `move`, and
-  `move_end` with source/target container and child handles plus source/target
-  indices.
-- `tree`: nested `items` maps (`text`, optional `expanded`, recursive
-  `children`) or string leaves; Up/Down/Home/End select visible nodes,
-  Left/Right and Enter/Space expand/collapse branches, and clicks select.
-  Branch expansion emits `toggle`; selection emits `select` with `text`,
-  `value`, `index`, and `depth`.
-- `modal` (alias `dialog`): panel-like overlay that restricts focus to its
-  descendant widgets (plus itself if focusable). Adding/showing a modal saves
-  the previous focus and moves focus inside; removing/hiding it restores the
-  saved focus when still eligible. It uses the `modal` border role and title
-  styling.
-
-#### Input, event, focus, and async functions
-
-| Function | Description |
-| --- | --- |
-| `rt::poll([timeout_ms])` | Process queued updates/render changes, then return the next event map or `nil`. `0` is nonblocking; positive values wait that many milliseconds; negative values wait until an event, close, or task cancellation. Only one task may poll a session at a time; a concurrent poll returns an error immediately |
-| `rt::focus(handle)` | Assign keyboard focus to an eligible widget (or clear it with a negative handle); returns `true` on success and queues a `focus` event when changed |
-| `rt::focused()` | Return the focused widget handle, or `-1` when none is focused |
-| `rt::post(event_map[, timeout_ms])` | Enqueue an application event map (requiring a non-empty string `type`) on the bounded reliable event queue |
-| `rt::submit(handle, options[, timeout_ms])` | Enqueue a widget state update from foreground or background tasks. Updates for the same handle coalesce; `0` is nonblocking, positive waits up to the timeout, negative waits until space/close/cancel |
-| `rt::theme_from_tui(tui_style_map[, base_theme_map])` | Convert a TUI style map (`bg`, `fg`, `hi_bg`, `hi_fg`, `select_bg`, `select_fg`, `border` glyphs/colors) into a validated RTUI theme map suitable for `rt::theme_set` |
-| `rt::suspend()` | Leave raw mode, alternate screen, mouse, and cursor hidden state for running an external interactive command; marks the session suspended |
-| `rt::resume()` | Re-enter the RTUI terminal state after `rt::suspend`, invalidates buffers, and redraws |
-
-Interactive widgets use the theme's focus, selected, button, and disabled
-styles. Mouse reporting is enabled automatically when an RTUI session opens
-and disabled on close, suspend, and emergency restore. `Tab`/`Shift-Tab` move
-focus among visible, enabled, focusable widgets;
-arrow keys navigate lists/radio groups; `Home`/`End`/`PageUp`/`PageDown`
-navigate lists; `Enter` and space activate buttons/checkboxes or activate the
-current list selection. Mouse presses focus and activate/toggle/select the hit
-widget; wheel events move list selection. Selection changes produce `select`
-events, checkbox toggles produce `change`, buttons and Enter produce
-`activate`, and focus changes produce `focus` events.
-
-Event maps use `type` plus fields:
-
-- `key`: `key` (`char`, `enter`, `tab`, `shift_tab`, arrows, `home`, `end`,
-  `page_up`, `page_down`, `backspace`, `escape`, `ctrl_c`, etc.), `code`, and
-  for printable input `ch`, plus boolean `shift`, `alt`, `ctrl`.
-- `mouse`: `action` (`press`, `release`, `move`, `wheel_up`, `wheel_down`),
-  `button`, one-based `row`/`col`, and modifiers.
-- `paste`: `text`.
-- `focus`: `widget`, `old_widget`.
-- `action`: `binding`, `action` for a key registered with `rt::bind_key`.
-- Mouse events include `click_count` on press; double-click is `click_count == 2`.
-  Table `copy` events include `widget`, `text`, and `rows`.
-- `change` events from `slider` and inputs include `widget` and `value`/`text`.
-  Tables with `multi_select` include `selected_rows` in selection events.
-- `activate`: `widget`, and for list widgets `index`/`selected`/`value`.
-- `change`: `widget`, and for checkboxes `checked`/`value`; for input/text
-  areas `value`/`text` and `cursor`.
-- `cursor`: `widget`, `cursor`, optional `selection_start`, and for
-  `text_area` `row`/`col`.
-- `submit`: `widget`, `value`/`text`.
-- `cancel`: `widget`, `value`/`text` (emitted by `text_area` on Escape).
-- `select`: `widget`, `index`, `selected`, `value`; tree selections also carry
-  `text` and `depth`.
-- `toggle`: `widget`, `index`/`selected`, `expanded`, `text`/`value`.
-- `open`/`close`: `widget`, `open` (dropdown; menubar open/close also include
-  `path`/`indices`, and menubar close includes a `reason`).
-- `scroll`: `widget`, `scroll`, and for log views `follow`.
-- `resize`: `width`, `height` (emitted when terminal dimensions change);
-  splitter/panel-edge drags emit `resize_start`/`resize`/`resize_end` with
-  `widget`, `index`, `ratios`, and `sizes` (`panel_area` resizes also include
-  `axis`).
-- `column_resize_start`/`column_resize`/`column_resize_end`: interactive table
-  column drags with `widget`, `column`, `width`, and `widths`; `column_resize_end`
-  includes `cancelled: true` when Escape restores the pre-drag widths.
-- `move_start`/`move`/`move_end`: panel reorder or reparent drag with
-  `widget` (target container), `from_widget` (source container), `child`,
-  `from`, `to`, and `index` (`move_end` includes `moved`).
-- `update_error`: `widget`, `error` (emitted when a previously accepted
-  `rt::submit()` update for a still-existing widget fails during application;
-  updates targeting widgets removed before delivery are skipped silently).
-- Application-posted maps retain their fields; posted events are bounded at
-  256 entries and never silently discarded (overflow errors or uses the
-  requested backpressure wait).
-
-`rt::poll()` drains pending `rt::submit()` updates before waiting, applies
-them in submission order (coalesced updates keep the latest value per option),
-and uses the same widget post-processing and validation semantics as
-`rt::set()`. Updates for widgets destroyed before processing are skipped;
-failures applying an update to a still-existing widget are reported as an
-`update_error` event. `rt::render()` and `rt::get()` also drain pending updates
-synchronously. Update and event queues are bounded at 256 entries; blocked
-producers wake on queue space, session close, or task cancellation. Session
-shutdown clears queued work and releases blocked producers and polls.
-
-`rt::poll()` uses a single session-owned input reader/wait path and returns
-`nil` on timeout, controlled session close, or task cancellation. It is a
-single-consumer API: only one task may poll a given session at a time, and a
-concurrent call returns an error immediately rather than waiting for the
-active poll (including for `timeout_ms = 0`). Terminal resize detection
-refreshes buffers before emitting a `resize` event. In async tasks,
-cancellation stops waiting promptly and a blocked `rt::submit()` or
-`rt::post()` returns a cancellation error. Ordinary widget updates use
-incremental rendering against the displayed screen; full invalidation is
-reserved for explicit invalidation, resize, terminal resumption, and output
-failure recovery.
-
-#### Layouts and optional widgets
-
-- `grid`: container with `columns` (default 2) and `spacing`; distributes
-  available content width/height across rows/columns, giving remainder cells
-  to early columns/rows.
-- `dock`: container whose children declare `dock` as `top`, `bottom`, `left`,
-  `right`, or `fill`; children consume strips from the remaining content area
-  in child order, with spacing between strips.
-- `file_selector` (alias `file_picker`): directory browser using `path`.
-  `items` lists `..`, directories with trailing `/`, and files; Up/Down/Home/
-  End/PageUp/PageDown and clicking select rows; Enter on a directory updates
-  `path` and emits `navigate`; Enter on a file emits `activate` with its full
-  path; typed characters jump to matching entries.
-- `fuzzy_selector` (alias `fuzzy`): editable fuzzy query in `text` filters
-  `items` by case-insensitive subsequence; typed characters/Backspace/Ctrl-U/
-  Escape update the query (`change` events with `query`/`count`), Up/Down
-  select filtered items, and Enter emits `activate` with the selected value.
-- `command_palette` (alias `palette`): fuzzy selector whose items may be maps
-  with `label` and `command` (or `text`/`value`); activation includes
-  `command`/`label` when present.
-- `progress`: displays `value` between `min` and `max` horizontally or vertically.
-  Setting `gradient` enables btop-style meter rendering using the theme `meter`
-  glyph (default `■`): every cell is `■`, filled cells are selected by rounded
-  percentage thresholds, and `gradient_roles` selects theme style roles for
-  colour stops across the meter.
-- `chart`: plots numeric data using `chart` = `bar` (vertical blocks),
-  `sparkline` (one-row block ramp), `line` (dot plot), `braille` (filled 2×4
-  dot-matrix history graph), or `blocks` (eighth-block filled columns).
-  Single-series plots accept `values`; `braille` and `blocks` also accept
-  `series`, an array of maps with `values` plus optional `gradient` and style
-  fields (`style_role`, `fg`, `bg`, and text attributes). Multiple series
-  overlay in order. `direction` accepts `up`/`down` (or `btt`/`ttb`) to plot
-  upward or downward from the top/bottom edge for separate graph areas.
-  `graph_background` fills braille charts with a dim baseline glyph (`⣀` up,
-  `⠉` down) using `empty_role`, keeping empty graph rows visible. Charts
-  auto-scale to their data unless explicit `min` and `max` options fix the
-  range. For `braille` and `blocks` histories wider than the plot, `resample`
-  selects how samples map to columns: `peak` (default) takes the peak of each
-  index bucket, while `window` (alias `latest`) renders the newest samples
-  one-to-one so history scrolls smoothly without regrouping older columns;
-  braille charts in window mode use one symmetric sample per character cell
-  (both braille columns) so peaks move cell-by-cell without alternating
-  left/right half-cell glyphs. Because a terminal cell can only have one
-  foreground style, overlapping multi-series Braille cells combine their dot
-  masks and use the last contributing series' style for that cell; distinct
-  series colours cannot be preserved independently within the same cell.
-  With `gradient` enabled, higher
-  rows brighten toward the series foreground color and respect the active
-  theme color mode.
-- Controlled suspension: `rt::suspend()` restores the terminal for external
-  interactive commands and marks the RTUI session suspended (render/poll
-  report a suspended-session error); `rt::resume()` re-enters raw/alternate/
-  cursor state and redraws. Closing while suspended leaves the terminal
-  restored. Use this handoff to run a real external editor when an application
-  needs full editing features; RTUI itself intentionally provides only the
-  simple `text_area` edit box.
-- TUI compatibility: `rt::theme_from_tui` accepts existing TUI style maps,
-  including `[#bN]`/`[#N]`/numeric color codes and border glyph maps, and
-  returns a complete RTUI theme map with matching base/focused/selected colors
-  and border style roles.
-
-#### Example applications
-
-Run the retained examples from the repository root:
-
-- `./za eg/rt/sysmon/sysmon.za` — interactive process and resource monitor
-  with a live process table, filtering, process details, and confirmed
-  SIGINT/SIGTERM/SIGKILL delivery. Use Tab/Shift-Tab to move focus, type to
-  filter, arrows/Home/End/Page keys to browse, `p` to pause, `r` to refresh,
-  and Ctrl-C or `q` to quit.
-- `./za eg/rt/filebrowser/filebrowser.za [directory]` — directory browser
-  with metadata/preview and a simple RTUI edit box. Enter/click selects or
-  navigates, Refresh reloads, and Edit opens the selected text file in a
-  scrollable `text_area` view with title/status bars. Ctrl-S or the Save
-  button writes changes and returns to the browser; Escape or Cancel discards
-  changes; Tab reaches the action buttons. Ctrl-C or `q` quits. For full
-  editing features, hand off to an external editor through `rt::suspend()` /
-  `rt::resume()`.
-- `./za eg/rt/themegallery/themegallery.za` — live RTUI theme gallery. Select
-  a theme in the list or press `n`/`p` to cycle Default, Midnight, Paper,
-  Amber CRT, Mono Slate, and Legacy TUI themes. `d` restores the default
-  theme, `m` opens a themed modal that continues to respond to `n`/`p`, and
-  Escape closes it. The preview shows semantic styles, controls, progress
-  format templates, charts, collections, border styles, glyphs, and color
-  modes (`auto`, `truecolor`, `256`, `16`, `mono`) including a theme converted
-  with `rt::theme_from_tui()`. Semantic role samples use distinct background
-  tints per theme (attribute-based in `mono` mode). A top `menubar` provides
-  File/Themes/Help dropdowns with commands, shortcuts, separators, disabled
-  entries, nested Presets submenu, active-theme checkmarks, and Alt/item
-  mnemonic accelerators. The Controls
-  panel has an Edit Box tab (`e`) with a multiline `text_area` for typing and
-  pasting UTF-8, combining marks, CJK/Hangul, and fullwidth text; the
-  dashboard also previews multilingual and mixed-width content. Ctrl-C quits.
-- `./za eg/rt/minesweeper/minesweeper.za` — colour/Unicode Minesweeper game
-  with a start/options menu and Beginner (9×9, 10 mines), Intermediate
-  (16×16, 40 mines), and Expert (16×30, 99 mines) difficulties. The board
-  uses coloured Unicode cells (`■`, `⚑`, `✹`, `·`, and `1`–`8`) with a
-  highlighted cursor, first-click safety, flood reveal, flag handling, win/loss detection, and restart. In the menu use Up/Down or
-  W/S and Enter/Space or click to choose; in game use arrows/WASD to move,
-  Space/Enter or left click to reveal, `f` or right click to flag, `r` to
-  restart, `m` or Escape to return to the menu, and `q` or Ctrl-C to quit.
-- `./za eg/rt/mandelbrot/mandelbrot.za [mode] [cols rows] [max_iter]` —
-  animated colour Mandelbrot viewer. `ansi` (default) uses Unicode
-  half-block cells with separate foreground/background RGB colours for two
-  vertical samples per cell; `ascii` uses a coloured density ramp. Auto-size
-  fills the terminal width and height (minus the hint/status rows), using
-  `term_w()`/`term_h()`; explicit `cols rows` overrides are also supported.
-  The view starts on the full set, smoothly pans toward the Misiurewicz-style
-  target near `-0.1011+0.9563i`, zooms continuously with iteration depth
-  increasing automatically, and resets before detail becomes flat. `max_iter`
-  sets the base iteration limit (default 40). Controls: Space/`p` pause,
-  `+`/`-` zoom speed, Arrows/WASD pan, `r` reset, `m` toggle ANSI/ASCII,
-  and `q`/Escape/Ctrl-C quit.
-- `./za eg/rt/fps/fps.za [mode] [seconds] [cols] [rows]` — manual RTUI
-  throughput/FPS benchmark for comparing terminal consoles. `mode` is `both`
-  (default), `widgets`, or `manual`; each mode runs for `seconds` (default 3)
-  using a payload grid of `cols` by `rows` (default 80×24 = 1,920 printable
-  ASCII characters per frame; `0 0` uses the full current terminal size).
-  Every payload character changes each frame, so the reported FPS and
-  characters/sec reflect the full known load. Results print after the terminal
-  is restored. Press `q`, Escape, or Ctrl-C to abort early.
-
-Widget text is literal and control sequences are stripped. Embedded ANSI
-escape/OSC sequences, C0/C1 controls, and invalid UTF-8 cannot pass through as
-terminal commands. Combining marks, variation selectors, emoji skin-tone
-modifiers, keycap suffixes, tag characters, and ZWJ sequences stay attached to
-their grapheme cluster; regional-indicator pairs form one flag cluster; East
-Asian wide/fullwidth glyphs and emoji-presentation glyphs occupy two cells;
-widgets are clipped to their parent content rectangles. Normal terminal output (`println`, `pf`, logging, and
-blocking immediate-mode TUI/input functions) must not be used while an RTUI
-session owns the terminal. Creating/using widgets switches rendering to
-composed widget frames; a manual `rt::put` workflow remains available when no
-widgets are used. RTUI requires an interactive terminal: it works on Unix-like
-terminals and on Windows consoles with virtual-terminal support, and returns an
-error outside a TTY or when raw/VT mode cannot be enabled.
+For a step-by-step introduction and complete runnable examples, see
+[Appendix G — RTUI Tutorial](#appendix-g-rtui-tutorial). For exhaustive
+documentation of functions, widgets, options, events, and themes, see
+[Appendix H — RTUI Reference](#appendix-h-rtui-reference). The repository also
+contains runnable applications under `eg/rt/`, including `ansigallery`,
+`filebrowser`, `themegallery`, `minesweeper`, `mandelbrot`, `fps`, `mon`, and
+`logviewer`.
 
 ### 38.16 Notification Operations
 
@@ -5540,14 +5030,15 @@ reg_filter, reg_match, reg_replace
 
 ## rt
 
-**Functions (26):**
+**Functions (36):**
 
 These functions are namespace-local and are called with the `rt::` prefix.
 
-rt::add, rt::append, rt::bind_key, rt::clear, rt::clipboard_get, rt::clipboard_set, rt::close,
-rt::color_index, rt::color_rgb, rt::create, rt::focus, rt::focused, rt::from_md, rt::get,
-rt::invalidate, rt::notify, rt::open, rt::poll, rt::post, rt::put, rt::remove, rt::render,
-rt::resume, rt::set, rt::set_title, rt::size, rt::submit, rt::suspend, rt::synchronized_output,
+rt::add, rt::ansi_art, rt::ansi_art_file, rt::append, rt::bind_key, rt::clear,
+rt::clipboard_get, rt::clipboard_set, rt::close, rt::color_index, rt::color_rgb,
+rt::create, rt::focus, rt::focused, rt::from_md, rt::get, rt::invalidate, rt::notify,
+rt::open, rt::poll, rt::post, rt::put, rt::remove, rt::render, rt::resume, rt::set,
+rt::set_title, rt::size, rt::submit, rt::suspend, rt::synchronized_output,
 rt::theme_default, rt::theme_from_tui, rt::theme_get, rt::theme_set, rt::unbind_key
 
 ## smtp
@@ -9195,3 +8686,1481 @@ FFI is available in builds that include cgo and libffi support.
 ---
 
 *This appendix documents Za's experimental FFI feature. The API may change in future versions. Test thoroughly before relying on FFI in production.*
+
+# Appendix G — RTUI Tutorial
+
+This appendix teaches RTUI from the ground up. Each section explains the
+concept before showing code, then walks through the options and events used in
+the example. For per-option and per-event reference tables, see
+[Appendix H — RTUI Reference](#appendix-h-rtui-reference).
+
+Run complete examples from the repository root:
+
+```sh
+./za my_rtui_script.za
+```
+
+RTUI requires an interactive terminal or PTY.
+
+## G.1 Your first RTUI program
+
+An RTUI application has five phases: open a session, build a widget tree,
+render, process events, and restore the terminal. The `try`/`catch` block is
+important because it guarantees terminal cleanup even if the script throws.
+
+```za
+rt::open()
+try
+    panel = rt::create("panel")
+    rt::set(panel, map(
+        .x: 2, .y: 1, .width: 44, .height: 8,
+        .layout: "vertical", .padding: 1, .spacing: 1,
+        .title: "My first RTUI app"
+    ))
+    rt::add(0, panel)
+
+    hello = rt::create("label")
+    rt::set(hello, map(.text: "Press q or Ctrl-C to quit", .style_role: "accent"))
+    rt::add(panel, hello)
+
+    progress = rt::create("progress")
+    rt::set(progress, map(.value: 42, .min: 0, .max: 100, .expand: true))
+    rt::add(panel, progress)
+
+    rt::render()
+    quit = false
+    while not quit
+        ev = rt::poll(200)
+        continue if ev == nil
+        if ev["type"] == "key"
+            if ev["key"] == "ctrl_c" or (ev["key"] == "char" and ev["ch"] == "q")
+                quit = true
+            endif
+        endif
+    endwhile
+catch err
+    try
+        rt::close()
+    catch cerr
+    endtry
+    throw err
+endtry
+rt::close()
+```
+
+What each part does:
+
+- `rt::open()` enters the alternate screen, enables raw keyboard and mouse
+  input, hides the cursor, and creates an empty root widget (`0`). Do not mix
+  `println`, logging, or blocking TUI/input calls into an active session.
+- `rt::create("panel")` returns a handle. `rt::set(handle, options)` stores
+  validated options; changing options later updates only changed cells.
+- `rt::add(0, panel)` attaches the panel to the root. Root layout is
+  absolute/1-based, so `x: 2, y: 1` places the panel at column 2, row 1.
+  `width`/`height` are in terminal cells. `padding: 1` insets the panel's
+  content; `spacing: 1` puts one blank row between children. `title` draws a
+  title in the top border using the `panel_title` theme role.
+- A `label` is a single-line or wrapped text widget. `style_role: "accent"`
+  asks the theme for the `accent` style instead of the default `base` style.
+- `progress` normalizes `value` between `min` and `max`; `expand: true` asks
+  the vertical panel to give it the remaining content height.
+- `rt::render()` draws the initial frame. In a poll loop you normally do not
+  call it after every update; RTUI redraws changed cells automatically.
+- `rt::poll(200)` waits up to 200 ms. It returns `nil` on timeout, a `key`
+  event map for keyboard input, or another event map such as `mouse`,
+  `select`, or `change`. `continue if ev == nil` keeps the loop alive so
+  animations and tooltips keep ticking.
+- `rt::close()` leaves raw mode/alternate screen and restores the cursor. It
+  is idempotent, so calling it from a catch block and again at the end is safe.
+
+## G.2 Widgets, nesting, and layouts
+
+Every widget has a parent except root `0`. Parents own layout: a `panel` or
+`container` stacks children vertically by default, but `.layout: "horizontal"`
+places them side by side. The root uses absolute positioning by default.
+Options such as `x`, `y`, `width`, and `height` are used directly by absolute
+layouts and as sizing hints where the parent layout supports them.
+
+```za
+rt::open()
+try
+    header = rt::create("label")
+    rt::set(header, map(.x: 2, .y: 1, .text: "Dashboard", .style_role: "accent"))
+    rt::add(0, header)
+
+    row = rt::create("container")
+    rt::set(row, map(
+        .x: 2, .y: 3, .width: 60, .height: 10,
+        .layout: "horizontal", .spacing: 1
+    ))
+    rt::add(0, row)
+
+    left = rt::create("panel")
+    rt::set(left, map(.title: "Left", .flex: 1))
+    rt::add(row, left)
+
+    right = rt::create("panel")
+    rt::set(right, map(.title: "Right", .flex: 2))
+    rt::add(row, right)
+
+    rt::render()
+catch err
+    try
+        rt::close()
+    catch cerr
+    endtry
+    throw err
+endtry
+rt::close()
+```
+
+In this example the horizontal container has 60 columns and one column of
+spacing. Its remaining width is shared by `flex` weight: Left gets one third
+and Right gets two thirds. `flex` is weight, not a fixed cell count. If a child
+uses a fixed `width` instead, it keeps that width (clamped by
+`min_width`/`max_width`). `width_pct`/`height_pct` express percentages of the
+available main-axis space. `align` (`left`/`center`/`right`) controls
+cross-axis placement inside a parent, and `valign`
+(`top`/`middle`/`bottom`) applies where the layout supports it.
+
+### Choosing a layout
+
+- **Absolute root (`0`)**: place top-level widgets explicitly with `x`, `y`,
+  `width`, and `height`. This is convenient for fixed dashboards and demos.
+- **`panel` / `container`**: vertical stack by default. Use horizontal layout
+  for toolbars, side-by-side panes, or rows. `panel` adds a border and title by
+  default; `container` has no border by default.
+- **`scroll_view`**: lays children out vertically in a clipped viewport and
+  adds a scrollbar when content exceeds the viewport. Child `flex` values act
+  as explicit row heights.
+- **`grid`**: lays children into `columns` cells (default 2) with `spacing`.
+- **`dock`**: places each child according to its `dock` option:
+  `top`, `bottom`, `left`, `right`, or `fill`. Docked children consume strips
+  of the remaining content area in child order.
+- **`tabs`**: shows one child page at a time. Page labels come from `items` or
+  child titles; Left/Right/Home/End and header clicks switch pages.
+- **`split_pane`**: divides space between its first two children using
+  `orientation` and `ratio` (default `0.5`).
+- **`splitter`**: divides space among N children using `ratios`; opt into
+  interactive divider dragging with `resizable: true` and `linked` overflow
+  redistribution.
+- **`panel_area`**: tiles direct panel children into implicit rows without
+  wrapper containers. `tile_break: true` starts a new row; `tile_row_span`
+  makes a child span consecutive rows; `spacing` and `row_spacing` control
+  gaps. Non-scrollable areas distribute height using `tile_row_weight` (or
+  explicit `tile_row_height` when scrollable). Setting `resizable` and
+  `reorderable` enables panel-edge resizing and title-bar moves.
+
+Use `rt::get(handle)` after layout or render to inspect the computed geometry
+(`allocated_x`, `allocated_y`, `allocated_width`, `allocated_height`) as well
+as normalized options and child handles. Geometry is recomputed after terminal
+resize and panel changes.
+
+## G.3 Events, focus, and forms
+
+Keyboard focus moves among visible, enabled, focusable widgets. `Tab` and
+`Shift-Tab` traverse focus; mouse clicks focus the hit widget; `rt::focus(id)`
+and `rt::focused()` read or change focus programmatically. A focused widget
+uses the theme's `focused` style, while unfocused selection uses `selected`.
+
+`rt::poll()` returns maps whose `type` identifies what happened:
+
+- `key`: keyboard input. `key` names non-printable keys (`left`, `enter`,
+  `tab`, `esc`/`escape`, `ctrl_c`, `page_up`, function keys, etc.); printable
+  input arrives with `key: "char"` and `ch`. Boolean `shift`, `alt`, and `ctrl`
+  report modifiers. Test `ev["key"] == "char"` before reading `ev["ch"]` when
+  you want literal letters.
+- `mouse`: `action` is `press`, `release`, `move`, `wheel_up`, or `wheel_down`;
+  `button` is 1 (left), 2 (middle), or 3 (right); `row`/`col` are 1-based.
+  Press events carry `click_count` (`2` means double-click).
+- `focus`: `widget` and `old_widget`.
+- Widget events: `change`, `select`, `activate`, `submit`, `toggle`, `sort`,
+  and others. They carry the emitting widget's handle plus relevant fields.
+
+A small form:
+
+```za
+rt::open()
+try
+    form = rt::create("panel")
+    rt::set(form, map(
+        .x: 2, .y: 1, .width: 48, .height: 12,
+        .layout: "vertical", .padding: 1, .spacing: 1,
+        .title: "Greeting"
+    ))
+    rt::add(0, form)
+
+    name = rt::create("input")
+    rt::set(name, map(.placeholder: "Your name", .text: ""))
+    rt::add(form, name)
+
+    agree = rt::create("checkbox")
+    rt::set(agree, map(.text: "Remember me"))
+    rt::add(form, agree)
+
+    save = rt::create("button")
+    rt::set(save, map(.text: "Save"))
+    rt::add(form, save)
+
+    status = rt::create("status_bar")
+    rt::set(status, map(.text: "Ready"))
+    rt::add(form, status)
+
+    rt::render()
+    quit = false
+    while not quit
+        ev = rt::poll(200)
+        continue if ev == nil
+        if ev["type"] == "key"
+            if ev["key"] == "ctrl_c" or (ev["key"] == "char" and ev["ch"] == "q")
+                quit = true
+            endif
+            continue
+        endif
+        case ev["type"]
+        is "submit"
+            rt::set(status, map(.text: "Hello, " + ev["value"].as_string))
+        is "change"
+            if ev["widget"] == agree
+                rt::set(status, map(.text: ev["checked"] ? "Agreed" : "Not agreed"))
+            endif
+        is "activate"
+            if ev["widget"] == save
+                rt::set(status, map(.text: "Saved"))
+            endif
+        endcase
+    endwhile
+catch err
+    try
+        rt::close()
+    catch cerr
+    endtry
+    throw err
+endtry
+rt::close()
+```
+
+Why those handlers work:
+
+- `input` is a single-line editor. Printable keys and bracketed paste insert
+  text; Left/Right/Home/End move by grapheme cluster; Shift+arrows select;
+  Ctrl-A selects all; Ctrl-Z/Ctrl-Y undo/redo; Ctrl-C/Ctrl-X/Ctrl-V copy, cut,
+  and paste through the RTUI clipboard; Backspace/Delete remove selections or
+  adjacent clusters. Enter emits `submit` with `value`/`text`, while every
+  edit emits `change` with `value`, `text`, and `cursor`. `max_length` limits
+  length; `masked: true` hides display without hiding event values.
+- `checkbox` toggles on Enter, Space, or click. With `tristate: true`, it
+  cycles unchecked → checked → mixed (`indeterminate: true`); `change` events
+  include `checked`, `indeterminate`, `state`, and `value`.
+- `button` activates on Enter, Space, or left click and emits `activate`.
+- `status_bar` fills its area with the `status` style and draws `text` on the
+  left and optional `detail` on the right.
+- `text_area` adds multiline editing: Enter inserts a newline, Ctrl-S emits
+  `submit`, Escape emits `cancel`, and Up/Down preserve display columns across
+  lines and wide glyphs. It scrolls internally with `scroll`/`scroll_x`.
+- `rt::append(handle, value)` appends text to `input`/`text_area`, rows to a
+  table, items to list-like widgets, or lines to a log view.
+
+## G.4 Tables, trees, and data widgets
+
+A `table` takes `headers` and `rows`. Rows may be arrays of cells or maps with
+`cells`, optional `children`, `expanded`, `id`, `style_role`, and per-cell
+`cell_styles`. Cell text ellipsizes by default (`ellipsis: false` opts out), so
+items are stored.
+
+```za
+table = rt::create("table")
+rt::set(table, map(
+    .x: 2, .y: 2, .width: 54, .height: 8,
+    .headers: ["NAME", "STATUS"],
+    .rows: [
+        ["api", "running"],
+        ["worker", "idle"]
+    ],
+    .sortable: true,
+    .multi_select: true
+))
+rt::add(0, table)
+```
+
+How to use it:
+
+- Focus the table and use arrows/Home/End/PageUp/PageDown to move. `selected`
+  is the current row index in `rt::get()`. Selection emits `select` with
+  `index`, `values`, `value` (the copied cell array), and `row`.
+  Double-click/Enter emits `activate` with the same payload.
+- Setting `sortable: true` makes header clicks emit `sort` with `column`,
+  `descending`, and `label`. RTUI does not reorder rows itself; sort your data
+  and call `rt::set(table, map(.rows: sorted_rows))`. `sort_column` and
+  `sort_desc` control the displayed `▲`/`▼` indicator.
+- `multi_select: true` enables Ctrl-click row selection and includes
+  `selected_rows` in selection events. Ctrl-C copies selected rows as
+  tab-separated text and emits `copy` with `text` and `rows`, also placing it
+  in the RTUI clipboard.
+- `column_widths` overrides automatic widths; `resizable_columns` (default
+  true) lets you drag header separators or the trailing header space. Drags
+  emit `column_resize_start`/`column_resize`/`column_resize_end` with
+  `column`, `width`, and `widths`; Escape restores the prior widths and sets
+  `cancelled: true`. Non-`hscroll` tables grow into unused width first, while
+  `hscroll: true` enables horizontal scrolling and independent column resizing.
+- `.tree: true` treats rows with `children` as expandable nodes. Branch
+  prefixes use `tree_column` and `tree_role`; Left/Right/Enter/Space or
+  clicking a prefix toggles a branch and emits `toggle`. Row maps can provide
+  `id` so selection/toggle events identify the node by `id` too.
+
+Related data views:
+
+- `tree` renders nested maps/strings with `text`, `expanded`, and `children`;
+  selection events include `text` and `depth`.
+- `select_list` and `radio_group` provide simple single-column choices with
+  `items` and `selected` (zero-based).
+- `file_selector` browses directories using `path`; Enter on a directory updates
+  `path` and emits `navigate`, while Enter on a file emits `activate` with its
+  full path. Typed characters jump to matching names. With `draggable: true`,
+  file rows carry their full path in drag payloads.
+- `fuzzy_selector` is an editable type-to-filter list: `text` is the query,
+  Up/Down chooses a filtered item, and Enter emits `activate` with the chosen
+  value. `command_palette` is the same widget for maps carrying
+  `command`/`label`/`value`, adding `command`/`label` to activation events.
+- `log_view` displays `items` as scrolling log lines and follows the tail by
+  default (`follow: true`). Up/Down/PageUp/PageDown/Home/End and the wheel
+  scroll; reach the bottom again to resume following.
+- `markdown` renders headings, paragraphs, emphasis/code/links, lists, quotes,
+  fenced code, tables, and rules with theme roles. Use
+  `rt::from_md(markdown)` to create and populate one.
+- `chart` plots `values` or `series` maps. `chart` selects `bar`, `stacked`,
+  `sparkline`, `line`, `braille`, `blocks`, `area`, `scatter`, `histogram`,
+  `pie`, or `donut`. `series` entries accept `values` (and `points` for
+  explicit x/y scatter data), optional `label`, `gradient`, and style fields
+  such as `style_role`, `fg`, `bg`, and attributes. Enable `axes`, `legend`,
+  `grid`, and `thresholds` as needed; axis captions use `x_label`, `y_label`,
+  and `x_labels`.
+
+### Canvas art and ANSI backgrounds
+
+`canvas` is for cell-accurate art. `items` accepts rows as strings, string
+arrays, or arrays of cell maps (`glyph`/`char`/`text` plus `style_role`,
+`fg`, `bg`, and text attributes). For ANSI or plain text art, pass a string
+through `.ansi` or a parsed file through `.items`; `rt::ansi_art(text)` parses
+an in-memory string and `rt::ansi_art_file(path)` reads a file. The parser
+emulates an ANSI screen buffer with cursor movement, autowrap, same-row
+overwrite, erase display/line, cursor save/restore, CR/LF/BS/TAB, and SGR
+colors/attributes (16-color, 256-color, truecolor), plus optional `auto`/
+`utf8`/`cp437` decoding. If a trailing SAUCE metadata record is present, its
+width and height define the opaque screen frame; trailing comments/metadata
+are clipped and the parser stops at the SAUCE EOF marker. ANSI art is
+fixed-cell art: use `art_fit: "none"` for native rendering; nearest-neighbor
+fit modes scale or crop cells and can distort block art/text.
+
+```za
+canvas = rt::create("canvas")
+rt::set(canvas, map(
+    .x: 2, .y: 1, .width: 84, .height: 27,
+    .items: rt::ansi_art_file("banner.ans"),
+    .art_fit: "none", .art_align: "center", .art_valign: "middle",
+    .art_offset_x: 0, .art_offset_y: 0
+))
+rt::add(0, canvas)
+
+panel = rt::create("panel")
+rt::set(panel, map(
+    .x: 2, .y: 14, .width: 40, .height: 10, .title: "ANSI background",
+    .background_ansi: $in "logo.ans",
+    .background_fit: "contain",
+    .background_align: "center",
+    .background_valign: "middle"
+))
+rt::add(0, panel)
+```
+
+Fitting and positioning work on the terminal cell grid:
+
+- `art_fit` (canvas) is `none` (default; native cell size, clipped),
+  `contain`, `stretch`, or `cover`. `background_fit` adds `tile` (the default
+  for `background`) and accepts the same four modes.
+- `contain` scales up or down while preserving the art's cell aspect ratio;
+  `stretch` fills width and height independently; `cover` fills and crops.
+  Scaling is terminal-cell nearest-neighbor sampling/repetition—not font or
+  image scaling—and repeats/samples characters, so keep ANSI art at
+  `art_fit: "none"` for faithful rendering. Wide glyphs may become a
+  single-cell marker when downscaled.
+- `art_offset_x`/`art_offset_y` pan native canvas art in cells (subtracted
+  after alignment, before clipping). Combine them with
+  `art_align: "left"`/`art_valign: "top"` when an artwork is larger than the
+  viewport; the gallery example does this for panning.
+- `art_align`/`art_valign` and `background_align`/`background_valign` choose
+  `left`/`center`/`right` and `top`/`middle`/`bottom` placement or cropping.
+- Plain `background` is a tiled text pattern by default; use
+  `background_art` (canvas rows) or `background_ansi` (string) for ANSI art.
+  Backgrounds draw behind widget content and borders using `background_role`
+  as the base style, with per-cell art styles layered over it.
+- RTUI is cell-art only: there are no image protocols (Kitty/Sixel/iTerm2)
+  or smooth raster scaling. For art derived from images, convert it to ANSI
+  or Unicode cell text before passing it to RTUI.
+
+## G.5 Inputs, dates, times, and colors
+
+Beyond text inputs, RTUI provides specialized controls:
+
+- **`checkbox_group`**: `items` may be strings or maps with `label`,
+  `checked`, `indeterminate`, `disabled`, `description`, `help`, `tooltip`, and
+  `accessible_label`. Up/Down moves the cursor; Space/Enter toggles. `change`
+  events include `checked_indices`, `checked_items`, `checked_labels`,
+  `indeterminate_items`, `mixed`, and `group_state`.
+- **`switch`**: a compact toggle with optional `text` label and theme glyphs
+  `switch_on`/`switch_off`; emits `change` with `checked`.
+- **`radio_group` / `select_list`**: choose one item from `items`; Enter/Space
+  or select events report `index`/`value`.
+- **`slider`**: numeric `value` between `min` and `max` with `step`; arrows,
+  PageUp/PageDown, Home/End, and clicks update it and emit `change`.
+- **`spinner`**: animated glyph frames from `items` at `interval_ms`; set
+  `interval_ms: 0` and `selected` for a static frame.
+- **`calendar`**: `date` is `YYYY-MM-DD`; arrows move day/week, PageUp/PageDown
+  change month, Home/End jump to month bounds, and Enter/Space activates.
+  `min_date`/`max_date` bound selection. `disabled_dates` accepts date strings
+  or `{start, end}`/`{date}` maps; `marked_dates` highlights dates with
+  `marked_role`; `month_names` (12 strings) and `weekday_names` (7 strings
+  starting Sunday) localize labels; `week_start` is 0 (Sunday) or 1 (Monday,
+  default). Set `range_select: true` and use Shift+arrow/Shift+click to extend
+  a range from `date`; events include `range_start`, `range_end`, and `range`.
+- **`time_picker`**: `time` is `HH:MM` or `HH:MM:SS`; Left/Right select a
+  segment (including AM/PM when `hour12: true`), Up/Down/Page keys change it,
+  and Home/End jump. `show_seconds` defaults true. `timezone` is a display
+  label and `timezone_offset` (minutes, −840..840) adds `offset_minutes` and
+  `utc_time` to events and converts the displayed fixed-offset time.
+- **`datetime_picker`**: combines calendar and time in one widget. Press `t`
+  (or set `time_focused: true`) to switch keyboard focus between date and time;
+  events include `datetime` (`YYYY-MM-DDTHH:MM:SS`) plus date/time fields.
+- **`color_picker`**: `color` accepts a packed color, named color, or
+  `#rgb`/`#rrggbb` string. `items` optionally overrides the palette. In
+  `palette` mode arrows navigate swatches and Enter/Space commits; `m` toggles
+  to `rgb` mode, where Left/Right choose R/G/B, Up/Down/Page keys/Home/End edit
+  the channel, and `+`/`-` step it. `change`/`activate` events carry `color`
+  (packed integer), `hex`, `value`, `r`, `g`, `b`, `channel`, and `mode`.
+
+Color strings and ANSI helpers:
+
+```za
+picker = rt::create("color_picker")
+rt::set(picker, map(.color: "#336699", .picker_mode: "palette"))
+rt::add(0, picker)
+
+# Later, in the event loop:
+#   rt::set(picker, map(.color: ev["hex"]))
+#   ansi = fgrgb(ev["hex"])
+#   ansi = bgrgb(ev["r"], ev["g"], ev["b"])
+```
+
+Color values in RTUI options and themes may be packed integers from
+`rt::color_rgb(r, g, b)` or `rt::color_index(n)`, named colors (`black`, `red`,
+`green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `gray`/`grey`, and
+`bright_*` variants), or `#rgb`/`#rrggbb` strings. `transparent`/`none`/
+`default` map to no color (`0`). `fgrgb` and `bgrgb` accept either three
+numeric components or one such color string and return ANSI truecolor escape
+sequences when ANSI output is enabled.
+
+## G.6 Themes and styling
+
+RTUI themes are validated maps layered over built-in defaults. Apply a partial
+theme with `rt::theme_set()`; omitted roles inherit the base theme.
+
+```za
+rt::theme_set(map(
+    .styles: map(
+        .base: map(.fg: "#d8e2f0", .bg: "#0e121a"),
+        .brand: map(.fg: "#78c8ff", .bold: true)
+    ),
+    .formats: map(.progress_percent: "{value}/{max} ({percent}%)")
+))
+
+label = rt::create("label")
+rt::set(label, map(.text: "Themed label", .style_role: "brand"))
+```
+
+Key styling rules:
+
+- A style role map contains `fg`/`bg` colors and optional boolean attributes
+  `bold`, `dim`, `italic`, `underline`, `blink`, `reverse`, `hidden`,
+  `crossed`. A role that omits `fg`/`bg` inherits those colors from `base`.
+  Supplying explicit colors clears inherited `reverse` unless you also set
+  `reverse` explicitly.
+- Widgets select a role with `style_role` (default `base`), `border_role`
+  (default `panel_border`), `title_role` (`panel_title`), `fill_role`,
+  `empty_role`, `label_role`, and `tree_role`. Direct widget `fg`/`bg` and
+  attribute flags override the role.
+- `focused` is the current keyboard cursor; `selected` is persistent
+  selection when unfocused; `cursor` is the text insertion caret. Keeping them
+  distinct makes focus easy to follow. `hover`, `pressed`, and `button_focus`
+  style interactive buttons; `dragging` and `drop_target` indicate drag state;
+  `marked`, `tooltip`, and `tooltip_border` support calendar marks and
+  tooltips.
+- `border_styles` defines named glyph sets using keys `tl`, `tr`, `bl`, `br`,
+  `tm`, `bm`, `lm`, `rm`, `iv`, and `ih`; every glyph must be one printable
+  cell. `borders` maps roles (including `default`, `panel`, `modal`,
+  `focused`, `dragging`, `drop_target`, `tooltip`) to those styles. Built-ins
+  include `single`, `rounded`, `double`, `heavy`, `dashed`, `ascii`, and `none`.
+- `glyphs` overrides UI glyph names such as `selection`, `checkbox_checked`,
+  `checkbox_mixed`, `switch_on`, `switch_off`, `scrollbar_thumb`,
+  `color_swatch`, `arrow_up`, `tree_branch`, and progress sets `progress_h`/
+  `progress_v` with `filled`, `partial`, `empty`, `head`.
+- `formats` customize progress text (`progress_percent`, `progress_count`,
+  `progress_both`, `progress_none` or a widget `format` template). Valid
+  placeholders are `{percent}`, `{value}`, `{max}`, `{remaining}`, `{width}`.
+- `color_mode` is `auto`, `truecolor`, `256`, `16`, or `mono`. Colors are
+  quantized to the selected terminal capability; `mono` strips color while
+  retaining attributes.
+- Theme validation rejects unknown sections/keys, invalid colors, malformed
+  glyphs/formats, unknown style references, and bad color modes; a failed
+  update leaves the active theme unchanged. `rt::theme_get()` returns the
+  normalized map. `rt::theme_from_tui()` converts legacy TUI style maps into
+  an RTUI theme map.
+
+Accessibility metadata is available through `accessible_role`,
+`accessible_label`, `accessible_description`, and `dir`. It is exposed by
+`rt::get()` for external tooling; terminal-level RTL shaping is not
+implemented.
+
+## G.7 Mouse, tooltips, drag and drop, and panels
+
+Mouse events are enabled automatically. Hovering updates `hoverID` and emits
+`hover_enter`/`hover_leave`; pressing selects/focuses the hit widget; double
+clicks are reported via `click_count == 2` and activate list/table/calendar
+items like Enter. Right-click presses keep the normal `mouse` event with
+`context: true` and also queue a `type: "context"` event with widget/item
+metadata.
+
+Any widget can set `.tooltip: "text"`. Hovering shows a themed overlay after
+`tooltip_delay_ms` (root option, default 500 ms). Widgets without a tooltip
+fall back to `accessible_description`; table/list/tree/selector/checkbox/
+calendar items can supply `tooltip`, `description`, or `help` metadata.
+`tooltip_role` and `tooltip_border_role` override theme roles; defaults are
+`tooltip` and `tooltip_border` (rounded border). Tooltips dismiss on leave,
+click, or Escape and do not take focus.
+
+Drag and drop uses declarative options:
+
+```za
+source = rt::create("table")
+rt::set(source, map(
+    .headers: ["FILE"], .rows: [["report.txt"]],
+    .draggable: true, .drag_type: "file"
+))
+rt::add(0, source)
+
+target = rt::create("panel")
+rt::set(target, map(
+    .x: 30, .y: 1, .width: 24, .height: 6, .title: "Drop here",
+    .droppable: true, .drop_types: ["file"],
+    .drop_filter: map(.prefix: "report")
+))
+rt::add(0, target)
+```
+
+- `draggable: true` makes a widget/items draggable; `drag_type` names the
+  payload type (defaults to the widget kind). `drag_data` supplies a custom
+  payload for generic widgets; `drag_threshold` (default 2 cells) prevents
+  accidental drags.
+- `droppable: true` accepts drops; `drop_types` whitelists types (`"*"` is a
+  wildcard). `drop_filter` adds declarative checks: `prefix`, `contains`,
+  `keys`, `match` (map subset), `min_items`, and `max_items`.
+- Events are `drag_start`, `drag_enter`, `drag_leave`, `drop`, and `drag_end`.
+  Payload fields include `source`, `source_index`, `item`, `value`,
+  `drag_type`, and target fields `target`, `target_index`, `target_item`,
+  `zone`, `x`, `y`. Multi-selected table rows include `items`, `values`,
+  `indices`, and `count`.
+- `drag_ghost` (default true) draws a label near the pointer; dragging near the
+  top/bottom of scroll views, panel areas, tables, log views, or Markdown
+  auto-scrolls. Escape cancels and emits `drag_end` with `cancelled: true`
+  (outside release emits `dropped: false`). Source and target rectangles use
+  `dragging`/`drop_target` styles.
+
+Scrollbars on tables, scroll views, and scrollable `panel_area`s can be
+clicked and dragged: the thumb moves proportionally, emitting `scroll` with
+`dragging: true` during drag and `scroll_end` on release (Escape restores the
+starting offset with `cancelled: true`).
+
+Panel layouts add richer interactions:
+
+- `resizable: true` on horizontal/vertical containers or `panel_area` enables
+  panel-edge resizing; `splitter` enables divider resizing. Constraints use
+  child `min_width`/`min_height` and `max_*`; `linked: true` redistributes
+  remaining space to other siblings. Resize events are
+  `resize_start`/`resize`/`resize_end` with `widget`, `index` (where useful),
+  `ratios`, `sizes`, and `axis` on `panel_area`.
+- `reorderable: true` on containers/`panel_area` lets movable children
+  (`movable`, default true) be dragged by title bar or with `move_modifier`
+  (`alt` default, `ctrl`, `shift`, or `none`). Drops resolve the deepest
+  visible reorderable container under the pointer, allowing reparenting
+  between containers and implicit rows; events are
+  `move_start`/`move`/`move_end` with source/target container and child handles.
+- In `panel_area`, a direct child can be `floating: true` with
+  `float_x`/`float_y` (1-based within area content), `float_width`,
+  `float_height`, and `float_z`. Floating panels draw above tiled panels,
+  raise on click, move by title drag, and resize from left/right/bottom edges
+  or corners. Dragging a tiled panel outside the area detaches it; with
+  `dock_modifier` (default `ctrl`) dropping onto a tiled panel redocks it.
+  `floating: false` returns it to tiled layout.
+- `modal` (alias `dialog`) is an opaque panel overlay that restricts focus to
+  descendants while visible; it uses the `modal` border role and restores
+  previous focus when hidden/removed.
+- Escape cancels active panel moves and panel/floating/splitter resizes,
+  restoring the pre-drag snapshot and emitting `move_end`/`resize_end` with
+  `cancelled: true`.
+
+## G.8 Effects and background updates
+
+Attach an effect to a widget with `effect` to animate a reveal. Effects are
+driven by `rt::poll()` and emit `effect_end` when complete.
+
+- `wipe` reveals by clipping in `effect_direction` (`left` default, `right`,
+  `up`, `down`); `slide` translates content into place; `fade` blends colors
+  through the theme's color mode with quantized fallback; `dissolve` reveals
+  cells with a stable hash pattern; `clear` is a reveal mask useful for
+  clearing overlays. Hiding a widget with an effect records a clearing overlay
+  over its old rectangle.
+- `effect_ms` is duration (default 300), `effect_loop` repeats, `effect_easing`
+  is `linear`, `ease_in`, `ease_out`, or `ease_in_out`, and `effect_fps`
+  (1–120, default 30) controls frame cadence (root or per-widget).
+- Root `reduced_motion: true` completes active effects immediately and emits
+  `effect_end` with `reduced_motion: true`; use it for accessibility.
+
+Background tasks should not mutate widgets directly. Use `rt::submit(handle,
+options[, timeout_ms])`: updates for the same handle coalesce and are applied
+before the next poll/render/get. A positive timeout waits for queue space, a
+negative timeout waits until space/close/cancel, and `0` is nonblocking.
+`rt::post(event_map[, timeout_ms])` queues custom events for `rt::poll()`.
+Both queues are bounded at 256 entries; full queues return errors or use the
+requested backpressure wait. Updates for destroyed widgets are skipped; apply
+failures on live widgets emit `update_error` with `widget` and `error`. Only
+one task should call `rt::poll()` per session; concurrent calls error.
+
+## G.9 Suspending for external tools
+
+Do not run an interactive CLI or editor while RTUI owns the terminal. Use
+`rt::suspend()` to restore the terminal, run the external command, then
+`rt::resume()` to re-enter raw/alternate mode and redraw:
+
+```za
+rt::suspend()
+try
+    # run the external interactive command here
+catch err
+    rt::resume()
+    throw err
+endtry
+rt::resume()
+```
+
+`text_area` is intentionally a simple editor; suspend/resume is the intended
+handoff for full-featured external editors. Closing while suspended leaves
+the terminal restored. While suspended, render/poll report a suspended-session
+error; call resume before continuing the UI loop.
+
+## G.10 Testing and troubleshooting
+
+- RTUI requires a real terminal or PTY. Outside a TTY, `rt::open()` errors.
+- Always wrap the session in `try`/`catch` and close in the catch path as well.
+  `rt::close()` is idempotent and safe to call twice.
+- Never mix `println`, logging, or blocking immediate TUI/input calls into an
+  active session; use widgets, files, or `rt::post` instead. On exit, call
+  `rt::close()` before printing normal output.
+- Text is sanitized: ANSI/OSC escape sequences and C0/C1 controls are stripped,
+  invalid UTF-8 is rejected, and combining marks/wide/emoji clusters are kept
+  intact. Wide glyphs occupy two cells; widgets clip to parent content.
+- If geometry is surprising, inspect `rt::get(handle)` after render for
+  `allocated_x/y/width/height`, `children`, and resolved table column widths.
+- Prefer a positive `rt::poll(200)` timeout rather than busy-looping with `0`.
+  `nil` means timeout, not failure; always handle ignored events cleanly.
+- Test interactions under a PTY harness; existing tests under `tests/` and
+  `eg/rt` examples show how to drive keyboard/mouse input deterministically.
+
+## G.11 Examples to study
+
+- `./za eg/rt/ansigallery/ansigallery.za [base_url]` — ANSI art gallery
+  example using a native-cell `canvas`.
+- `./za eg/rt/filebrowser/filebrowser.za [directory]` — directory browser and
+  text viewer with `text_area`, status bar, and suspend/resume integration.
+- `./za eg/rt/themegallery/themegallery.za` — interactive theme gallery with
+  a menubar, modal, charts, collections, and `theme_from_tui`.
+- `./za eg/rt/minesweeper/minesweeper.za` — colour/Unicode game with menus,
+  keyboard/mouse input, and custom styling.
+- `./za eg/rt/mandelbrot/mandelbrot.za [mode] [cols rows] [max_iter]` — animated
+  RGB half-block renderer using manual `rt::put` rendering.
+- `./za eg/rt/fps/fps.za [mode] [seconds] [cols] [rows]` — widget and manual
+  renderer throughput benchmark.
+- `./za eg/rt/mon/mon.za` — full dashboard using panel areas, charts, tables,
+  themes, and persisted table widths.
+- `./za eg/rt/logviewer/logviewer.za [logfile]` — real log browser with file
+  selection, drag-and-drop loading, dates, charts, tooltips, and color picker.
+
+For exhaustive option, widget, event, and theme documentation, continue to
+[Appendix H — RTUI Reference](#appendix-h-rtui-reference).
+
+# Appendix H — RTUI Reference
+
+This appendix documents every RTUI function, widget, shared option, event, and
+theme component. For a guided introduction and complete examples, see
+[Appendix G — RTUI Tutorial](#appendix-g-rtui-tutorial).
+
+## H.1 Conventions and value types
+
+- Handles are non-negative integers. Handle `0` is the root widget. Most widget
+  functions return an error if a handle is unknown or an option is invalid.
+- Geometry (`x`, `y`, `width`, `height`, padding, spacing, float positions) is
+  measured in terminal cells. Coordinates are 1-based.
+- Options are merged onto existing widget state by `rt::set()`. Validation is
+  atomic: if any option in the update is invalid, the widget is unchanged.
+- Strings are sanitized before rendering: C0/C1 controls, terminal escapes,
+  and invalid UTF-8 are rejected or stripped as documented in H.7.
+- Numeric options accept Za integer/number values; integers are truncated only
+  where the option is documented as integer. `float` values are used for
+  `flex`, `value`/`min`/`max`/`step`, chart data, and percentages.
+- Arrays accept Za list syntax `[...]`; maps use `map(.key: value, ...)` syntax
+  (or `.key value` without the colon).
+- **Colors** accept:
+  - Packed RTUI colors from `rt::color_rgb(r, g, b)` or
+    `rt::color_index(n)`.
+  - Named colors: `black`, `red`, `green`, `yellow`, `blue`, `magenta`,
+    `cyan`, `white`, `gray`/`grey`, and `bright_red`, `bright_green`,
+    `bright_yellow`, `bright_blue`, `bright_magenta`, `bright_cyan`,
+    `bright_white`.
+  - Hex strings `#rgb` and `#rrggbb` (case-insensitive).
+  - `transparent`, `none`, `default`, or `""` to clear a color (`0`).
+- **Style roles** in widget options must exist in the active theme; the
+  default theme supplies all roles listed in H.6. `rt::theme_set()` can add
+  custom roles.
+- The theme `color_mode` quantizes RGB colors when rendering; packed values
+  remain available for introspection through `rt::get()`.
+
+## H.2 Functions
+
+| Function | Arguments and return | Behavior |
+| --- | --- | --- |
+| `rt::open()` | none → bool | Enters raw mode, alternate screen, hides the cursor, enables mouse reporting, and creates the root. Only one session may be open. Fails outside a TTY or when raw/alternate/cursor/mouse setup fails; failed setup restores already-changed state. |
+| `rt::close()` | none → bool | Restores mouse mode, cursor, alternate screen, and terminal attributes. Idempotent; safe in catch blocks. Clears queued updates/events and marks the session closed. |
+| `rt::size()` | none → `[cols, rows]` | Refreshes and returns current terminal dimensions. Poll also detects resizes and emits a `resize` event. |
+| `rt::clear()` | none → bool | Clears the desired cell buffer without changing widget state. Useful for manual rendering; next render repaints. |
+| `rt::invalidate()` | none → bool | Forces the next render to redraw the full screen instead of using differential updates. |
+| `rt::put(row, col, text)` | int, int, string → int | Places sanitized text at a 1-based cell in manual-renderer mode (when no widgets are used). Returns cells placed. Ignored/clipped at bounds. |
+| `rt::render()` | none → bool | Lays out and renders immediately, draining pending `rt::submit()` updates first. In composed mode draws changed cells; in manual mode draws cells from `rt::put`. |
+| `rt::color_rgb(r, g, b)` | 0..255 ints → packed color | Packs an RGB color for theme/widget `.fg`/`.bg`/`.color` options. Rejects out-of-range components. |
+| `rt::color_index(index)` | 0..255 int → packed color | Packs an indexed terminal palette color. |
+| `rt::theme_default()` | none → bool | Restores the built-in default theme and invalidates the renderer. |
+| `rt::theme_set(map)` | theme map → bool | Validates and applies a partial or complete theme over defaults. Unknown sections/keys, malformed colors/glyphs/formats, and bad references fail atomically. |
+| `rt::theme_get()` | none → map | Returns the active normalized theme map with `styles`, `borders`, `border_styles`, `glyphs`, `formats`, and `color_mode`. |
+| `rt::create(type)` | widget type string → handle | Creates a widget in detached state. Accepts canonical names and aliases from H.4. Unknown types error. |
+| `rt::set(handle, options)` | handle, map → bool | Validates and merges widget options; handle `0` configures root/session options. Triggers effects, floating clamping, layout invalidation, and option-specific refreshes (file selector, menubar). |
+| `rt::get(handle)` | handle → map | Returns normalized options plus computed/read-only fields (H.8), current `focused` state, and allocated geometry after laying out the current tree. |
+| `rt::add(parent, child)` | handles → bool | Reparents/attaches a widget under root or another widget. Rejects cycles and non-widget handles. |
+| `rt::remove(handle)` | handle → bool | Detaches and destroys a widget and all descendants; cannot remove root. Restores modal/focus state as needed. |
+| `rt::append(handle, value)` | handle, any → bool | Appends to `items` for list-like widgets, appends a row to a table, appends text to an input/text area, or appends a line to a log view. |
+| `rt::from_md(markdown)` | string → handle | Creates a scrollable `markdown` widget with the given text and returns its handle (not attached). |
+| `rt::ansi_art(text[,encoding])` | string, optional encoding → array | Parses plain/ANSI art through a screen-buffer emulator into canvas cell rows. Supports SGR reset/attributes, standard/bright 16-color, 256-color, and truecolor; cursor up/down/forward/back, CNL/CPL, CHA/VPA/CUP/HVP, save/restore cursor; erase display/line, insert/delete characters; CR/LF/BS/TAB and autowrap; and private mode `?7` autowrap toggling. Optional encoding is `auto` (default: valid UTF-8 else CP437), `utf8`, or `cp437`. Trailing SAUCE metadata supplies the fixed screen width/height (opaque padded frame); trailing comments are clipped. Stops at 0x1a SAUCE EOF. |
+| `rt::ansi_art_file(path[,encoding])` | path, optional encoding → array | Reads the file and decodes/parses it like `rt::ansi_art` (including SAUCE dimensions and screen emulation); returns an error if unreadable or encoding is unsupported. |
+| `rt::poll([timeout_ms])` | optional int → event map or nil | Applies pending updates, advances effects/tooltips, renders dirty state, then waits for the next event. `0` is nonblocking; positive waits up to that many milliseconds; negative waits indefinitely until event/close/cancel. Returns `nil` on timeout/close/cancel. Only one task may poll a session at a time. |
+| `rt::focus(handle)` | handle → bool | Assigns keyboard focus when the widget is focusable/enabled/visible. A negative handle clears focus. Emits/queues a `focus` event when focus changes. |
+| `rt::focused()` | none → handle | Returns the current focus handle or `-1`. |
+| `rt::post(event[, timeout_ms])` | event map, optional int → bool | Enqueues a custom event map (requires non-empty string `type`) on the bounded event queue. The next poll returns it in order. Positive timeout waits for space; negative waits until space/close/cancel. |
+| `rt::submit(handle, options[, timeout_ms])` | handle, options map, optional int → bool | Queues an asynchronous widget update. Updates for the same handle coalesce; poll/render/get drain them in order and validate identically to `rt::set()`. Updates for destroyed widgets are skipped; application failures emit `update_error`. Timeout semantics match `post`. Queue capacity is 256. |
+| `rt::bind_key(spec, action)` | key spec string, action string → bool | Registers a custom key binding. Matching key input returns an `action` event with `binding` and `action`. Specs include `ctrl_l`, `f5`, `char:q`, etc. Empty specs/actions error. |
+| `rt::unbind_key(spec)` | string → bool | Removes a custom key binding. |
+| `rt::clipboard_set(text)` | string → bool | Stores text in the RTUI clipboard and emits OSC 52 when the terminal is active. Empty text clears storage without emitting. |
+| `rt::clipboard_get()` | none → string | Returns the RTUI clipboard text. |
+| `rt::set_title(title)` | string → bool | Sets terminal title/icon name with OSC 0 using a sanitized single-line title. |
+| `rt::notify(title, body)` | strings → bool | Emits a terminal notification using OSC 9 (`title: body` when body is non-empty). Control characters are sanitized. |
+| `rt::synchronized_output(enabled)` | bool → bool | Wraps future frame writes in DEC synchronized-output markers (`CSI ?2026h`/`l`). |
+| `rt::theme_from_tui(style[, base])` | TUI style map, optional theme map → map | Converts legacy TUI style map fields (`bg`, `fg`, `hi_bg`, `hi_fg`, `select_bg`, `select_fg`, `border` glyphs/colors) into a validated RTUI theme map over optional base theme. |
+| `rt::suspend()` | none → bool | Restores terminal modes/screens for running an external interactive command; marks session suspended. Render/poll report suspended-session errors until resume. |
+| `rt::resume()` | none → bool | Re-enters raw/alternate/cursor/mouse state, refreshes size, invalidates buffers, redraws. |
+
+## H.3 Common options
+
+These options are accepted by multiple widget kinds. Widget-specific options
+are documented in H.4; read-only fields returned by `rt::get()` are in H.8.
+
+### Placement, sizing, and layout
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `x`, `y` | int / `1` | 1-based position in absolute layouts and as placement hints in containers. Values must be ≥ 1. |
+| `width`, `height` | int / `0` | Requested cell width/height; `0` means intrinsic/preferred size or layout allocation. |
+| `min_width`, `min_height` | int / `0` | Minimum size enforced during layout/resizing. |
+| `max_width`, `max_height` | int / `0` | Maximum size (0 = unlimited). |
+| `flex` | number ≥ 0 / `0` | Main-axis weight in horizontal/vertical containers; remaining space is shared by weight. In `scroll_view`, acts as explicit row height. |
+| `width_pct`, `height_pct` | number 0..100 / `0` | Percentage sizing relative to available parent main-axis space. |
+| `expand` | bool / kind-dependent | Asks the parent to give the widget remaining space. Panels, containers, root, spacer, scroll_view, grid, dock, splitter default true; most leaves false. |
+| `layout` | string / kind-dependent | Container child layout: `absolute`, `vertical`, `horizontal`, `grid`, or `dock`. Panels/containers default `vertical`; root `absolute`. |
+| `padding` | int or map / `0` | Inner inset. An int applies all sides; map keys `top`, `right`, `bottom`, `left` (non-negative). |
+| `spacing` | int / `0` | Gap between adjacent children in vertical/horizontal/grid/panel_area/splitter layouts and extra spacing in panel areas. |
+| `row_spacing` | int / `0` | Vertical gap between implicit rows in `panel_area`; defaults to `0`. |
+| `align` | string / `"left"` | Cross-axis alignment: `left`, `center`, `right` (aliases `start`/`end`). |
+| `valign` | string / `"top"` | Vertical alignment: `top`, `middle`, `bottom` (alias `center`). |
+| `orientation` | `horizontal`/`vertical` / `"horizontal"` | Orientation for progress, slider, split_pane, splitter, and scroll-related layout where applicable. |
+| `columns` | int ≥ 1 / `2` | Column count for `grid` containers (also valid on other kinds though unused). |
+| `dock` | `top`/`bottom`/`left`/`right`/`fill` / none | Dock edge for children of a `dock` container. |
+| `ratio` | number 0..1 / `0.5` | Split fraction for `split_pane`. |
+| `ratios` | array of positive numbers / empty | Weights for `splitter` children; number of entries should match visible children. |
+| `direction` | `ltr`/`rtl`/`btt`/`ttb` / none | Direction for charts (`up`/`down` are aliases for `btt`/`ttb`) and directional widgets. |
+| `dock_modifier` | `alt`/`ctrl`/`shift`/`none` / `"ctrl"` | Modifier required to dock a floating panel onto a tiled target. |
+| `move_modifier` | `alt`/`ctrl`/`shift`/`none` / `"alt"` | Modifier for moving a panel in a reorderable container. |
+| `child_order` | array of child handles / none | Reorders existing children to the listed order; must contain each child exactly once. |
+| `tab_index` | int / `0` | Stable-sort priority for Tab focus order; lower values come first. |
+
+### Visibility, state, and accessibility
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `hidden` | bool / `false` | Excludes a widget from layout/hit-testing/rendering. Hiding a widget with an effect creates a clearing overlay. |
+| `enabled` | bool / `true` | Disabled widgets render with `disabled`, reject input/activation, and cannot receive focus. Disabling cancels active drags/resizes. |
+| `focusable` | bool / kind-dependent | Allows keyboard focus and inclusion in Tab order. Interactive leaves default true; panels/labels default false unless set. |
+| `scrollable` | bool / `false` | Enables scrolling in `panel_area` (and affects scroll layout); scrollable panel areas use explicit row heights and accept vertical scrolling. |
+| `accessible_role`, `accessible_label`, `accessible_description` | strings / `""` | Accessibility metadata returned by `rt::get()`. `accessible_description` is used as tooltip fallback when no explicit tooltip exists. |
+| `dir` | `ltr`/`rtl`/`auto` / `""` | Text direction metadata exposed via `rt::get()`; terminal-level shaping is not implemented. |
+
+### Borders, styling, and backgrounds
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `border` | bool or style name / `"none"` except panel/modal `"default"` | `true` means `default`; `false` means `none`; otherwise a built-in or custom border style name. `default` resolves via the theme border role for the widget kind. |
+| `title` | string / `""` | Title drawn in the top border; uses `title_role`. |
+| `text` | string / `""` | Primary text/content for labels, buttons, checkboxes, switches, inputs, text areas, status bars, fuzzy selectors, and menus. Setting text on inputs resets cursor/selection/scroll; on fuzzy selectors resets filter selection; on markdown resets scroll. |
+| `style_role` | theme role / `"base"` (some kinds default differently) | Base style role for normal content. Button defaults to `button`, input/text_area to `input`, status to `status`, tree prefix uses `tree_role`. Unknown roles error. |
+| `border_role` | theme role / `"panel_border"` | Color/style for border glyphs. Invalid roles error. |
+| `title_role` | theme role / `"panel_title"` | Color/style for panel titles. |
+| `fill_role` | theme role / `"progress_fill"` | Fill style for progress, slider, and chart base series. |
+| `empty_role` | theme role / `"progress_empty"` | Unfilled style for progress/slider and chart empty/background role (`graph_background` baseline). |
+| `label_role` | theme role / `"progress_label"` | Role for progress/slider labels. |
+| `tree_role` | theme role / `"muted"` | Style for tree/table branch connector prefixes. |
+| `fg`, `bg` | color / inherited | Per-widget foreground/background override; accepts packed colors, names, hex strings, or clear values. |
+| `bold`, `dim`, `italic`, `underline`, `blink`, `reverse`, `hidden_attr`, `crossed` | bool / inherited off | Text attribute overrides; `hidden_attr` is the hidden-text attribute (not widget visibility). |
+| `background` | string / `""` | Plain multiline text pattern rendered on the widget background (e.g. `"· "` or plain ASCII/Unicode art). Replaces any `background_art`/`background_ansi` value. Positioning/scaling uses `background_fit`/`background_align`/`background_valign`; default `tile` repeats the pattern from the top-left. |
+| `background_art` | array / empty | Canvas-style art rows rendered as the widget background (use `rt::ansi_art(text)` or `rt::ansi_art_file(path)`, or raw cell maps). Replaces `background`. Not wrapped in escape parsing again; cell maps may set style roles/colors/attributes. |
+| `background_ansi` | string / `""` | Convenience option that parses plain/ANSI SGR art immediately into `background_art` and clears `background`. Also clears background text if both were set. |
+| `background_fit` | `tile`/`none`/`contain`/`stretch`/`cover` / `"tile"` | How background art/pattern fits the widget rectangle. `tile` repeats rows/pattern; `none` natural size; `contain` scales up/down preserving cell-grid aspect; `stretch` fills width and height independently; `cover` scales to fill and crops overflow. |
+| `background_align` | `left`/`center`/`right` / `"left"` | Horizontal placement/crop origin for background art when smaller/larger than the widget. |
+| `background_valign` | `top`/`middle`/`bottom` / `"top"` | Vertical placement/crop origin for background art. |
+| `background_role` | theme role / `"muted"` | Base theme style for background text/art; per-cell style maps override it. |
+| `art_fit` | `none`/`contain`/`stretch`/`cover` / `"none"` | Scaling/fit mode for `canvas` content (`none` keeps natural cell size and clips; others fit the canvas content box). Scaling samples/repeats terminal cells and is not faithful for fixed-cell ANSI art. |
+| `art_align` | `left`/`center`/`right` / `"left"` | Horizontal alignment/crop origin for canvas content inside its content rectangle. Use `left` when panning oversized art. |
+| `art_valign` | `top`/`middle`/`bottom` / `"top"` | Vertical alignment/crop origin for canvas content. Use `top` when panning oversized art. |
+| `art_offset_x`, `art_offset_y` | int ≥ 0 / `0` | Native canvas pan offsets in cells, applied after alignment and before clipping. Use with `art_align`/`art_valign` `left`/`top` for oversized art; clips at content bounds. |
+| `format` | `percent`/`count`/`both`/`none` or template / `"percent"` | Progress display format. Templates may use `{percent}`, `{value}`, `{max}`, `{remaining}`, `{width}`. |
+
+### Tooltips
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `tooltip` | string / `""` | Text shown in a hovering tooltip after delay; falls back to `accessible_description` if empty. |
+| `tooltip_delay_ms` | int ≥ 0 / `500` | Hover delay before showing a tooltip. Set on root for all widgets or per widget. `0` shows immediately. |
+| `tooltip_role` | theme role / `"tooltip"` | Body style for tooltip overlay. |
+| `tooltip_border_role` | theme role / `"tooltip_border"` | Border glyph style for tooltip overlay. |
+
+### Numeric, selection, and text state
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `value`, `min`, `max` | number / `0`, `0`, `100` | Scalar value and range for progress, slider, and charts. `min`/`max` on charts fix axis bounds and disable auto-scaling. |
+| `step` | number > 0 / `1` | Increment for slider/step values. |
+| `checked` | bool / `false` | Check/toggle state for checkbox, switch, and checkbox-group initial state. |
+| `indeterminate` | bool / `false` | Mixed state for checkbox; setting true clears `checked`. |
+| `tristate` | bool / `false` | Enables three-state toggling for checkbox. |
+| `items` | array / kind-dependent | Choices for list/radio/checkbox_group/menu/dropdown/menubar, items for file/fuzzy selectors, frames for spinner, canvas rows, or palette colors for color_picker. |
+| `selected` | int ≥ 0 / `0` | Zero-based active index for lists, menus, dropdowns, tabs, radio groups, spinner frames, color picker palette, table rows, etc. Out-of-range values error where validated; renderers clamp. |
+| `placeholder` | string / `""` | Placeholder text for empty input/text_area. |
+| `detail` | string / `""` | Right-aligned detail text for `status_bar`. |
+| `max_length` | int ≥ 0 / `0` | Input character limit; 0 means unlimited. |
+| `cursor` | int ≥ 0 / end of text | Input/text_area cursor position in runes; setting clamps to text length and clears selection. |
+| `masked` (alias `password`) | bool / `false` | Displays input characters as mask glyphs while preserving actual text/events. |
+| `open` | bool / `false` | Whether dropdown/menubar popup is open. |
+| `scroll`, `scroll_x` | int ≥ 0 / `0` | Vertical and horizontal scroll offsets for scrollable widgets/inputs/tables/log views/markdown. Exact clamping is widget-specific. |
+| `follow` | bool / true for log_view | Whether `log_view` follows the end of its items; scrolling up clears follow, reaching bottom restores it. |
+
+### Data display options
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `headers` | array / empty | Column header labels for `table`. |
+| `rows` | array / empty | Table rows: arrays or maps (`cells`, `children`, `expanded`, `id`, `style_role`, `cell_styles`). Validated/normalized on set. |
+| `column_widths` | array of ints ≥ 0 / auto | Initial/explicit table column widths. `rt::get()` returns `resolved_column_widths`. |
+| `ellipsis` | bool / `true` for table | Truncate clipped cell/table text with an ellipsis; labels/other widgets may opt in. |
+| `wrap` | bool / `false` | Word-wrap labels and markdown text instead of single-line clipping. |
+| `hscroll` | bool / `false` | Enables horizontal scrolling for tables. |
+| `resizable_columns` | bool / `true` for table | Enables drag-resizing table columns; setting false restores/prevents resize state. |
+| `multi_select` | bool / `false` | Enables Ctrl-click multi-row selection and copy for tables. |
+| `sortable` | bool / `false` | Header clicks emit `sort` events. |
+| `sort_column` | int ≥ -1 / `-1` | Column index that displays the sort indicator. |
+| `sort_desc` | bool / `false` | Displays descending indicator when sortable/active. |
+| `tree` | bool / `false` | For tables, enables hierarchical row maps with children; for tree widgets, this option is accepted as a compatibility flag. |
+| `tree_column` | int ≥ -1 / `-1` | Table column that receives tree connectors; -1 disables. |
+| `tree_role` | theme role / `"muted"` | Color/style for tree connector prefixes. |
+| `path` | string / `"."` | Directory for `file_selector`; changing it refreshes entries and resets selection if different. |
+| `values` | array of numbers / empty | Chart data for a single implicit series. |
+| `series` | array of maps / empty | Chart series maps with `values` or `points`, optional `label`, `gradient`, and style fields (`style_role`, `fg`, `bg`, attributes). |
+| `gradient` | bool / `false` | Enables gradient-style rendering for progress meters/chart series/terminal effects where supported. |
+| `gradient_roles` | array of theme roles / empty | Theme roles used as color stops for meter/chart gradients. |
+| `chart` | string / `"bar"` | Chart mode: `bar`, `stacked`, `sparkline`, `line`, `braille`, `blocks`, `area`, `scatter`, `histogram`, `pie`, or `donut`. |
+| `resample` | `peak`/`window`/`latest` / `"peak"` | Chart history resampling; `window`/`latest` map newest samples one-to-one. |
+| `graph_background` | bool / `false` | Draws dim braille baseline glyphs in empty chart rows using `empty_role`. |
+| `axes`, `legend`, `grid` | bool / `false` | Chart options: value axis/ticks, legend row, and guide lines. (`grid` is also a layout/container concept, but the option key targets chart grid.) |
+| `thresholds` | array of numbers/maps / empty | Chart reference lines. Maps accept `value`, optional `label`, `style_role` (default `warning`). Labels are rendered on the plot. |
+| `x_labels` | array of strings / empty | X-axis tick labels distributed across the plot width. |
+| `x_label`, `y_label` | strings / `""` | Axis captions/titles for charts. |
+| `x_min`, `x_max` | numbers / auto | Explicit scatter x bounds; if both are set and `x_max > x_min`, they override auto-bounds. |
+
+### Effects and animation
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `effect` | `wipe`/`slide`/`fade`/`dissolve`/`clear`/`none` / off | Starts a reveal animation; `none`/empty disables. Setting an effect restarts it. Hidden widgets use clearing overlays. |
+| `effect_ms` | int ≥ 0 / `300` | Animation duration in milliseconds; 0 uses 300 internally. |
+| `effect_direction` | `left`/`right`/`up`/`down` / `"left"` | Direction for wipe/slide reveals. |
+| `effect_loop` | bool / `false` | Loops reveal progress instead of stopping at 1. |
+| `effect_easing` | `linear`/`ease_in`/`ease_out`/`ease_in_out` / `"linear"` | Easing applied to effect progress. |
+| `effect_fps` | int 1..120 / `30` | Animation frame cadence (minimum active cadence is used). Root default applies unless overridden per widget. |
+| `reduced_motion` | bool / `false` | Root option: finishes active effects immediately and emits `effect_end` with `reduced_motion: true`; prevents new reveal animation. |
+
+### Drag, drop, and interaction
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `draggable` | bool / `false` | Allows the widget/its items to start drags after threshold. |
+| `droppable` | bool / `false` | Accepts drops on the widget or its items. |
+| `drag_type` | string / widget kind | Payload type used for source drags and `drop_types` checks. |
+| `drag_data` | any / widget text/title/kind fallback | Custom payload for generic widgets; item maps may override `drag_type`/`drag_data` and set `draggable: false`. |
+| `drop_types` | array of strings / any | Whitelist of accepted drag types; `"*"` accepts any. Empty accepts all. |
+| `drag_threshold` | int ≥ 1 / `2` | Pointer movement in cells before drag activates. |
+| `drag_ghost` | bool / `true` | Shows a small label near the pointer during drag. |
+| `drop_filter` | map / none | Declarative acceptance checks: `prefix`/`contains` (stringified payload), `keys` (required map keys), `match` (required key/value pairs), `min_items`/`max_items` (payload count). |
+
+### Resizing, reordering, and floating
+
+| Option | Type / default | Behavior |
+| --- | --- | --- |
+| `resizable` | bool / `false` (splitter/panel containers opt-in) | Enables panel-edge/divider/corner resizing depending on widget kind. Can be toggled at runtime without geometry jumps. |
+| `linked` | bool / `false` | Lets resize overflow redistribute to further siblings in splitter/panel groups. |
+| `reorderable` | bool / `false` | Enables panel reordering/reparenting by title-bar drag or modifier drag in containers/panel_area. |
+| `movable` | bool / `true` | Allows a child to participate in reorder moves; set false to pin it. |
+| `tile_break` | bool / `false` | In `panel_area`, starts a new implicit row before this child (first child always starts one). |
+| `tile_row_height` | int / `0` | Explicit row height in scrollable panel areas (0 = auto/preferred). |
+| `tile_row_weight` | positive number / `1` effective | Relative row height weight in non-scrollable panel areas. |
+| `tile_row_span` | int ≥ 1 / `1` | Number of consecutive rows a panel spans; later rows skip its occupied column. |
+| `floating` | bool / `false` | Detaches a direct child of `panel_area` into an overlay positioned by float options. |
+| `float_x`, `float_y` | int / `1` | 1-based relative position within the panel area's content for floating panels. |
+| `float_width`, `float_height` | int / area half/clamped | Floating panel size; 0/omitted defaults/clamps against content and min sizes. |
+| `float_z` | int / next highest on conversion | Stacking order among floating panels; higher draws/hit-tests above lower. |
+| `dock_modifier` | modifier string / `"ctrl"` | Modifier held while dropping a floating panel onto a tiled panel to redock it. |
+
+### Widget-specific options not covered above
+
+The remaining options are documented with their widgets in H.4:
+`date`, `min_date`, `max_date`, `range_end`, `range_select`, `disabled_dates`,
+`marked_dates`, `marked_role`, `month_names`, `weekday_names`, `week_start`,
+`time`, `show_seconds`, `hour12`, `timezone`, `timezone_offset`,
+`time_focused`, `color`, `picker_mode`, `interval_ms`, and `indeterminate`
+(detail in H.4). `tooltip_role`/`tooltip_border_role`, `style_role`,
+`border_role`, `title_role`, `fill_role`, `empty_role`, `label_role`,
+`tree_role` are theme-role options described in H.3/H.6.
+
+## H.4 Widget reference
+
+### Basic containers and leaves
+
+- **`label`** — Displays `text` with `style_role`; no interaction. `wrap: true`
+  wraps long text to the allocated width using word/grapheme wrapping;
+  otherwise lines are clipped/ellipsized when `ellipsis: true`. Alignment uses
+  `align`/`valign`; padding and background patterns apply.
+- **`panel`** — Vertical container with a border and optional `title` by
+  default. Border uses `border`/`border_role`; content is inset by border and
+  padding. Panels clip children to their content rectangle and can be
+  resized/reordered/floated when their parent enables it. A panel title is
+  drawn in the top border with `title_role`.
+- **`container`** — Plain grouping widget with no default border; defaults to
+  vertical layout and `expand: true`. Used for rows (`layout: "horizontal"`),
+  columns, or custom composite widgets. Supports `resizable` panel-edge
+  resizing and reordering when its layout is horizontal/vertical.
+- **`spacer`** — Empty flexible gap; defaults to `expand: true` and has no
+  content or interaction. Useful in toolbars/rows to push widgets apart.
+- **`progress`** — Displays a bar/meter for `value` between `min` and `max`.
+  `orientation: "horizontal"` (default) or `"vertical"` chooses bar direction.
+  `format` selects `percent`, `count`, `both`, `none`, or a template using
+  `{percent}`, `{value}`, `{max}`, `{remaining}`, `{width}`; `fill_role`,
+  `empty_role`, and `label_role` style fill/empty/label. Setting `gradient`
+  uses the `meter` glyph (`■` by default) with `gradient_roles` color stops.
+- **`canvas`** — Cell-accurate art surface. `items` is an array of rows; each
+  row may be a plain string, an array of strings, or an array of cell maps.
+  A cell map uses `glyph` (aliases `char`/`text`) for the glyph and optional
+  style fields: `style_role`, `fg`, `bg`, and boolean attributes `bold`, `dim`,
+  `italic`, `underline`, `blink`, `reverse`, `hidden`, `crossed`. Plain
+  strings use the widget's `style_role` (or `disabled` when disabled); map
+  cells layer their style over that base. Rows are drawn left-to-right from
+  the top-left of the canvas content rectangle and clipped to it; there is no
+  direct interaction.
+  - **Supplying art:** use `items` for inline cell arrays, or `ansi` with a
+    plain/ANSI SGR string. `rt::ansi_art(text)` / `rt::ansi_art_file(path)`
+    return normalized cell rows for use with `items` or backgrounds; for
+    example `rt::set(canvas, map(.ansi: $in "banner.ans"))` or
+    `rt::set(canvas, map(.items: rt::ansi_art_file("banner.ans")))`.
+  - **Position/scale/pan:** `art_fit` is `none` (default; native size,
+    clipped), `contain` (scale preserving cell-grid aspect), `stretch` (fill
+    width/height independently), or `cover` (fill and crop). `art_align`
+    (`left`/`center`/`right`) and `art_valign` (`top`/`middle`/`bottom`)
+    position the result inside the content box. Scaling is nearest-neighbor
+    at the terminal-cell level—it repeats or samples glyphs, so use
+    `art_fit: "none"` for faithful ANSI art. `art_offset_x`/`art_offset_y`
+    pan native art in cells after alignment; pair them with `left`/`top`
+    alignment to scroll through art larger than the viewport. Set the canvas
+    layout/size (e.g. a full-width panel) to provide the native 80-column
+    viewport.
+  - **ANSI support/limits:** the parser emulates an ANSI screen buffer, not
+    just row splitting: cursor movement/positioning, autowrap, same-row
+    overwrite, erase display/line, save/restore cursor, SGR reset/attributes,
+    foreground/background 16-color/256-color/truecolor, optional CP437/UTF-8
+    decoding, and SAUCE frame dimensions. Unsupported terminal controls
+    (scroll regions, alternate character sets, sixel/graphics, etc.) are
+    skipped or ignored; this is not an image protocol and does not render
+    fonts or raster images.
+- **`background` / `background_art` / `background_ansi`** — Every widget can
+  draw a background behind/under its content. `background` takes a plain
+  multiline text pattern; `background_art` takes canvas-style rows (for
+  example from `rt::ansi_art_file`), and `background_ansi` takes a raw
+  plain/ANSI string and parses it immediately. Setting one replaces the
+  other. Background styling uses `background_role` (default `muted`) as the
+  base, optionally overridden per cell by art map styles. `background_fit`
+  defaults to `tile` (repeat rows/pattern across the rectangle, closest to
+  the historical `background` behavior) and also accepts `none`, `contain`,
+  `stretch`, and `cover`; `background_align` (`left`/`center`/`right`) and
+  `background_valign` (`top`/`middle`/`bottom`) control placement/cropping.
+  Backgrounds are drawn before borders and child content and are clipped to
+  the widget rectangle.
+
+### Interactive controls
+
+- **`button`** — Clickable text button. Renders `[text]` when space permits,
+  centers text, and uses `button`, `button_focus`, `hover`, `pressed`, and
+  `disabled` roles. Focusable; Enter, Space, or left click emits `activate`
+  with `widget` and optional `click_count`. No persistent state.
+- **`checkbox`** — Single checkbox with optional `text`. `checked` is boolean;
+  `tristate: true` cycles unchecked → checked → mixed using `indeterminate`
+  and theme glyphs `checkbox_checked`/`checkbox_unchecked`/`checkbox_mixed`.
+  Enter/Space/click emits `change` with `checked`, `indeterminate`, `state`
+  (`unchecked`/`checked`/`mixed`), and `value`.
+- **`switch`** — Toggle control using `checked` and optional `text`, displayed
+  with `switch_on`/`switch_off` glyphs. Enter/Space/click toggles and emits
+  `change`.
+- **`checkbox_group`** — Multi-check list using `items` (strings or maps with
+  `label`, `checked`, `indeterminate`, `disabled`, `description`, `help`,
+  `tooltip`, `accessible_label`). `selected` tracks the cursor row; Up/Down
+  moves, Space/Enter toggles the focused row (disabled rows reject toggles).
+  Descriptions render in muted style when width permits. `change` events carry
+  `index`, `checked`, `label`, `description`, `accessible_label`,
+  `checked_indices`/`checked_items`/`checked_labels`,
+  `indeterminate_items`, `mixed`, `group_state`, and `indeterminate_items`.
+- **`radio_group`** (alias `radio`) — Single-choice list using `items` and
+  `selected`. Renders `radio_on`/`radio_off` glyphs. Up/Down/Left/Right/Home/
+  End/Page keys move selection and emit `select`; Enter/Space/click emits
+  `activate` (double-click also activates). Wheel changes selection.
+- **`select_list`** (aliases `select`, `list`) — Single-choice text list like
+  radio_group without radio glyphs; uses `selection` glyph for current item.
+  Same navigation/events as radio_group.
+- **`slider`** — Horizontal/vertical value control using `value`, `min`,
+  `max`, `step`, and optional `format`, `fill_role`, `empty_role`,
+  `label_role`, `orientation`. Arrow keys step ±1, Page keys step ±10% range,
+  Home/End jump to min/max, mouse clicks set proportional value; changes emit
+  `change` with `value`.
+- **`spinner`** — Animated single-cell indicator cycling through `items`
+  frames every `interval_ms` (default 100). Set `interval_ms: 0` and
+  `selected` to display one frame statically. No events.
+- **`input`** (alias `text_input`) — Single-line editor with `text`,
+  `placeholder`, `max_length`, `cursor`, `masked`/`password`. Grapheme-aware
+  Left/Right/Home/End, Shift+arrow selection, Ctrl-A select all,
+  Backspace/Delete, Undo/Redo (Ctrl-Z/Ctrl-Y), copy/cut/paste
+  (Ctrl-C/X/V), mouse click/drag selection, double-click word selection.
+  Enter emits `submit`; edits emit `change` (`value`/`text`/`cursor`);
+  cursor moves emit `cursor` (with `selection_start`); paste input uses
+  bracketed paste when available.
+- **`text_area`** (aliases `textarea`, `multiline`) — Multiline editor with
+  the same grapheme/selection/undo/clipboard behavior, plus Enter inserts
+  newline, Up/Down preserve display column across wrapped/wide text, Home/End
+  are line-local, PageUp/PageDown scroll vertically, cursor stays visible via
+  internal `scroll`/`scroll_x`. Ctrl-S emits `submit`; Escape emits `cancel`;
+  changes/cursor emit `change`/`cursor` with `row` and `col`.
+- **`status_bar`** (alias `status`) — One-line reverse-styled status area
+  filled with the `status` role; `text` is left-aligned and `detail` is
+  right-aligned. No interaction.
+
+### Tables, trees, menus, and tabs
+
+- **`table`** — See G.4 for guided usage. Options: `headers`, `rows`,
+  `column_widths`, `ellipsis` (default true), `hscroll`,
+  `resizable_columns` (default true), `multi_select`, `sortable`,
+  `sort_column`, `sort_desc`, `tree`, `tree_column`, `tree_role`, `selected`,
+  `scroll`/`scroll_x`. Rows are arrays or maps with `cells`, `children`,
+  `expanded`, `id`, `style_role`, `cell_styles` (per-cell role names).
+  Clicking/keyboard selects rows; Enter/double-click activates; Ctrl-C copies;
+  header clicks emit `sort`; column separator drags emit column-resize events;
+  tree rows emit `toggle` on branches and include `id` when present. It draws
+  a vertical scrollbar when rows exceed height; dragging that thumb updates
+  selection/scroll.
+- **`tree`** — Nested node list. `items` entries are strings or maps with
+  `text`, optional `expanded` (default true), and recursive `children`.
+  `selected` is the visible-row index. Up/Down/Home/End/Page keys navigate;
+  Left/Right/Enter/Space or clicking a branch toggles expansion and emits
+  `toggle` (`widget`, `index`, `expanded`, `text`/`value`); selection emits
+  `select` with `text`, `value`, `index`, `depth`. `tree_role` styles branch
+  connectors (`tree_branch`/`tree_last` glyphs). Wraps in a scroll viewport.
+- **`menu`** — Vertical menu of `items` (strings or maps with `label`,
+  `value`/`command`, `enabled`, `checked`, `separator`). Focusable; arrow/
+  Home/End/Page navigation changes `selected`, Enter/Space activates and emits
+  `activate`, clicking selects/activates. Draws selection glyph and optional
+  checkmarks/shortcuts.
+- **`dropdown`** — One-line collapsed selector showing selected item and
+  `arrow_down` glyph; `.open: true` expands items. Enter/Space/click opens or
+  commits; arrows navigate; `open`, `select`, `activate`, and `close` events
+  are emitted as appropriate. `selected` is the committed index.
+- **`menubar`** (alias `menu_bar`) — Horizontal menu bar with popup dropdowns.
+  `items` are top-level maps (`label`, `items`); leaves accept `label`,
+  `command`/`value`, `shortcut`, `enabled`, `checked`, `separator`, nested
+  `items`, and mnemonic markers (`&File`, `&&` literal ampersand, explicit
+  `mnemonic`). `open`, `menu_path`, `selected` expose state. Left/Right choose
+  top-level menus; Down/Enter/Space opens; arrows/Home/End/Page navigate
+  (skipping disabled/separators); Enter/Space activates/opens submenus;
+  Left/Right close/move between menus/submenus; mnemonic letters and Alt+key
+  activate; F10 toggles; Escape closes one level; Tab closes; mouse
+  opens/activates/dismisses outside clicks. Events: `open`, `select`, `close`,
+  `activate` with `path`/`indices` and item metadata.
+- **`tabs`** — Page container. `items` tab labels (or child titles) and child
+  pages; only the `selected` page lays out/focuses/renders. Header displays
+  labels separated by `│`; Left/Right/Home/End and header clicks select tabs
+  and emit `select` (`index`, `selected`, `value`). Uses `selected`/`focused`
+  styles depending on focus.
+
+### Layout and scrolling containers
+
+- **`grid`** — Layout-only container with `columns` (default 2) and `spacing`;
+  allocates visible children into a regular grid, distributing remainder
+  cells to early rows/columns. Children are laid out in child order. No
+  special interaction.
+- **`dock`** — Layout-only container using each child's `dock` option:
+  `top`, `bottom`, `left`, `right`, or `fill`. Docked strips consume remaining
+  content in child order, with `spacing` gaps. No special interaction.
+- **`split_pane`** (alias `split`) — Divides content between the first two
+  visible children according to `orientation` (`horizontal` = side-by-side,
+  `vertical` = stacked) and `ratio` (0..1, default 0.5). Draws a single-cell
+  divider between children. Use `splitter` for interactive resizing.
+- **`splitter`** — N-child tiling split container using `orientation`,
+  `ratios` weights, and single-cell dividers. `resizable` defaults false;
+  setting true enables divider dragging (respecting child min/max) and emits
+  `resize_start`/`resize`/`resize_end`. `linked: true` redistributes overflow
+  across further siblings; dividers highlight on hover/drag; Escape cancels
+  and restores geometry. Toggling `resizable` preserves current geometry.
+- **`scroll_view`** — Vertical viewport that lays out children as rows and
+  clips to content. `scroll`/`scroll_max` track offset; mouse wheel,
+  PageUp/PageDown, Home/End scroll (and child interactions work normally
+  within the viewport). Draws a scrollbar using `scrollbar_track`/
+  `scrollbar_thumb` glyphs; scrollbar thumb dragging is supported. Positive
+  child `flex` values act as explicit row heights, allowing row resizing and
+  reordering when enabled.
+- **`panel_area`** — Container for direct panel children arranged in implicit
+  rows. `tile_break` starts a new row; `tile_row_span` spans rows and aligns
+  side columns; `tile_row_height` is used in scrollable mode while
+  `tile_row_weight`/`flex`/`expand` distribute non-scrollable height. Supports
+  `spacing`/`row_spacing`, `scrollable`, `resizable` panel-edge resizing
+  (`axis` in resize events), `reorderable` panel moves (with min-width fit
+  checks, wrap/new-row drops, cross-container reparenting), and floating
+  children (`floating`, `float_*`, `dock_modifier`). Floats are drawn above
+  tiled rows, clamp to content, raise on click, move by title drag, resize
+  from edges/corners, detach when dragged outside, and redock onto tiled
+  targets with the dock modifier. Move/resize events use `move_*`/`resize_*`
+  and include rectangle/axis/docking fields; Escape cancels and restores the
+  snapshot.
+- **`modal`** (alias `dialog`) — Panel-like opaque overlay using `modal`
+  border role and title styling. While visible/enabled, focus is restricted to
+  its descendants (plus the modal itself if focusable); showing/adding saves
+  previous focus and moves focus inside; hiding/removing restores saved focus
+  when eligible. It clears its rectangle even with default zero style so
+  underlying widgets do not show through.
+
+### File and selection widgets
+
+- **`file_selector`** (alias `file_picker`) — Directory browser using `path`.
+  On creation/path change it lists `..`, directories (with trailing `/`), and
+  files. Up/Down/Home/End/PageUp/PageDown and clicking select rows; Enter or
+  double-click on directory navigates (emits `navigate` with updated `path`),
+  on file emits `activate` with full path; typed characters jump to matching
+  entries. When `draggable: true`, rows expose full file path as drag payload.
+  `scroll` maintains visible selection when list exceeds height.
+- **`fuzzy_selector`** (alias `fuzzy`) — Editable filter list: shows query line
+  with `> ` prompt and filtered `items` below. Typing/Backspace/Ctrl-U/Escape
+  edit the query and emit `change` with `query`/`count`; Up/Down/Page keys
+  choose filtered item; Enter emits `activate` with selected value. `text`
+  sets/gets query; `selected` is index within the filtered list; wheel scrolls
+  selection.
+- **`command_palette`** (alias `palette`) — Same filtering/navigation as
+  fuzzy_selector for item maps with `label` and `command`/`value` (or plain
+  strings). Activation includes `command` and `label` when available.
+
+### Date, time, color, and art widgets
+
+- **`calendar`** — Month grid date picker. Options: `date` (`YYYY-MM-DD`),
+  `min_date`, `max_date`, `week_start` (0 Sunday, 1 Monday default),
+  `range_select`, `range_end`, `disabled_dates` (strings or `{date}` /
+  `{start,end}` maps), `marked_dates` + `marked_role` (default `marked`),
+  `month_names` (12), `weekday_names` (7 starting Sunday). Arrow keys move
+  day/week, PageUp/PageDown change month, Home/End jump to month bounds,
+  Enter/Space activate, clicking selects; disabled dates cannot be selected.
+  With `range_select: true`, Shift+arrow/Shift+click extends from the range
+  anchor; plain movement resets it. `change`/`activate` include `date`,
+  `year`, `month`, `day`, `range_start`, `range_end`, `range`; timezone is
+  included when configured on a datetime context.
+- **`time_picker`** — Segmented time editor. Options: `time` (`HH:MM` or
+  `HH:MM:SS`), `show_seconds` (default true), `hour12`, `timezone` label,
+  `timezone_offset` minutes (−840..840), `time_part` (active segment). Left/
+  Right choose segments; Up/Down/PageUp/PageDown/Home/End adjust; Enter/Space
+  activate. Changes emit `change` with `time`, `hour`, `minute`, `second`,
+  `part`; `hour12` adds `hour12`, `display_hour`, `period` (AM/PM); timezone
+  adds `timezone`, `offset_minutes`, `utc_time`. Part len includes period when
+  12-hour mode is on.
+- **`datetime_picker`** — Calendar + time row composite. Uses calendar and
+  time options together. `time_focused` selects whether keyboard input edits
+  date or time; `t` toggles between them; clicking date vs time row selects
+  the part. Events include all component fields plus `date`, `time`, and
+  `datetime` (`YYYY-MM-DDTHH:MM:SS`).
+- **`color_picker`** — Palette/RGB color editor. Options: `color` (packed,
+  named, or `#rgb`/`#rrggbb`), `items` (custom array of color values),
+  `picker_mode` (`palette` default or `rgb`). Palette mode arranges swatches
+  in 8/12-column grid sized to widget width; Left/Right/Up/Down move selection
+  and Enter/Space commits. RGB mode uses Left/Right to choose R/G/B, Up/Down/
+  Page/Home/End to edit the channel, `+`/`-` steps, Enter/Space activates;
+  `m` toggles mode in either mode. `change`/`activate` events carry `color`
+  (packed int), `hex` (`#rrggbb`), `value` (same hex), `r`, `g`, `b`,
+  `channel`, `mode`. Swatches use `color_swatch`/`color_selected` glyphs.
+### Chart and markdown
+
+- **`chart`** — All chart options are in H.3. Behavior: `chart: "bar"` draws
+  vertical blocks per point (overlaying series); `"stacked"` accumulates
+  series per x value; `"sparkline"` draws a one-row block ramp (highest series
+  per column); `"line"` draws point markers connected conceptually by index;
+  `"braille"` plots high-resolution 2×4 dot history; `"blocks"` and `"area"`
+  draw eighth-block columns (area is the same filled-column renderer); `"area"`
+  uses blocks; `"scatter"` draws points using `points` x/y or `values` as
+  implicit x indices; `"histogram"` bins values across plot width; `"pie"` and
+  `"donut"` render circular slices from series sums (or values of a single
+  series) with donut cutting a hole. `legend` draws series labels in a top
+  row, `axes` draws y ticks/axis and optional x labels/captions (reserving
+  rows as needed), `grid` draws guide rows, `thresholds` draw reference lines
+  and labels, `direction: "down"`/`"ttb"` and `"up"`/`"btt"` flip vertical
+  orientation. `min`/`max` fix y bounds; otherwise auto-scale includes data and
+  thresholds. `resample` controls braille/blocks history mapping. `gradient`
+  brightens rows toward series foreground; `graph_background` fills empty
+  braille rows with `empty_role`.
+- **`markdown`** — Renders `text` using Markdown parsing shared with legacy
+  `md2ansi`: headings, paragraphs, emphasis, inline code/links/images, lists,
+  blockquotes, fenced code blocks, pipe tables, and horizontal rules. Word
+  wrapping respects width; `scroll` controls vertical scrolling via keys
+  (Up/Down/Page/Home/End) and wheel; focusable; `rt::from_md` creates one.
+
+## H.5 Event reference
+
+All events are maps with a `type` key. Widget events include the emitting
+widget handle in `widget`. Input events may carry modifiers `shift`, `alt`,
+`ctrl`; optional fields are omitted or nil.
+
+| Event | Emitted by / meaning | Important fields |
+| --- | --- | --- |
+| `key` | Keyboard input from `rt::poll` | `key` name, `code`, `ch` for printable/char, modifiers |
+| `mouse` | Mouse action from `rt::poll` | `action` (`press`/`release`/`move`/`wheel_up`/`wheel_down`), `button`, one-based `row`/`col`, modifiers; `click_count` on press; `context: true` and `widget`/item metadata on right press |
+| `paste` | Bracketed paste input | `text` |
+| `focus` | Focus changed | `widget`, `old_widget` |
+| `action` | Registered key binding | `binding`, `action` |
+| `change` | Widget state edits | `widget`; widget-specific fields (see H.4): input `value`/`text`/`cursor`; checkbox `checked`/`indeterminate`/`state`; group indices/states; calendar date/range; time fields; color `color`/`hex`/`r`/`g`/`b`/`mode`; slider `value`; fuzzy query/count |
+| `select` | List/tree/tab/menu selection | `widget`, `index`, `selected`, `value`; tree adds `text`, `depth`; table adds `values`, `row`, optional `id`, `selected_rows`; menu adds path/indices |
+| `activate` | Button/list/table/tree/calendar/menu activation | `widget` + selected item/date/value fields; `click_count` when mouse-originated |
+| `submit` | Input Enter / text_area Ctrl-S | `widget`, `value`/`text`, cursor where applicable |
+| `cancel` | Text_area Escape | `widget`, `value`/`text` |
+| `cursor` | Input/text_area cursor movement | `widget`, `cursor`, optional `selection_start`; text_area `row`/`col` |
+| `toggle` | Tree/table tree branch expand/collapse | `widget`, `index`/`selected`, `expanded`, `text`/`value`, optional `id` |
+| `sort` | Sortable table header click | `widget`, `column`, `descending`, `label` |
+| `open` / `close` | Dropdown/menubar popup state | `widget`, `open`; menubar adds `path`/`indices`, close adds `reason` |
+| `scroll` | Scrolling/scrollbar/wheel/keys | `widget`, `scroll` (offset), optional `follow` for log view, `dragging: true` for scrollbar drag; horizontal table scroll may include `scroll_x` |
+| `scroll_end` | Scrollbar thumb release/cancel | `widget`, `scroll`, `cancelled: true` on Escape |
+| `copy` | Table Ctrl-C copy | `widget`, `text`, `rows` |
+| `navigate` | File selector directory change | `widget`, `path` (and current selector state) |
+| `context` | Right-click secondary event | `widget`, `button`, one-based `x`/`y`/`row`/`col`, item/value/date metadata when hit |
+| `hover_enter` / `hover_leave` | Hovered widget changed | `widget`, `x`, `y` (one-based) |
+| `drag_start` | Drag threshold crossed | Source payload fields (`source`/`source_widget`, `source_index`/`index`, `item`, `value`, `drag_type`, plus `values`/`text`/`path` for item sources; multi-item `items`/`values`/`indices`/`count`), `widget`, `x`, `y` |
+| `drag_enter` / `drag_leave` | Drag target changed | Payload fields plus `target`/`target_widget`/`widget`, `target_index`, `target_item`, `zone`, `x`, `y` |
+| `drop` | Successful release over accepted target | Same as `drag_enter` plus source payload and modifier booleans `ctrl`/`shift`/`alt` |
+| `drag_end` | Drag cancelled/outsides/no target | Payload fields, `source`, `dropped` (`false`), `cancelled` (`true` for Escape) |
+| `resize` | Terminal dimensions changed | `width`, `height` (plus resize drag events separately below) |
+| `resize_start` / `resize` / `resize_end` | Splitter/panel-edge/floating/container resize drag | `widget` (area/panel/composite), `index` (boundary/row), `axis` (`horizontal`/`vertical` for panel_area), `ratios`/`sizes`; floating adds `floating`, `edge`, `x`, `y`, `width`, `height`; end may add `cancelled` |
+| `column_resize_start` / `column_resize` / `column_resize_end` | Table column separator drag | `widget`, `column`, `width`, `widths`; end adds `cancelled` on Escape |
+| `move_start` / `move` / `move_end` | Panel move/reorder/floating/docking | `widget` (target container/area), `from_widget`, `child`, `from`/`index`/`to`, `floating`, optional `docking`/`undock`/`drop_edge`; floating adds `x`/`y`/`width`/`height`/`z`; end adds `moved`/`docked` and `cancelled` on Escape |
+| `effect_end` | Reveal/clear effect completed | `widget`, `effect`, optional `clear: true`, `reduced_motion: true` when completed by reduced-motion mode |
+| `update_error` | Queued `rt::submit` failed for live widget | `widget`, `error` |
+
+## H.6 Theme reference
+
+Theme maps passed to `rt::theme_set()` or returned by `rt::theme_get()` accept
+these optional top-level sections:
+
+- `styles` (alias `colors`) — map of role name to style map.
+- `border_styles` — map of border style name to either a glyph map (`tl`,
+  `tr`, `bl`, `br`, `tm`, `bm`, `lm`, `rm`, `iv`, `ih`) or an alias of an
+  existing border style.
+- `borders` — map of border role name to an existing border style name.
+- `glyphs` — map of glyph names to strings, plus `progress_h`/`progress_v`
+  maps.
+- `formats` — map of format names to validated template strings.
+- `color_mode` — `auto`, `truecolor`, `256`, `16`, or `mono`.
+
+### Default style roles
+
+Colors below are indexed defaults (`idx n`); roles may be overridden with any
+valid color/attribute map. Unspecified `fg`/`bg` inherit from `base`; explicit
+colors clear inherited `reverse` unless `reverse` is also specified.
+
+| Role | Default | Semantic use |
+| --- | --- | --- |
+| `base` | no colors/attributes | Default text/widget style; set `fg`/`bg` here to theme globally. |
+| `muted` | fg idx 8 | Secondary text, metadata, axis/grid lines, tree prefixes, descriptions, background patterns. |
+| `accent` | fg idx 6, bold | Headings/calendar titles, today highlight, emphasis, selected header accents. |
+| `success` | fg idx 2 | Positive status, chart series, log INFO. |
+| `warning` | fg idx 3 | Warnings, default threshold style, chart/WARN series, marked dates (via `marked`). |
+| `error` | fg idx 1 | Errors, destructive actions, ERROR chart series. |
+| `marked` | fg idx 5, bold | Calendar marked dates (`marked_role`). |
+| `tooltip` | fg idx 15, bg idx 4 | Tooltip body fill/text. |
+| `tooltip_border` | fg idx 6, bg idx 4 | Tooltip border glyphs. |
+| `panel` | no colors/attributes | Panel fill/base (zero style does not paint unless changed/modal). |
+| `panel_border` | fg idx 8 | Border glyph color, scrollbar track/thumb default, splitter dividers. |
+| `panel_title` | fg idx 6, bold | Panel titles and table header text. |
+| `focused` | fg idx 0, bg idx 6, bold | Current keyboard cursor row/item and focused splitter/panel handles. |
+| `selected` | fg idx 15, bg idx 4 | Persistent selection when unfocused, selected tabs, range calendar dates. |
+| `input` | no colors/attributes | Input/text_area base style. |
+| `cursor` | fg idx 0, bg idx 3, bold | Text insertion caret in inputs/text_area. |
+| `button` | no colors/attributes | Default button base style. |
+| `hover` | underline | Hovered button role. |
+| `pressed` | reverse+bold | Pressed button role. |
+| `dragging` | fg idx 0, bg idx 5, bold | Picked-up panel/drag source/ghost style. |
+| `drop_target` | fg idx 0, bg idx 2, bold | Drop target overlay/filled position. |
+| `button_focus` | fg idx 0, bg idx 6, bold | Focused button style. |
+| `status` | reverse | Status bar fill/text style. |
+| `disabled` | fg idx 8, dim | Disabled widgets/items and out-of-range dates. |
+| `progress_fill` | fg idx 2 | Progress/slider fill and default chart series. |
+| `progress_empty` | fg idx 8 | Progress/slider empty area and chart empty/baseline role. |
+| `progress_label` | no colors/attributes | Progress/slider label style. |
+
+### Default border styles and roles
+
+Built-in border styles: `single` (`┌─┐│└┘┼`), `rounded` (`╭─╮│╰╯┼`),
+`double` (`╔═╗║╚╝╬`), `heavy` (`┏━┓┃┗┛╋`), `dashed` (`┌┄┐┆└┘┼`), `ascii`
+(`+-+|` style with `+` joins), and `none` (spaces). Custom `border_styles`
+entries can use maps with keys `tl`, `tr`, `bl`, `br`, `tm`, `bm`, `lm`, `rm`,
+`iv`, `ih`; each glyph must be one printable cell. Border role defaults:
+
+| Role | Default style | Used by |
+| --- | --- | --- |
+| `default` | single | Fallback when a widget requests `border: "default"`. |
+| `panel` | rounded | Panels/modal default role selection. |
+| `modal` | double | Modal overlays. |
+| `focused` | heavy | Move/resize/focus feedback on panels/splitters. |
+| `dragging` | heavy | Active panel drag border. |
+| `drop_target` | double | Drop target feedback border. |
+| `tooltip` | rounded | Tooltip overlay border. |
+
+### Default glyphs and progress glyphs
+
+| Glyph | Default | Use |
+| --- | --- | --- |
+| `selection` | `›` | Current row/menu/list marker |
+| `cursor` | `│` | Text cursor glyph where applicable |
+| `checkbox_checked` | `[x]` | Checked checkbox |
+| `checkbox_unchecked` | `[ ]` | Unchecked checkbox |
+| `checkbox_mixed` | `[-]` | Mixed/tristate checkbox |
+| `switch_on` | `●` | Checked switch |
+| `switch_off` | `○` | Unchecked switch |
+| `color_swatch` | `██` | Color picker swatch (must be 2 cells wide) |
+| `color_selected` | `›` | Selected color swatch marker |
+| `radio_on` | `(o)` | Selected radio item |
+| `radio_off` | `( )` | Unselected radio item |
+| `arrow_up` / `arrow_down` / `arrow_left` / `arrow_right` | `↑`/`↓`/`←`/`→` | Direction indicators/dropdown arrow |
+| `divider_h` / `divider_v` | `─`/`│` | Splitter/tab/divider glyphs |
+| `tree_branch` / `tree_last` | `├─`/`└─` | Tree connectors |
+| `scrollbar_track` / `scrollbar_thumb` | `░`/`█` | Scrollbar rendering |
+| `meter` | `■` | Gradient progress meter cell |
+
+`progress_h` defaults: `filled: "█"`, `partial: "▌"`, `empty: "░"`; `head` is
+optional (empty by default). `progress_v` defaults: `filled: "█"`,
+`partial: "▁"`, `empty: "░"`; `head` optional. Progress glyph objects accept
+`filled`, `partial`, `empty`, and `head` keys; `partial`/`head` allow empty
+strings, while filled/empty must be one cell.
+
+### Formats and color modes
+
+- Default format templates: `progress_percent: "{percent}%"`,
+  `progress_count: "{value}/{max}"`,
+  `progress_both: "{percent}% ({value}/{max})"`, `progress_none: ""`.
+- Valid placeholders: `{percent}`, `{value}`, `{max}`, `{remaining}`,
+  `{width}`.
+- `color_mode`:
+  - `auto` / `truecolor`: keep full RGB colors.
+  - `256`: map RGB to nearest xterm-256 palette color; indexed colors pass
+    through.
+  - `16`: map RGB to nearest 16-color palette index.
+  - `mono`: drop colors, retaining text attributes (bold/dim/etc.).
+- `rt::theme_from_tui()` converts legacy TUI `bg`/`fg`/`hi_*`/`select_*` codes
+  and border glyph maps; explicit colors clear inherited `reverse` so
+  highlight bars behave as expected. It returns a theme map suitable for
+  `rt::theme_set()`.
+
+## H.7 Input, rendering, and platform behavior
+
+- **Session ownership:** while open, RTUI owns raw input, alternate screen,
+  cursor visibility, mouse reporting, and OSC clipboard/notification output.
+  Calling `println`/`pf`/logging or blocking input/TUI functions can corrupt
+  the screen; write to files or use widgets/events instead.
+- **Polling:** `rt::poll()` first drains pending `rt::submit()` updates, ticks
+  effects and tooltip timers, renders dirty state, then returns queued events
+  or input. Only one task may poll at once (concurrent calls return an error).
+  Timeout `0` never blocks, positive waits up to N ms, negative blocks until
+  event/close/cancel.
+- **Input parsing:** supports UTF-8 input, bracketed paste (`ESC[200~`), SGR
+  mouse reports, legacy X10 mouse reports, arrow/navigation/function keys,
+  Shift+Tab, Ctrl-letter keys, Alt encodings (ESC+key, xterm modifyOtherKeys,
+  kitty keyboard), and F10. Escape detection uses a short partial-input grace
+  window so standalone ESC works alongside sequences.
+- **Text sanitization:** NUL/control characters and terminal escape/OSC
+  sequences in widget text are stripped/rejected; text is clipped to parent
+  content. Grapheme clusters (combining marks, variation selectors, emoji
+  modifiers, keycaps, ZWJ sequences, regional-indicator flags) stay attached.
+  East Asian wide and emoji-presentation glyphs occupy two cells. Unsupported
+  control characters do not become terminal commands.
+- **Geometry:** widgets are clipped to parent content rectangles; border and
+  padding reduce content area; global root fills terminal; resizing terminal
+  refreshes sizes and emits `resize`.
+- **Platforms:** Unix-like terminals and Windows consoles with virtual-terminal
+  support. Outside a TTY or when raw/VT setup fails, `rt::open()` errors.
+  `rt::suspend()`/`rt::resume()` restore/restart terminal modes for external
+  interactive commands. Mouse reporting enables click, drag, and any-motion
+  tracking (`?1000`/`?1002`/`?1003` plus SGR `?1006`) so hover states and
+  tooltips work without pressing a button; teardown disables all tracking.
+- **Out of scope:** terminal images (Kitty/Sixel/iTerm2), CSS/HTML styling,
+  terminal-level RTL shaping, and true alpha/compositing layers are not part
+  of RTUI. Accessibility metadata (`accessible_*`, `dir`) is exposed for
+  external tooling, not enforced by the terminal.
+
+## H.8 `rt::get()` additional fields
+
+`rt::get(handle)` returns all normalized options (see H.3/H.4), plus:
+
+| Field | Meaning |
+| --- | --- |
+| `type` | Canonical widget kind string |
+| `parent`, `children` | Parent handle (-1 for root) and ordered child handle array |
+| `focused` | Boolean whether this widget currently has focus |
+| `allocated_x`, `allocated_y` | 1-based computed top-left position |
+| `allocated_width`, `allocated_height` | Computed cell dimensions |
+| `datetime`, `hex`, `time_part`, `color_channel`, `checked_indices`, `resolved_column_widths`, `selected_rows`, `effect_active`, `state`, `group_state`, `mixed`, etc. | Read-only computed/derived state for the relevant widget types |
+| `thresholds`, `drop_filter`, `series`, `items`, `rows`, `ratios` | Normalized copies of options (arrays/maps) safe to inspect |
+
+Writes to read-only fields via `rt::set()` are ignored or rejected as unknown
+options; use the documented option names from H.3/H.4 to modify state.

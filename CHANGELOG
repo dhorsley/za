@@ -211,6 +211,59 @@ language changes
       changes for `hscroll` tables, Escape cancel,
       `column_resize_start`/`column_resize`/`column_resize_end` events, and
       `resolved_column_widths` introspection through `rt::get()`.
+    - Added input and display widgets: tri-state `checkbox`, `switch`,
+      `checkbox_group`, `calendar`, `time_picker`, `datetime_picker`,
+      `color_picker`, and cell-grid `canvas`. Any widget supports tiled
+      UTF-8/ASCII `background` patterns with `background_role` theming.
+      Added chart `axes`/`legend`/`grid`/`thresholds`, series labels, and
+      `area`/`scatter`/`histogram` modes.
+    - Completed calendar/time support: date ranges (`range_select`,
+      `range_end`, Shift+arrow extension), `disabled_dates`/`marked_dates`,
+      configurable localized `month_names`/`weekday_names`, 12-hour
+      `time_picker` mode, timezone labels/fixed offsets with UTC event output,
+      and integrated `datetime_picker` with `t` toggling date/time focus.
+    - Added `color_picker` with palette and RGB editing, hex preview,
+      palette/RGB change events, and theme glyph/style support. Extended
+      `fgrgb`/`bgrgb` to accept a single RTUI colour string (`#rgb`,
+      `#rrggbb`, or named colour) as an alternative to three RGB numbers.
+    - Added generic widget and item tooltips (`tooltip`,
+      `tooltip_delay_ms`, item `tooltip`/`description`/`help`, theme roles
+      `tooltip`/`tooltip_border`, accessible-description fallback).
+    - Added ANSI/plain art support: `rt::ansi_art(text[,encoding])` and
+      `rt::ansi_art_file(path[,encoding])` decode `auto`/UTF-8/CP437 input and
+      emulate an ANSI screen buffer with cursor movement/positioning,
+      autowrap, same-row overwrite, erase display/line, cursor save/restore,
+      SGR attributes/colors, SAUCE width/height frames, and EOF handling into
+      canvas cell rows; `canvas` accepts `ansi`, `art_fit`
+      (`none`/`contain`/`stretch`/`cover`), `art_align`, `art_valign`, and
+      native pan offsets `art_offset_x`/`art_offset_y`.
+      Any widget supports `background_art`/`background_ansi` with
+      `background_fit` (`tile`/`none`/`contain`/`stretch`/`cover`),
+      `background_align`, and `background_valign` for centered/scaled ANSI
+      backgrounds. Enabled any-motion mouse tracking (`?1003`) so hover
+      tooltips show and dismiss without requiring a click.
+    - Expanded `checkbox_group` metadata and mixed state:
+      `indeterminate` items, per-item `description`/`help`/`accessible_label`
+      rendering and event fields, and `checked`/`mixed`/`unchecked`
+      `group_state`.
+    - Completed chart features: rendered threshold labels, x/y axis labels
+      and `x_labels`, explicit scatter `points` with `x_min`/`x_max`, true
+      `stacked` bars, and `pie`/`donut` modes.
+    - Added reveal/clearing transition effects (`wipe`, `slide`, `fade`,
+      `dissolve`, `clear`) with `effect_ms`, direction, looping, poll-driven
+      frame scheduling, clearing overlays on hide, and `effect_end` events.
+      Extended effects with `effect_easing`, configurable `effect_fps`,
+      `reduced_motion`, true translated slide transitions, and color-blended
+      fade with quantized fallback.
+    - Added double-click activation parity for tables/trees/lists/selectors
+      and word selection in text inputs, per-target click tracking, and
+      generic item/widget drag-and-drop (`draggable`, `droppable`, payload,
+      drag types, threshold, drag/drop events, dragging/drop_target feedback,
+      and Escape cancel). Added drag ghost labels (`drag_ghost`), edge
+      auto-scroll, multi-row table payloads, declarative `drop_filter`
+      accept/reject checks, scrollbar thumb dragging for tables/scroll
+      areas/panel areas, right-click context events, hover enter/leave events,
+      and Escape cancellation restoring panel move/resize geometry.
     - Added floating panels to `panel_area`: `floating`, `float_x`, `float_y`,
       `float_width`, `float_height`, `float_z`, and `dock_modifier` options,
       overlay rendering and topmost hit-testing above tiled rows, raise-on-click
@@ -283,8 +336,7 @@ language changes
       focus, mouse, key releases, and modifier-only presses) no longer leave
       `rt::poll()` blocked in `ReadFile` until a keypress; startup, redraw, and
       resize events now proceed immediately.
-    - Added example applications `eg/rt/sysmon/sysmon.za`,
-      `eg/rt/filebrowser/filebrowser.za`,
+    - Added example applications `eg/rt/filebrowser/filebrowser.za`,
       `eg/rt/themegallery/themegallery.za`,
       `eg/rt/minesweeper/minesweeper.za` (colour/Unicode Minesweeper with
       difficulty menu, board-size presets, mouse/keyboard play, and restart),

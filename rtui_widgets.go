@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -21,10 +24,22 @@ type rtuiPadding struct {
 	top, right, bottom, left int
 }
 
+type rtuiChartPoint struct {
+	x, y float64
+}
+
 type rtuiChartSeries struct {
 	values         []float64
+	points         []rtuiChartPoint
+	label          string
 	gradient       bool
 	styleOverrides map[string]any
+}
+
+type rtuiChartThreshold struct {
+	value float64
+	label string
+	role  string
 }
 
 type rtuiEditSnapshot struct {
@@ -62,6 +77,80 @@ type rtuiWidget struct {
 	floatHeight        int
 	floatZ             int
 	dockModifier       string
+	dateValue          string
+	minDate            string
+	maxDate            string
+	rangeEnd           string
+	rangeSelect        bool
+	calRangeAnchor     string
+	disabledDates      []string
+	markedDates        []string
+	markedRole         string
+	monthNames         []string
+	weekdayNames       []string
+	weekStart          int
+	calYear            int
+	calMonth           int
+	calDay             int
+	timeValue          string
+	timeHour           int
+	timeMinute         int
+	timeSecond         int
+	timePart           int
+	showSeconds        bool
+	hour12             bool
+	timezone           string
+	timezoneOffset     int
+	dateTimeTime       bool
+	colorValue         uint32
+	pickerMode         string
+	colorChannel       int
+	indeterminate      bool
+	tristate           bool
+	groupChecked       map[int]bool
+	chartAxes          bool
+	chartLegend        bool
+	chartGrid          bool
+	chartThresholds    []rtuiChartThreshold
+	chartXLabels       []string
+	chartXLabel        string
+	chartYLabel        string
+	xMin               float64
+	xMax               float64
+	xMinSet            bool
+	xMaxSet            bool
+	backgroundText     string
+	backgroundRole     string
+	backgroundArt      []any
+	backgroundFit      string
+	backgroundAlign    string
+	backgroundValign   string
+	artFit             string
+	artAlign           string
+	artValign          string
+	artOffsetX         int
+	artOffsetY         int
+	effect             string
+	effectDir          string
+	effectMs           int
+	effectLoop         bool
+	effectEasing       string
+	effectFps          int
+	reducedMotion      bool
+	tooltip            string
+	tooltipRole        string
+	tooltipBorderRole  string
+	tooltipDelayMs     int
+	effectActive       bool
+	effectStart        time.Time
+	draggable          bool
+	droppable          bool
+	dragData           any
+	dragType           string
+	dropTypes          []string
+	dropFilter         map[string]any
+	dragThreshold      int
+	dragGhost          bool
 	wrap               bool
 	ellipsis           bool
 	tabIndex           int
@@ -160,36 +249,56 @@ func newRTUIWidget(id int, kind string) *rtuiWidget {
 	w := &rtuiWidget{
 		id: id, kind: kind,
 		x: 1, y: 1,
-		layout:        "vertical",
-		align:         "left",
-		valign:        "top",
-		enabled:       true,
-		border:        "none",
-		orientation:   "horizontal",
-		format:        "percent",
-		moveModifier:  "alt",
-		dockModifier:  "ctrl",
-		movable:       true,
-		floatX:        1,
-		floatY:        1,
-		styleRole:     "base",
-		borderRole:    "panel_border",
-		titleRole:     "panel_title",
-		fillRole:      "progress_fill",
-		emptyRole:     "progress_empty",
-		labelRole:     "progress_label",
-		value:         0,
-		min:           0,
-		max:           100,
-		step:          1,
-		intervalMs:    100,
-		inputSelect:   -1,
-		ratio:         0.5,
-		chartMode:     "bar",
-		chartResample: "peak",
-		sortColumn:    -1,
-		treeColumn:    -1,
-		treeRole:      "muted",
+		layout:            "vertical",
+		align:             "left",
+		valign:            "top",
+		enabled:           true,
+		border:            "none",
+		orientation:       "horizontal",
+		format:            "percent",
+		moveModifier:      "alt",
+		dockModifier:      "ctrl",
+		movable:           true,
+		floatX:            1,
+		floatY:            1,
+		weekStart:         1,
+		showSeconds:       true,
+		effectDir:         "left",
+		effectMs:          300,
+		effectEasing:      "linear",
+		effectFps:         30,
+		tooltipDelayMs:    500,
+		tooltipRole:       "tooltip",
+		tooltipBorderRole: "tooltip_border",
+		markedRole:        "marked",
+		pickerMode:        "palette",
+		dragThreshold:     2,
+		dragGhost:         true,
+		backgroundRole:    "muted",
+		backgroundFit:     "tile",
+		backgroundAlign:   "left",
+		backgroundValign:  "top",
+		artFit:            "none",
+		artAlign:          "left",
+		artValign:         "top",
+		styleRole:         "base",
+		borderRole:        "panel_border",
+		titleRole:         "panel_title",
+		fillRole:          "progress_fill",
+		emptyRole:         "progress_empty",
+		labelRole:         "progress_label",
+		value:             0,
+		min:               0,
+		max:               100,
+		step:              1,
+		intervalMs:        100,
+		inputSelect:       -1,
+		ratio:             0.5,
+		chartMode:         "bar",
+		chartResample:     "peak",
+		sortColumn:        -1,
+		treeColumn:        -1,
+		treeRole:          "muted",
 	}
 	switch kind {
 	case "root":
@@ -301,6 +410,29 @@ func newRTUIWidget(id int, kind string) *rtuiWidget {
 		w.layout = ""
 		w.items = []any{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 		w.intervalMs = 100
+	case "switch":
+		w.layout = ""
+		w.focusable = true
+	case "checkbox_group":
+		w.layout = ""
+		w.focusable = true
+	case "calendar":
+		w.layout = ""
+		w.focusable = true
+		w.minWidth = 22
+	case "datetime_picker":
+		w.layout = ""
+		w.focusable = true
+		w.minWidth = 22
+	case "time_picker":
+		w.layout = ""
+		w.focusable = true
+	case "color_picker":
+		w.layout = ""
+		w.focusable = true
+		w.colorValue = rtuiColorRGB(255, 255, 255)
+	case "canvas":
+		w.layout = ""
 	case "splitter":
 		w.layout = ""
 		w.expand = true
@@ -371,6 +503,423 @@ func rtuiParseAnyArray(value any, name string) ([]any, error) {
 	}
 }
 
+func rtuiParseDateValue(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func rtuiFormatDateValue(t time.Time) string {
+	return t.Format("2006-01-02")
+}
+
+func rtuiParseTimeValue(s string) (int, int, int, bool) {
+	parts := strings.Split(strings.TrimSpace(s), ":")
+	if len(parts) != 2 && len(parts) != 3 {
+		return 0, 0, 0, false
+	}
+	nums := make([]int, 3)
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return 0, 0, 0, false
+		}
+		nums[i] = n
+	}
+	if nums[0] > 23 || nums[1] > 59 || nums[2] > 59 {
+		return 0, 0, 0, false
+	}
+	return nums[0], nums[1], nums[2], true
+}
+
+func rtuiFormatTimeValue(h, m, sec int, showSeconds bool) string {
+	if h < 0 {
+		h = 0
+	}
+	if h > 23 {
+		h = 23
+	}
+	if m < 0 {
+		m = 0
+	}
+	if m > 59 {
+		m = 59
+	}
+	if sec < 0 {
+		sec = 0
+	}
+	if sec > 59 {
+		sec = 59
+	}
+	if showSeconds {
+		return fmt.Sprintf("%02d:%02d:%02d", h, m, sec)
+	}
+	return fmt.Sprintf("%02d:%02d", h, m)
+}
+
+func rtuiCheckboxGroupLabel(item any) string {
+	if m, ok := item.(map[string]any); ok {
+		for _, k := range []string{"label", "text", "value"} {
+			if raw, ok := m[k]; ok {
+				return fmt.Sprint(raw)
+			}
+		}
+	}
+	return fmt.Sprint(item)
+}
+
+func rtuiCheckboxGroupDisabled(item any) bool {
+	if m, ok := item.(map[string]any); ok {
+		if raw, ok := m["disabled"]; ok {
+			if b, ok := raw.(bool); ok {
+				return b
+			}
+		}
+	}
+	return false
+}
+
+func rtuiCheckboxGroupChecked(item any, idx int, existing map[int]bool) bool {
+	if m, ok := item.(map[string]any); ok {
+		if raw, ok := m["checked"]; ok {
+			if b, ok := raw.(bool); ok {
+				return b
+			}
+		}
+	}
+	if existing != nil {
+		return existing[idx]
+	}
+	return false
+}
+
+func rtuiCheckboxGroupIndeterminate(item any) bool {
+	if m, ok := item.(map[string]any); ok {
+		if raw, ok := m["indeterminate"]; ok {
+			if b, ok := raw.(bool); ok {
+				return b
+			}
+		}
+	}
+	return false
+}
+
+func rtuiCheckboxGroupMetadata(item any, keys ...string) string {
+	if m, ok := item.(map[string]any); ok {
+		for _, key := range keys {
+			if raw, ok := m[key]; ok && raw != nil {
+				return fmt.Sprint(raw)
+			}
+		}
+	}
+	return ""
+}
+
+func rtuiCheckboxGroupDescription(item any) string {
+	return rtuiCheckboxGroupMetadata(item, "description", "help")
+}
+
+func rtuiCheckboxGroupTooltip(item any) string {
+	if tip := rtuiCheckboxGroupMetadata(item, "tooltip"); tip != "" {
+		return tip
+	}
+	if desc := rtuiCheckboxGroupMetadata(item, "description"); desc != "" {
+		return desc
+	}
+	return rtuiCheckboxGroupMetadata(item, "help")
+}
+
+func rtuiCheckboxGroupAccessibleLabel(item any) string {
+	if label := rtuiCheckboxGroupMetadata(item, "accessible_label"); label != "" {
+		return label
+	}
+	return rtuiCheckboxGroupLabel(item)
+}
+
+func rtuiCheckboxGroupStates(w *rtuiWidget) map[string]any {
+	checked := []any{}
+	indeterminate := []any{}
+	labels := []any{}
+	total := 0
+	for i, item := range w.items {
+		if rtuiCheckboxGroupDisabled(item) {
+			continue
+		}
+		total++
+		labels = append(labels, rtuiCheckboxGroupAccessibleLabel(item))
+		if rtuiCheckboxGroupIndeterminate(item) {
+			indeterminate = append(indeterminate, i)
+		} else if w.groupChecked != nil && w.groupChecked[i] {
+			checked = append(checked, i)
+		}
+	}
+	state := "unchecked"
+	if len(indeterminate) > 0 && len(checked) == 0 {
+		state = "mixed"
+	} else if len(indeterminate) > 0 || (len(checked) > 0 && len(checked) < total) {
+		state = "mixed"
+	} else if len(checked) == total && total > 0 {
+		state = "checked"
+	}
+	return map[string]any{
+		"checked_items": checked, "checked_indices": checked,
+		"indeterminate_items": indeterminate, "mixed": len(indeterminate) > 0,
+		"group_state": state, "labels": labels,
+	}
+}
+
+func rtuiColorHex(c uint32) string {
+	r, g, b, ok := rtuiColorRGBParts(c)
+	if !ok {
+		return "#000000"
+	}
+	return fmt.Sprintf("#%02x%02x%02x", r, g, b)
+}
+
+func rtuiColorWithParts(c uint32) (int, int, int) {
+	r, g, b, ok := rtuiColorRGBParts(c)
+	if !ok {
+		return 0, 0, 0
+	}
+	return r, g, b
+}
+
+var rtuiDefaultMonthNames = []string{
+	"January", "February", "March", "April", "May", "June",
+	"July", "August", "September", "October", "November", "December",
+}
+
+var rtuiDefaultWeekdayNames = []string{"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"}
+
+func rtuiCalendarMonthName(w *rtuiWidget, month int) string {
+	if month < 1 {
+		month = 1
+	}
+	idx := (month - 1) % 12
+	if w != nil && len(w.monthNames) == 12 {
+		return w.monthNames[idx]
+	}
+	return rtuiDefaultMonthNames[idx]
+}
+
+func rtuiCalendarWeekdayLabels(w *rtuiWidget) []string {
+	names := rtuiDefaultWeekdayNames
+	if w != nil && len(w.weekdayNames) == 7 {
+		names = w.weekdayNames
+	}
+	if w != nil && w.weekStart == 1 {
+		out := make([]string, 0, 7)
+		for i := 1; i < 7; i++ {
+			out = append(out, names[i])
+		}
+		out = append(out, names[0])
+		return out
+	}
+	out := make([]string, len(names))
+	copy(out, names)
+	return out
+}
+
+func rtuiCalendarDateDisabled(w *rtuiWidget, t time.Time) bool {
+	if w == nil {
+		return false
+	}
+	date := rtuiFormatDateValue(t)
+	for _, raw := range w.disabledDates {
+		if raw == date {
+			return true
+		}
+	}
+	if minT, ok := rtuiParseDateValue(w.minDate); ok && t.Before(minT) {
+		return true
+	}
+	if maxT, ok := rtuiParseDateValue(w.maxDate); ok && t.After(maxT) {
+		return true
+	}
+	return false
+}
+
+func rtuiCalendarDateMarked(w *rtuiWidget, t time.Time) bool {
+	if w == nil {
+		return false
+	}
+	date := rtuiFormatDateValue(t)
+	for _, raw := range w.markedDates {
+		if raw == date {
+			return true
+		}
+	}
+	return false
+}
+
+func rtuiCalendarRangeBounds(w *rtuiWidget) (time.Time, time.Time, bool) {
+	if w == nil {
+		return time.Time{}, time.Time{}, false
+	}
+	if w.rangeSelect {
+		if anchor, ok := rtuiParseDateValue(w.calRangeAnchor); ok {
+			end, okEnd := rtuiParseDateValue(w.dateValue)
+			if !okEnd {
+				end = anchor
+			}
+			if end.Before(anchor) {
+				anchor, end = end, anchor
+			}
+			return anchor, end, true
+		}
+	}
+	start, ok := rtuiParseDateValue(w.dateValue)
+	if !ok {
+		return time.Time{}, time.Time{}, false
+	}
+	end, ok := rtuiParseDateValue(w.rangeEnd)
+	if !ok {
+		return start, start, false
+	}
+	if end.Before(start) {
+		start, end = end, start
+	}
+	return start, end, true
+}
+
+func rtuiDateListFromValue(value any, key string) ([]string, error) {
+	arr, err := rtuiParseAnyArray(value, key)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for i, raw := range arr {
+		switch v := raw.(type) {
+		case string:
+			t, ok := rtuiParseDateValue(v)
+			if !ok {
+				return nil, fmt.Errorf("option %s[%d] must be YYYY-MM-DD", key, i)
+			}
+			out = append(out, rtuiFormatDateValue(t))
+		case map[string]any:
+			startRaw, _ := v["start"].(string)
+			endRaw, _ := v["end"].(string)
+			if startRaw == "" {
+				startRaw, _ = v["date"].(string)
+			}
+			startT, ok := rtuiParseDateValue(startRaw)
+			if !ok {
+				return nil, fmt.Errorf("option %s[%d].start or date must be YYYY-MM-DD", key, i)
+			}
+			endT := startT
+			if endRaw != "" {
+				var okEnd bool
+				endT, okEnd = rtuiParseDateValue(endRaw)
+				if !okEnd {
+					return nil, fmt.Errorf("option %s[%d].end must be YYYY-MM-DD", key, i)
+				}
+			}
+			if endT.Before(startT) {
+				startT, endT = endT, startT
+			}
+			for d := startT; !d.After(endT); d = d.AddDate(0, 0, 1) {
+				out = append(out, rtuiFormatDateValue(d))
+			}
+		default:
+			return nil, fmt.Errorf("option %s[%d] must be a date string or map", key, i)
+		}
+	}
+	return out, nil
+}
+
+func rtuiColorPickerPalette(w *rtuiWidget) []uint32 {
+	if w != nil && len(w.items) > 0 {
+		out := make([]uint32, 0, len(w.items))
+		for _, item := range w.items {
+			if c, err := rtuiColorFromAny(item); err == nil {
+				out = append(out, c)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	out := make([]uint32, 16)
+	for i := 0; i < 16; i++ {
+		out[i] = rtuiColorIndexed(uint8(i))
+	}
+	return out
+}
+
+func rtuiColorPickerColumns(w *rtuiWidget) int {
+	if w == nil {
+		return 8
+	}
+	width := w.width
+	if width <= 0 && w.rect.w > 0 {
+		width = w.rect.w
+	}
+	if width <= 0 {
+		width = 24
+	}
+	cols := 8
+	if width >= 32 {
+		cols = 12
+	}
+	if max := width / 3; max < cols {
+		cols = max
+	}
+	if cols < 1 {
+		cols = 1
+	}
+	return cols
+}
+
+func rtuiEffectEase(progress float64, easing string) float64 {
+	if progress <= 0 {
+		return 0
+	}
+	if progress >= 1 {
+		return 1
+	}
+	switch strings.ToLower(strings.TrimSpace(easing)) {
+	case "ease_in":
+		return progress * progress
+	case "ease_out":
+		return 1 - (1-progress)*(1-progress)
+	case "ease_in_out":
+		if progress < 0.5 {
+			return 2 * progress * progress
+		}
+		return 1 - math.Pow(-2*progress+2, 2)/2
+	}
+	return progress
+}
+
+func rtuiClampDate(t time.Time, minT, maxT time.Time, hasMin, hasMax bool) time.Time {
+	if hasMin && t.Before(minT) {
+		t = minT
+	}
+	if hasMax && t.After(maxT) {
+		t = maxT
+	}
+	return t
+}
+
+func rtuiCalendarState(w *rtuiWidget) time.Time {
+	t, ok := rtuiParseDateValue(w.dateValue)
+	if !ok {
+		now := time.Now()
+		t = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+		w.dateValue = rtuiFormatDateValue(t)
+	}
+	if w.weekStart != 0 {
+		w.weekStart = 1
+	}
+	return t
+}
+
 func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiTheme) error {
 	needInt := func() (int, error) {
 		n, ok := rtuiIntFromAny(value)
@@ -407,13 +956,19 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		} else {
 			w.y = n
 		}
-	case "width", "height", "min_width", "min_height", "max_width", "max_height", "spacing", "row_spacing", "tile_row_height", "tile_row_span", "float_x", "float_y", "float_width", "float_height", "float_z", "tab_index":
+	case "width", "height", "min_width", "min_height", "max_width", "max_height", "spacing", "row_spacing", "tile_row_height", "tile_row_span", "float_x", "float_y", "float_width", "float_height", "float_z", "week_start", "effect_ms", "effect_fps", "tooltip_delay_ms", "timezone_offset", "art_offset_x", "art_offset_y", "drag_threshold", "tab_index":
 		n, err := needInt()
 		if err != nil {
 			return err
 		}
-		if n < 0 && key != "tab_index" {
+		if n < 0 && key != "tab_index" && key != "timezone_offset" {
 			return fmt.Errorf("option %q cannot be negative", key)
+		}
+		if key == "timezone_offset" && (n < -14*60 || n > 14*60) {
+			return errors.New("option \"timezone_offset\" must be between -840 and 840 minutes")
+		}
+		if key == "effect_fps" && (n < 1 || n > 120) {
+			return errors.New("option \"effect_fps\" must be between 1 and 120")
 		}
 		switch key {
 		case "width":
@@ -449,6 +1004,28 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.floatHeight = n
 		case "float_z":
 			w.floatZ = n
+		case "week_start":
+			if n != 0 && n != 1 {
+				return errors.New("option \"week_start\" must be 0 (Sunday) or 1 (Monday)")
+			}
+			w.weekStart = n
+		case "effect_ms":
+			w.effectMs = n
+		case "effect_fps":
+			w.effectFps = n
+		case "tooltip_delay_ms":
+			w.tooltipDelayMs = n
+		case "timezone_offset":
+			w.timezoneOffset = n
+		case "art_offset_x":
+			w.artOffsetX = n
+		case "art_offset_y":
+			w.artOffsetY = n
+		case "drag_threshold":
+			if n < 1 {
+				return errors.New("option \"drag_threshold\" must be >= 1")
+			}
+			w.dragThreshold = n
 		case "tab_index":
 			w.tabIndex = n
 		}
@@ -526,7 +1103,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		}
 		w.expand = b
 		w.expandSet = true
-	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating":
+	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating", "indeterminate", "tristate", "axes", "legend", "grid", "effect_loop", "show_seconds", "hour12", "range_select", "time_focused", "draggable", "droppable", "drag_ghost", "reduced_motion":
 		b, err := needBool()
 		if err != nil {
 			return err
@@ -571,6 +1148,41 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.tileBreak = b
 		case "floating":
 			w.floating = b
+		case "indeterminate":
+			w.indeterminate = b
+			if b {
+				w.checked = false
+			}
+		case "tristate":
+			w.tristate = b
+		case "axes":
+			w.chartAxes = b
+		case "legend":
+			w.chartLegend = b
+		case "grid":
+			w.chartGrid = b
+		case "effect_loop":
+			w.effectLoop = b
+		case "show_seconds":
+			w.showSeconds = b
+			w.timeValue = rtuiFormatTimeValue(w.timeHour, w.timeMinute, w.timeSecond, w.showSeconds)
+		case "hour12":
+			w.hour12 = b
+		case "range_select":
+			w.rangeSelect = b
+			if b && w.rangeEnd == "" {
+				w.rangeEnd = w.dateValue
+			}
+		case "time_focused":
+			w.dateTimeTime = b
+		case "draggable":
+			w.draggable = b
+		case "droppable":
+			w.droppable = b
+		case "drag_ghost":
+			w.dragGhost = b
+		case "reduced_motion":
+			w.reducedMotion = b
 		}
 	case "border":
 		switch v := value.(type) {
@@ -681,21 +1293,56 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			if !ok {
 				return fmt.Errorf("option \"series[%d]\" must be a map", i)
 			}
-			valuesRaw, ok := m["values"]
-			if !ok {
-				return fmt.Errorf("option \"series[%d].values\" is required", i)
+			valuesRaw, hasValues := m["values"]
+			pointsRaw, hasPoints := m["points"]
+			if !hasValues && !hasPoints {
+				return fmt.Errorf("option \"series[%d].values\" or \"points\" is required", i)
 			}
-			valuesArr, err := rtuiParseAnyArray(valuesRaw, fmt.Sprintf("series[%d].values", i))
-			if err != nil {
-				return err
-			}
-			values := make([]float64, 0, len(valuesArr))
-			for _, rawValue := range valuesArr {
-				f, ok := rtuiFloatFromAny(rawValue)
-				if !ok {
-					return fmt.Errorf("option \"series[%d].values\" must contain numbers", i)
+			values := []float64{}
+			if hasValues {
+				valuesArr, err := rtuiParseAnyArray(valuesRaw, fmt.Sprintf("series[%d].values", i))
+				if err != nil {
+					return err
 				}
-				values = append(values, f)
+				values = make([]float64, 0, len(valuesArr))
+				for _, rawValue := range valuesArr {
+					f, ok := rtuiFloatFromAny(rawValue)
+					if !ok {
+						return fmt.Errorf("option \"series[%d].values\" must contain numbers", i)
+					}
+					values = append(values, f)
+				}
+			}
+			points := []rtuiChartPoint{}
+			if hasPoints {
+				pointsArr, err := rtuiParseAnyArray(pointsRaw, fmt.Sprintf("series[%d].points", i))
+				if err != nil {
+					return err
+				}
+				for pi, rawPoint := range pointsArr {
+					var px, py float64
+					switch rp := rawPoint.(type) {
+					case map[string]any:
+						xv, okx := rtuiFloatFromAny(rp["x"])
+						yv, oky := rtuiFloatFromAny(rp["y"])
+						if !okx || !oky {
+							return fmt.Errorf("option \"series[%d].points[%d]\" needs numeric x and y", i, pi)
+						}
+						px, py = xv, yv
+					default:
+						pair, err := rtuiParseAnyArray(rawPoint, fmt.Sprintf("series[%d].points[%d]", i, pi))
+						if err != nil || len(pair) != 2 {
+							return fmt.Errorf("option \"series[%d].points[%d]\" must be {x,y} or [x,y]", i, pi)
+						}
+						xv, okx := rtuiFloatFromAny(pair[0])
+						yv, oky := rtuiFloatFromAny(pair[1])
+						if !okx || !oky {
+							return fmt.Errorf("option \"series[%d].points[%d]\" needs numeric coordinates", i, pi)
+						}
+						px, py = xv, yv
+					}
+					points = append(points, rtuiChartPoint{x: px, y: py})
+				}
 			}
 			gradient := false
 			if rawGradient, exists := m["gradient"]; exists {
@@ -705,9 +1352,17 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 				}
 				gradient = b
 			}
+			label := ""
+			if rawLabel, exists := m["label"]; exists {
+				s, ok := rawLabel.(string)
+				if !ok {
+					return fmt.Errorf("option \"series[%d].label\" must be a string", i)
+				}
+				label = s
+			}
 			overrides := make(map[string]any)
 			for k, v := range m {
-				if k == "values" || k == "gradient" {
+				if k == "values" || k == "points" || k == "gradient" || k == "label" {
 					continue
 				}
 				overrides[k] = v
@@ -715,7 +1370,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			if _, err := rtuiStyleFromMap(overrides, rtuiStyle{}, theme); err != nil {
 				return fmt.Errorf("option \"series[%d]\": %w", i, err)
 			}
-			chartSeries = append(chartSeries, rtuiChartSeries{values: values, gradient: gradient, styleOverrides: overrides})
+			chartSeries = append(chartSeries, rtuiChartSeries{values: values, points: points, label: label, gradient: gradient, styleOverrides: overrides})
 		}
 		w.series = nil
 		w.chartSeries = chartSeries
@@ -725,7 +1380,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			return err
 		}
 		switch s {
-		case "bar", "sparkline", "line", "braille", "blocks":
+		case "bar", "stacked", "sparkline", "line", "braille", "blocks", "area", "scatter", "histogram", "pie", "donut":
 		default:
 			return fmt.Errorf("unknown chart type %q", s)
 		}
@@ -958,7 +1613,27 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		default:
 			return errors.New("option \"items\" must be an array")
 		}
+		if w.kind == "color_picker" {
+			colors := make([]any, len(items))
+			for i, item := range items {
+				c, err := rtuiColorFromAny(item)
+				if err != nil {
+					return fmt.Errorf("option \"items[%d]\": %w", i, err)
+				}
+				colors[i] = int(c)
+			}
+			items = colors
+		}
 		w.items = items
+		if w.kind == "checkbox_group" {
+			checked := map[int]bool{}
+			for i, item := range items {
+				if rtuiCheckboxGroupChecked(item, i, nil) {
+					checked[i] = true
+				}
+			}
+			w.groupChecked = checked
+		}
 		if len(items) == 0 {
 			w.selected = 0
 		} else if w.selected >= len(items) {
@@ -1014,6 +1689,365 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			return errors.New("option \"interval_ms\" cannot be negative")
 		}
 		w.intervalMs = n
+	case "date", "min_date", "max_date", "range_end":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if s != "" {
+			if _, ok := rtuiParseDateValue(s); !ok {
+				return fmt.Errorf("option %q must be YYYY-MM-DD", key)
+			}
+		}
+		switch key {
+		case "date":
+			w.dateValue = s
+			if t, ok := rtuiParseDateValue(s); ok {
+				w.calYear, w.calMonth, w.calDay = t.Year(), int(t.Month()), t.Day()
+			}
+			if w.rangeSelect && w.rangeEnd == "" {
+				w.rangeEnd = s
+			}
+			w.calRangeAnchor = s
+		case "min_date":
+			w.minDate = s
+		case "max_date":
+			w.maxDate = s
+		case "range_end":
+			w.rangeEnd = s
+		}
+	case "disabled_dates", "marked_dates":
+		dates, err := rtuiDateListFromValue(value, key)
+		if err != nil {
+			return err
+		}
+		if key == "disabled_dates" {
+			w.disabledDates = dates
+		} else {
+			w.markedDates = dates
+		}
+	case "month_names", "weekday_names":
+		arr, err := rtuiParseAnyArray(value, key)
+		if err != nil {
+			return err
+		}
+		names := make([]string, len(arr))
+		for i, raw := range arr {
+			name, ok := raw.(string)
+			if !ok || name == "" {
+				return fmt.Errorf("option %q[%d] must be a non-empty string", key, i)
+			}
+			names[i] = name
+		}
+		if key == "month_names" && len(names) != 12 {
+			return errors.New("option \"month_names\" must contain 12 names")
+		}
+		if key == "weekday_names" && len(names) != 7 {
+			return errors.New("option \"weekday_names\" must contain 7 names")
+		}
+		if key == "month_names" {
+			w.monthNames = names
+		} else {
+			w.weekdayNames = names
+		}
+	case "time":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		h, m, sec, ok := rtuiParseTimeValue(s)
+		if !ok {
+			return errors.New("option \"time\" must be HH:MM or HH:MM:SS")
+		}
+		w.timeHour, w.timeMinute, w.timeSecond = h, m, sec
+		w.timeValue = rtuiFormatTimeValue(h, m, sec, w.showSeconds)
+	case "timezone":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		w.timezone = s
+	case "color":
+		c, err := rtuiColorFromAny(value)
+		if err != nil {
+			return fmt.Errorf("option \"color\": %w", err)
+		}
+		w.colorValue = c
+	case "picker_mode":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if s != "palette" && s != "rgb" {
+			return errors.New("option \"picker_mode\" must be palette or rgb")
+		}
+		w.pickerMode = s
+	case "x_labels":
+		arr, err := rtuiParseAnyArray(value, "x_labels")
+		if err != nil {
+			return err
+		}
+		labels := make([]string, 0, len(arr))
+		for _, raw := range arr {
+			labels = append(labels, fmt.Sprint(raw))
+		}
+		w.chartXLabels = labels
+	case "x_label", "y_label":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if key == "x_label" {
+			w.chartXLabel = s
+		} else {
+			w.chartYLabel = s
+		}
+	case "x_min", "x_max":
+		f, ok := rtuiFloatFromAny(value)
+		if !ok {
+			return fmt.Errorf("option %q must be numeric", key)
+		}
+		if key == "x_min" {
+			w.xMin = f
+			w.xMinSet = true
+		} else {
+			w.xMax = f
+			w.xMaxSet = true
+		}
+	case "effect":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		switch s {
+		case "", "none", "off":
+			w.effect = ""
+		case "wipe", "fade", "dissolve", "slide", "clear":
+			w.effect = s
+		default:
+			return fmt.Errorf("unknown effect %q", s)
+		}
+	case "effect_direction":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		switch s {
+		case "left", "right", "up", "down":
+			w.effectDir = s
+		default:
+			return errors.New("option \"effect_direction\" must be left, right, up, or down")
+		}
+	case "effect_easing":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		switch s {
+		case "linear", "ease_in", "ease_out", "ease_in_out":
+			w.effectEasing = s
+		default:
+			return errors.New("option \"effect_easing\" must be linear, ease_in, ease_out, or ease_in_out")
+		}
+	case "tooltip":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		w.tooltip = s
+	case "tooltip_role", "tooltip_border_role", "marked_role":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if s == "" || !theme.hasStyleRole(s) {
+			return fmt.Errorf("unknown theme style role %q", s)
+		}
+		switch key {
+		case "tooltip_role":
+			w.tooltipRole = s
+		case "tooltip_border_role":
+			w.tooltipBorderRole = s
+		case "marked_role":
+			w.markedRole = s
+		}
+	case "drop_filter":
+		m, ok := value.(map[string]any)
+		if !ok {
+			return errors.New("option \"drop_filter\" must be a map")
+		}
+		copied := make(map[string]any, len(m))
+		for k, v := range m {
+			switch k {
+			case "prefix", "contains", "keys", "match", "min_items", "max_items":
+				copied[k] = v
+			default:
+				return fmt.Errorf("unknown drop_filter key %q", k)
+			}
+		}
+		w.dropFilter = copied
+	case "background":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		w.backgroundText = s
+		w.backgroundArt = nil
+	case "background_role":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		if s != "" && !theme.hasStyleRole(s) {
+			return fmt.Errorf("unknown theme style role %q", s)
+		}
+		w.backgroundRole = s
+	case "background_ansi", "ansi":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		rows := rtuiParseANSIArt(s)
+		if key == "ansi" {
+			w.items = rows
+		} else {
+			w.backgroundText = ""
+			w.backgroundArt = rows
+		}
+	case "background_art":
+		rows, err := rtuiParseArtRows(value, "background_art")
+		if err != nil {
+			return err
+		}
+		w.backgroundText = ""
+		w.backgroundArt = rows
+	case "background_fit", "art_fit":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		if key == "art_fit" {
+			switch s {
+			case "none", "contain", "stretch", "cover":
+				w.artFit = s
+			default:
+				return errors.New("option \"art_fit\" must be none, contain, stretch, or cover")
+			}
+		} else {
+			switch s {
+			case "tile", "none", "contain", "stretch", "cover":
+				w.backgroundFit = s
+			default:
+				return errors.New("option \"background_fit\" must be tile, none, contain, stretch, or cover")
+			}
+		}
+	case "background_align", "art_align":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		switch s {
+		case "left", "start":
+			s = "left"
+		case "center":
+			s = "center"
+		case "right", "end":
+			s = "right"
+		default:
+			return fmt.Errorf("option %q must be left, center, or right", key)
+		}
+		if key == "art_align" {
+			w.artAlign = s
+		} else {
+			w.backgroundAlign = s
+		}
+	case "background_valign", "art_valign":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		switch s {
+		case "top", "start":
+			s = "top"
+		case "middle", "center":
+			s = "middle"
+		case "bottom", "end":
+			s = "bottom"
+		default:
+			return fmt.Errorf("option %q must be top, middle, or bottom", key)
+		}
+		if key == "art_valign" {
+			w.artValign = s
+		} else {
+			w.backgroundValign = s
+		}
+	case "drag_type":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		w.dragType = s
+	case "drag_data":
+		w.dragData = value
+	case "drop_types":
+		arr, err := rtuiParseAnyArray(value, "drop_types")
+		if err != nil {
+			return err
+		}
+		types := make([]string, 0, len(arr))
+		for _, raw := range arr {
+			s, ok := raw.(string)
+			if !ok || s == "" {
+				return errors.New("option \"drop_types\" must contain non-empty strings")
+			}
+			types = append(types, s)
+		}
+		w.dropTypes = types
+	case "thresholds":
+		arr, err := rtuiParseAnyArray(value, "thresholds")
+		if err != nil {
+			return err
+		}
+		ths := make([]rtuiChartThreshold, 0, len(arr))
+		for i, raw := range arr {
+			th := rtuiChartThreshold{role: "warning"}
+			if f, ok := rtuiFloatFromAny(raw); ok {
+				th.value = f
+				ths = append(ths, th)
+				continue
+			}
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("option \"thresholds[%d]\" must be numeric or a map", i)
+			}
+			rawVal, exists := m["value"]
+			if !exists {
+				return fmt.Errorf("option \"thresholds[%d].value\" is required", i)
+			}
+			f, ok := rtuiFloatFromAny(rawVal)
+			if !ok {
+				return fmt.Errorf("option \"thresholds[%d].value\" must be numeric", i)
+			}
+			th.value = f
+			if rawLabel, exists := m["label"]; exists {
+				th.label = fmt.Sprint(rawLabel)
+			}
+			if rawRole, exists := m["style_role"]; exists {
+				role, ok := rawRole.(string)
+				if !ok || !theme.hasStyleRole(role) {
+					return fmt.Errorf("option \"thresholds[%d].style_role\" is invalid", i)
+				}
+				th.role = role
+			}
+			ths = append(ths, th)
+		}
+		w.chartThresholds = ths
 	case "accessible_role", "accessible_label", "accessible_description", "dir":
 		s, err := needString()
 		if err != nil {
@@ -1288,7 +2322,7 @@ func rtuiPreferredWidth(w *rtuiWidget) int {
 			return 1
 		}
 		return 20
-	case "button":
+	case "button", "switch":
 		width := rtuiLineDisplayWidth(w.text) + 2
 		if width < 2 {
 			width = 2
@@ -1300,6 +2334,47 @@ func rtuiPreferredWidth(w *rtuiWidget) int {
 	case "checkbox":
 		width := rtuiLineDisplayWidth("[ ]") + 1 + rtuiLineDisplayWidth(w.text)
 		if width < w.minWidth {
+			width = w.minWidth
+		}
+		return width
+	case "checkbox_group":
+		max := 0
+		for _, item := range w.items {
+			width := 4 + rtuiLineDisplayWidth(rtuiCheckboxGroupLabel(item))
+			if desc := rtuiCheckboxGroupDescription(item); desc != "" {
+				width += 3 + rtuiLineDisplayWidth(desc)
+			}
+			if width > max {
+				max = width
+			}
+		}
+		if max < w.minWidth {
+			max = w.minWidth
+		}
+		return max
+	case "calendar", "datetime_picker":
+		if w.minWidth > 0 {
+			return w.minWidth
+		}
+		return 22
+	case "time_picker":
+		width := 8
+		if w.showSeconds {
+			width = 8
+		}
+		if w.hour12 {
+			width += 3
+		}
+		if w.timezone != "" {
+			width += 1 + rtuiLineDisplayWidth(w.timezone)
+		}
+		if w.minWidth > 0 && w.minWidth > width {
+			width = w.minWidth
+		}
+		return width
+	case "color_picker":
+		width := 24
+		if w.minWidth > 0 && w.minWidth > width {
 			width = w.minWidth
 		}
 		return width
@@ -1432,6 +2507,11 @@ func rtuiPreferredWidth(w *rtuiWidget) int {
 			width = w.minWidth
 		}
 		return width
+	case "canvas":
+		if w.minWidth > 0 {
+			return w.minWidth
+		}
+		return 1
 	case "scroll_view", "split_pane", "modal", "grid", "dock", "panel_area":
 		if w.minWidth > 0 {
 			return w.minWidth
@@ -1462,8 +2542,39 @@ func rtuiPreferredHeight(w *rtuiWidget) int {
 			return 5
 		}
 		return 1
-	case "button", "checkbox":
+	case "button", "checkbox", "switch":
 		height := 1
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "checkbox_group":
+		height := len(w.items)
+		if height < 1 {
+			height = 1
+		}
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "calendar":
+		if w.minHeight > 0 {
+			return w.minHeight
+		}
+		return 8
+	case "datetime_picker":
+		if w.minHeight > 0 {
+			return w.minHeight
+		}
+		return 9
+	case "time_picker":
+		height := 1
+		if height < w.minHeight {
+			height = w.minHeight
+		}
+		return height
+	case "color_picker":
+		height := 5
 		if height < w.minHeight {
 			height = w.minHeight
 		}
@@ -1561,6 +2672,11 @@ func rtuiPreferredHeight(w *rtuiWidget) int {
 			height = w.minHeight
 		}
 		return height
+	case "canvas":
+		if w.minHeight > 0 {
+			return w.minHeight
+		}
+		return 1
 	case "scroll_view", "split_pane", "modal", "grid", "dock", "panel_area":
 		if w.minHeight > 0 {
 			return w.minHeight
@@ -2813,6 +3929,1257 @@ func (r *rtuiRenderer) drawMarkdownWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 	}
 }
 
+type rtuiANSIState struct {
+	fg, bg                              uint32
+	bold, dim, italic, underline, blink bool
+	reverse, hidden, crossed            bool
+}
+
+func (st *rtuiANSIState) reset() {
+	*st = rtuiANSIState{}
+}
+
+func (st *rtuiANSIState) cell(glyph string) map[string]any {
+	m := map[string]any{"glyph": glyph}
+	fg := st.fg
+	if st.bold && fg&0xff000000 == rtuiColorIndexedFlag {
+		if idx := fg & 0xff; idx < 8 {
+			fg = rtuiColorIndexed(uint8(idx + 8))
+		}
+	}
+	if fg != 0 {
+		m["fg"] = int(fg)
+	}
+	if st.bg != 0 {
+		m["bg"] = int(st.bg)
+	}
+	if st.bold {
+		m["bold"] = true
+	}
+	if st.dim {
+		m["dim"] = true
+	}
+	if st.italic {
+		m["italic"] = true
+	}
+	if st.underline {
+		m["underline"] = true
+	}
+	if st.blink {
+		m["blink"] = true
+	}
+	if st.reverse {
+		m["reverse"] = true
+	}
+	if st.hidden {
+		m["hidden"] = true
+	}
+	if st.crossed {
+		m["crossed"] = true
+	}
+	return m
+}
+
+func rtuiANSIParseSGR(st *rtuiANSIState, body string) {
+	params := []int{}
+	if body == "" {
+		params = []int{0}
+	} else {
+		for _, part := range strings.Split(body, ";") {
+			if part == "" {
+				params = append(params, 0)
+				continue
+			}
+			n, err := strconv.Atoi(part)
+			if err != nil {
+				return
+			}
+			params = append(params, n)
+		}
+	}
+	for i := 0; i < len(params); i++ {
+		p := params[i]
+		switch {
+		case p == 0:
+			st.reset()
+		case p == 1:
+			st.bold = true
+		case p == 2:
+			st.dim = true
+		case p == 3:
+			st.italic = true
+		case p == 4:
+			st.underline = true
+		case p == 5 || p == 6:
+			st.blink = true
+		case p == 7:
+			st.reverse = true
+		case p == 8:
+			st.hidden = true
+		case p == 9:
+			st.crossed = true
+		case p == 22:
+			st.bold = false
+			st.dim = false
+		case p == 23:
+			st.italic = false
+		case p == 24:
+			st.underline = false
+		case p == 25:
+			st.blink = false
+		case p == 27:
+			st.reverse = false
+		case p == 28:
+			st.hidden = false
+		case p == 29:
+			st.crossed = false
+		case p >= 30 && p <= 37:
+			st.fg = rtuiColorIndexed(uint8(p - 30))
+		case p == 39:
+			st.fg = 0
+		case p >= 40 && p <= 47:
+			st.bg = rtuiColorIndexed(uint8(p - 40))
+		case p == 49:
+			st.bg = 0
+		case p >= 90 && p <= 97:
+			st.fg = rtuiColorIndexed(uint8(p - 90 + 8))
+		case p >= 100 && p <= 107:
+			st.bg = rtuiColorIndexed(uint8(p - 100 + 8))
+		case p == 38 || p == 48:
+			if i+1 >= len(params) {
+				continue
+			}
+			mode := params[i+1]
+			var c uint32
+			ok := false
+			if mode == 5 && i+2 < len(params) {
+				idx := params[i+2]
+				if idx >= 0 && idx <= 255 {
+					c = rtuiColorIndexed(uint8(idx))
+					ok = true
+				}
+				i += 2
+			} else if mode == 2 && i+4 < len(params) {
+				r, g, b := params[i+2], params[i+3], params[i+4]
+				if r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255 {
+					c = rtuiColorRGB(uint8(r), uint8(g), uint8(b))
+					ok = true
+				}
+				i += 4
+			}
+			if ok {
+				if p == 38 {
+					st.fg = c
+				} else {
+					st.bg = c
+				}
+			}
+		}
+	}
+}
+
+const rtuiCP437High = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0"
+
+func rtuiDecodeANSIText(data []byte, encoding string) (string, error) {
+	enc := strings.ToLower(strings.TrimSpace(encoding))
+	if enc == "" {
+		enc = "auto"
+	}
+	as := []rune(rtuiCP437High)
+	switch enc {
+	case "auto":
+		if utf8.Valid(data) {
+			return string(data), nil
+		}
+		enc = "cp437"
+	case "utf8", "utf-8":
+		return string(data), nil
+	case "cp437", "ibm437", "dos":
+	default:
+		return "", fmt.Errorf("unsupported ANSI art encoding %q", encoding)
+	}
+	if len(as) != 128 {
+		// Defensive fallback: treat high bytes as replacement characters rather
+		// than producing a short/incorrect table lookup.
+		as = nil
+	}
+	var b strings.Builder
+	b.Grow(len(data))
+	for _, c := range data {
+		if c < 0x80 {
+			b.WriteByte(c)
+			continue
+		}
+		if as != nil {
+			b.WriteRune(as[int(c)-0x80])
+		} else {
+			b.WriteRune(utf8.RuneError)
+		}
+	}
+	return b.String(), nil
+}
+
+func rtuiParseSAUCEMetadata(data []byte) (int, int) {
+	idx := bytes.LastIndex(data, []byte("SAUCE00"))
+	if idx < 0 || idx+128 > len(data) {
+		return 0, 0
+	}
+	rec := data[idx : idx+128]
+	width := int(binary.LittleEndian.Uint16(rec[96:98]))
+	height := int(binary.LittleEndian.Uint16(rec[98:100]))
+	if width < 1 || width > 4096 || height < 1 || height > 4096 {
+		return 0, 0
+	}
+	return width, height
+}
+
+func rtuiParseANSIArt(text string) []any {
+	width, height := rtuiParseSAUCEMetadata([]byte(text))
+	decoded, err := rtuiDecodeANSIText([]byte(text), "auto")
+	if err == nil {
+		text = decoded
+	}
+	return rtuiParseANSIArtDecoded(text, width, height)
+}
+
+func rtuiParseANSIArtWithEncoding(text, encoding string) ([]any, error) {
+	width, height := rtuiParseSAUCEMetadata([]byte(text))
+	decoded, err := rtuiDecodeANSIText([]byte(text), encoding)
+	if err != nil {
+		return nil, err
+	}
+	return rtuiParseANSIArtDecoded(decoded, width, height), nil
+}
+
+func rtuiParseANSIArtBytes(data []byte, encoding string) ([]any, error) {
+	width, height := rtuiParseSAUCEMetadata(data)
+	decoded, err := rtuiDecodeANSIText(data, encoding)
+	if err != nil {
+		return nil, err
+	}
+	return rtuiParseANSIArtDecoded(decoded, width, height), nil
+}
+
+func rtuiANSIParams(body string) []int {
+	if body == "" {
+		return nil
+	}
+	parts := strings.Split(body, ";")
+	out := make([]int, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			out = append(out, 0)
+			continue
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return nil
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func rtuiANSIParam(params []int, index, def int) int {
+	if index < 0 || index >= len(params) {
+		return def
+	}
+	return params[index]
+}
+
+type rtuiANSIContinuation struct{}
+
+type rtuiANSIEmulator struct {
+	width, height  int
+	rows           [][]any
+	cx, cy         int
+	savedX, savedY int
+	autowrap       bool
+	st             rtuiANSIState
+}
+
+func newRTUIANSIEmulator(width, height int) *rtuiANSIEmulator {
+	return &rtuiANSIEmulator{width: width, height: height, autowrap: true}
+}
+
+func (e *rtuiANSIEmulator) inYBounds(y int) bool {
+	if y < 0 {
+		return false
+	}
+	if e.height > 0 && y >= e.height {
+		return false
+	}
+	return true
+}
+
+func (e *rtuiANSIEmulator) ensureRow(y int) []any {
+	for len(e.rows) <= y {
+		e.rows = append(e.rows, nil)
+	}
+	return e.rows[y]
+}
+
+func (e *rtuiANSIEmulator) setCellRaw(y, x int, cell any, width int) {
+	if !e.inYBounds(y) || y < 0 || x < 0 || width < 1 {
+		return
+	}
+	if e.width > 0 && (x >= e.width || x+width > e.width) {
+		return
+	}
+	row := e.ensureRow(y)
+	if x < len(row) {
+		if _, ok := row[x].(rtuiANSIContinuation); ok {
+			if x > 0 {
+				row[x-1] = nil
+			}
+			row[x] = nil
+		}
+		if x+1 < len(row) {
+			if _, ok := row[x+1].(rtuiANSIContinuation); ok {
+				row[x+1] = nil
+			}
+		}
+	}
+	need := x + width
+	for len(row) < need {
+		row = append(row, nil)
+	}
+	row[x] = cell
+	for k := 1; k < width; k++ {
+		row[x+k] = rtuiANSIContinuation{}
+	}
+	e.rows[y] = row
+}
+
+func (e *rtuiANSIEmulator) clearCell(y, x int) {
+	if !e.inYBounds(y) || y < 0 || x < 0 {
+		return
+	}
+	if e.width > 0 && x >= e.width {
+		return
+	}
+	if e.width == 0 && (y >= len(e.rows) || x >= len(e.rows[y])) {
+		return
+	}
+	e.setCellRaw(y, x, e.st.cell(" "), 1)
+}
+
+func (e *rtuiANSIEmulator) writePrintable(glyph string, width int) {
+	if width <= 0 {
+		return
+	}
+	if e.width > 0 {
+		if e.autowrap && e.cx+width > e.width {
+			e.cx = 0
+			e.cy++
+		}
+		if e.cx < 0 {
+			e.cx = 0
+		}
+		if e.cx+width > e.width {
+			e.cx = e.width
+			return
+		}
+	}
+	if !e.inYBounds(e.cy) {
+		return
+	}
+	e.setCellRaw(e.cy, e.cx, e.st.cell(glyph), width)
+	e.cx += width
+	if e.width > 0 && e.cx > e.width {
+		e.cx = e.width
+	}
+}
+
+func (e *rtuiANSIEmulator) clampCursor() {
+	if e.cx < 0 {
+		e.cx = 0
+	}
+	if e.width > 0 && e.cx >= e.width {
+		e.cx = e.width - 1
+	}
+	if e.cy < 0 {
+		e.cy = 0
+	}
+	if e.height > 0 && e.cy >= e.height {
+		e.cy = e.height - 1
+	}
+}
+
+func (e *rtuiANSIEmulator) eraseRow(y, x0, x1 int) {
+	if !e.inYBounds(y) {
+		return
+	}
+	if x0 < 0 {
+		x0 = 0
+	}
+	if e.width > 0 {
+		if x1 >= e.width {
+			x1 = e.width - 1
+		}
+	} else {
+		if y >= len(e.rows) {
+			return
+		}
+		if x1 >= len(e.rows[y]) {
+			x1 = len(e.rows[y]) - 1
+		}
+	}
+	for x := x0; x <= x1; x++ {
+		e.clearCell(y, x)
+	}
+}
+
+func (e *rtuiANSIEmulator) eraseDisplay(mode int) {
+	switch mode {
+	case 0:
+		e.eraseRow(e.cy, e.cx, e.width-1)
+		if e.height > 0 {
+			for y := e.cy + 1; y < e.height; y++ {
+				e.eraseRow(y, 0, e.width-1)
+			}
+		} else {
+			for y := e.cy + 1; y < len(e.rows); y++ {
+				e.eraseRow(y, 0, e.width-1)
+			}
+		}
+	case 1:
+		if e.height > 0 {
+			for y := 0; y < e.cy; y++ {
+				e.eraseRow(y, 0, e.width-1)
+			}
+		} else {
+			limit := e.cy
+			if limit > len(e.rows) {
+				limit = len(e.rows)
+			}
+			for y := 0; y < limit; y++ {
+				e.eraseRow(y, 0, e.width-1)
+			}
+		}
+		e.eraseRow(e.cy, 0, e.cx)
+	default:
+		if e.height > 0 {
+			for y := 0; y < e.height; y++ {
+				for len(e.rows) <= y {
+					e.rows = append(e.rows, nil)
+				}
+				if e.width > 0 {
+					row := make([]any, e.width)
+					for x := range row {
+						row[x] = e.st.cell(" ")
+					}
+					e.rows[y] = row
+				} else {
+					e.rows[y] = nil
+				}
+			}
+		} else {
+			for y := range e.rows {
+				if e.width > 0 {
+					row := make([]any, e.width)
+					for x := range row {
+						row[x] = e.st.cell(" ")
+					}
+					e.rows[y] = row
+				} else {
+					e.rows[y] = nil
+				}
+			}
+		}
+	}
+}
+
+func (e *rtuiANSIEmulator) eraseLine(mode int) {
+	rowLen := 0
+	if e.cy >= 0 && e.cy < len(e.rows) {
+		rowLen = len(e.rows[e.cy])
+	}
+	if e.width > 0 {
+		rowLen = e.width
+	}
+	switch mode {
+	case 0:
+		e.eraseRow(e.cy, e.cx, rowLen-1)
+	case 1:
+		e.eraseRow(e.cy, 0, e.cx)
+	default:
+		e.eraseRow(e.cy, 0, rowLen-1)
+	}
+}
+
+func (e *rtuiANSIEmulator) deleteChars(n int) {
+	if n < 1 || !e.inYBounds(e.cy) || e.cy >= len(e.rows) {
+		return
+	}
+	row := e.rows[e.cy]
+	if e.cx < 0 || e.cx >= len(row) {
+		return
+	}
+	if e.cx+n < len(row) {
+		copy(row[e.cx:], row[e.cx+n:])
+		for x := len(row) - n; x < len(row); x++ {
+			if x >= e.cx {
+				row[x] = map[string]any{"glyph": " "}
+			}
+		}
+	} else {
+		for x := e.cx; x < len(row); x++ {
+			row[x] = map[string]any{"glyph": " "}
+		}
+	}
+	if e.width > 0 {
+		for len(row) < e.width {
+			row = append(row, map[string]any{"glyph": " "})
+		}
+		if len(row) > e.width {
+			row = row[:e.width]
+		}
+		e.rows[e.cy] = row
+	}
+}
+
+func (e *rtuiANSIEmulator) insertChars(n int) {
+	if n < 1 || !e.inYBounds(e.cy) {
+		return
+	}
+	row := e.ensureRow(e.cy)
+	if e.cx > len(row) {
+		for len(row) < e.cx {
+			row = append(row, map[string]any{"glyph": " "})
+		}
+	}
+	bi := make([]any, n)
+	for i := range bi {
+		bi[i] = map[string]any{"glyph": " "}
+	}
+	newRow := append([]any(nil), row[:e.cx]...)
+	newRow = append(newRow, bi...)
+	newRow = append(newRow, row[e.cx:]...)
+	if e.width > 0 && len(newRow) > e.width {
+		newRow = newRow[:e.width]
+	}
+	e.rows[e.cy] = newRow
+}
+
+func (e *rtuiANSIEmulator) handleCSI(body string, final rune) {
+	private := strings.HasPrefix(body, "?")
+	if private {
+		body = body[1:]
+	}
+	params := rtuiANSIParams(body)
+	switch final {
+	case 'm':
+		if !private {
+			rtuiANSIParseSGR(&e.st, body)
+		}
+	case 'A':
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		e.cy -= n
+		if e.cy < 0 {
+			e.cy = 0
+		}
+	case 'B':
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		if e.height > 0 && e.cy+n >= e.height {
+			e.cy = e.height - 1
+		} else {
+			e.cy += n
+		}
+	case 'C':
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		if e.width > 0 {
+			e.cx += n
+			if e.cx >= e.width {
+				e.cx = e.width - 1
+			}
+		} else {
+			e.cx += n
+		}
+	case 'D':
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		e.cx -= n
+		if e.cx < 0 {
+			e.cx = 0
+		}
+	case 'E':
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		e.cy += n
+		e.cx = 0
+	case 'F':
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		e.cy -= n
+		if e.cy < 0 {
+			e.cy = 0
+		}
+		e.cx = 0
+	case 'G', '`':
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		e.cx = n - 1
+		if e.width > 0 && e.cx >= e.width {
+			e.cx = e.width - 1
+		}
+	case 'd':
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		e.cy = n - 1
+		if e.height > 0 && e.cy >= e.height {
+			e.cy = e.height - 1
+		}
+	case 'H', 'f':
+		row := rtuiANSIParam(params, 0, 1)
+		col := rtuiANSIParam(params, 1, 1)
+		if row < 1 {
+			row = 1
+		}
+		if col < 1 {
+			col = 1
+		}
+		e.cy = row - 1
+		e.cx = col - 1
+		if e.height > 0 && e.cy >= e.height {
+			e.cy = e.height - 1
+		}
+		if e.width > 0 && e.cx >= e.width {
+			e.cx = e.width - 1
+		}
+	case 'J':
+		e.eraseDisplay(rtuiANSIParam(params, 0, 0))
+	case 'K':
+		e.eraseLine(rtuiANSIParam(params, 0, 0))
+	case 'P':
+		e.deleteChars(rtuiANSIParam(params, 0, 1))
+	case '@':
+		e.insertChars(rtuiANSIParam(params, 0, 1))
+	case 'X':
+		e.eraseRow(e.cy, e.cx, e.cx+rtuiANSIParam(params, 0, 1)-1)
+	case 's':
+		e.savedX, e.savedY = e.cx, e.cy
+	case 'u':
+		e.cx, e.cy = e.savedX, e.savedY
+	case 'h', 'l':
+		if private && len(params) > 0 && params[0] == 7 {
+			e.autowrap = final == 'h'
+		}
+	}
+}
+
+func (e *rtuiANSIEmulator) attachCluster(cluster string) {
+	if e.cy < 0 || e.cy >= len(e.rows) {
+		return
+	}
+	row := e.rows[e.cy]
+	for px := e.cx - 1; px >= 0 && px < len(row); px-- {
+		if _, ok := row[px].(rtuiANSIContinuation); ok {
+			continue
+		}
+		if m, ok := row[px].(map[string]any); ok {
+			m["glyph"] = fmt.Sprint(m["glyph"]) + cluster
+			return
+		}
+		return
+	}
+}
+
+func (e *rtuiANSIEmulator) export() []any {
+	height := e.height
+	if height <= 0 {
+		height = len(e.rows)
+	}
+	width := e.width
+	out := make([]any, 0, height)
+	for y := 0; y < height; y++ {
+		rowLen := 0
+		if y < len(e.rows) {
+			rowLen = len(e.rows[y])
+		}
+		if width > 0 {
+			rowLen = width
+		}
+		cells := make([]any, 0, rowLen)
+		for x := 0; x < rowLen; x++ {
+			var cell any
+			if y < len(e.rows) && x < len(e.rows[y]) {
+				cell = e.rows[y][x]
+			}
+			if _, ok := cell.(rtuiANSIContinuation); ok {
+				continue
+			}
+			if cell == nil {
+				cell = map[string]any{"glyph": " "}
+			}
+			cells = append(cells, cell)
+		}
+		out = append(out, cells)
+	}
+	if e.height <= 0 {
+		for len(out) > 1 {
+			last, _ := out[len(out)-1].([]any)
+			empty := true
+			for _, raw := range last {
+				m, _ := raw.(map[string]any)
+				if m == nil || fmt.Sprint(m["glyph"]) != " " || len(m) > 1 {
+					empty = false
+					break
+				}
+			}
+			if !empty {
+				break
+			}
+			out = out[:len(out)-1]
+		}
+	}
+	return out
+}
+
+func rtuiParseANSIArtDecoded(text string, width, height int) []any {
+	e := newRTUIANSIEmulator(width, height)
+	runes := []rune(text)
+	for i := 0; i < len(runes); {
+		r := runes[i]
+		if r == 0x1b {
+			if i+1 < len(runes) && runes[i+1] == '[' {
+				j := i + 2
+				for j < len(runes) && !(runes[j] >= 0x40 && runes[j] <= 0x7e) {
+					j++
+				}
+				if j < len(runes) {
+					e.handleCSI(string(runes[i+2:j]), runes[j])
+					i = j + 1
+					continue
+				}
+				i = len(runes)
+				continue
+			}
+			if i+1 < len(runes) && runes[i+1] == ']' {
+				j := i + 2
+				for j < len(runes) && runes[j] != '\a' {
+					if runes[j] == 0x1b && j+1 < len(runes) && runes[j+1] == '\\' {
+						j += 2
+						break
+					}
+					j++
+				}
+				if j < len(runes) && runes[j] == '\a' {
+					j++
+				}
+				i = j
+				continue
+			}
+			if i+1 < len(runes) {
+				switch runes[i+1] {
+				case '7':
+					e.savedX, e.savedY = e.cx, e.cy
+				case '8':
+					e.cx, e.cy = e.savedX, e.savedY
+					e.clampCursor()
+				case 'D':
+					e.cy++
+					e.clampCursor()
+				case 'E':
+					e.cy++
+					e.cx = 0
+					e.clampCursor()
+				case 'M':
+					e.cy--
+					e.clampCursor()
+				case '(':
+					if i+2 < len(runes) {
+						i += 3
+						continue
+					}
+				}
+			}
+			i += 2
+			continue
+		}
+		if r == '\x1a' {
+			break
+		}
+		if r == '\r' {
+			e.cx = 0
+			i++
+			continue
+		}
+		if r == '\n' {
+			e.cy++
+			e.cx = 0
+			i++
+			continue
+		}
+		if r == '\b' {
+			if e.cx > 0 {
+				e.cx--
+			}
+			i++
+			continue
+		}
+		if r == '\t' {
+			if e.width > 0 {
+				next := ((e.cx / 8) + 1) * 8
+				if next >= e.width {
+					next = e.width - 1
+				}
+				e.cx = next
+			} else {
+				e.cx = ((e.cx / 8) + 1) * 8
+			}
+			i++
+			continue
+		}
+		if r == '\a' {
+			i++
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			i++
+			continue
+		}
+		next, width := rtuiNextGraphemeCluster(runes, i)
+		if next <= i {
+			next = i + 1
+			width = rtuiRuneWidth(r)
+		}
+		cluster := string(runes[i:next])
+		if width <= 0 {
+			e.attachCluster(cluster)
+			i = next
+			continue
+		}
+		e.writePrintable(cluster, width)
+		i = next
+	}
+	return e.export()
+}
+
+func rtuiParseArtRows(value any, key string) ([]any, error) {
+	arr, err := rtuiParseAnyArray(value, key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(arr))
+	for i, raw := range arr {
+		switch r := raw.(type) {
+		case string:
+			out = append(out, r)
+		case []string:
+			cells := make([]any, len(r))
+			for j, cell := range r {
+				cells[j] = cell
+			}
+			out = append(out, cells)
+		case []any:
+			out = append(out, r)
+		default:
+			return nil, fmt.Errorf("option %s[%d] must be a string, string array, or cell array", key, i)
+		}
+	}
+	return out, nil
+}
+
+type rtuiArtCell struct {
+	glyph string
+	raw   any
+	width int
+	col   int
+}
+
+type rtuiArtRow struct {
+	cells []rtuiArtCell
+	width int
+}
+
+type rtuiArtGrid struct {
+	rows          []rtuiArtRow
+	width, height int
+}
+
+func rtuiArtRowFromString(s string) rtuiArtRow {
+	row := rtuiArtRow{}
+	col := 0
+	for _, c := range rtuiLineClusters(s) {
+		if c.width <= 0 {
+			continue
+		}
+		row.cells = append(row.cells, rtuiArtCell{glyph: c.text, raw: c.text, width: c.width, col: col})
+		col += c.width
+	}
+	row.width = col
+	return row
+}
+
+func rtuiArtRowFromRaw(raw any) rtuiArtRow {
+	if s, ok := raw.(string); ok {
+		return rtuiArtRowFromString(s)
+	}
+	var cells []any
+	switch r := raw.(type) {
+	case []any:
+		cells = r
+	case []string:
+		cells = make([]any, len(r))
+		for i, s := range r {
+			cells[i] = s
+		}
+	default:
+		return rtuiArtRow{}
+	}
+	row := rtuiArtRow{}
+	col := 0
+	for _, cell := range cells {
+		var glyph string
+		var rawCell any = cell
+		if m, ok := cell.(map[string]any); ok {
+			glyph = rtuiCanvasCellGlyph(m)
+			rawCell = m
+		} else if s, ok := cell.(string); ok {
+			for _, c := range rtuiLineClusters(s) {
+				if c.width <= 0 {
+					continue
+				}
+				row.cells = append(row.cells, rtuiArtCell{glyph: c.text, raw: c.text, width: c.width, col: col})
+				col += c.width
+			}
+			continue
+		} else {
+			glyph = fmt.Sprint(cell)
+		}
+		width := rtuiLineDisplayWidth(glyph)
+		if width < 1 {
+			width = 1
+		}
+		row.cells = append(row.cells, rtuiArtCell{glyph: glyph, raw: rawCell, width: width, col: col})
+		col += width
+	}
+	row.width = col
+	return row
+}
+
+func rtuiNormalizeArt(rows []any) rtuiArtGrid {
+	grid := rtuiArtGrid{rows: make([]rtuiArtRow, 0, len(rows))}
+	for _, raw := range rows {
+		row := rtuiArtRowFromRaw(raw)
+		grid.rows = append(grid.rows, row)
+		if row.width > grid.width {
+			grid.width = row.width
+		}
+	}
+	grid.height = len(grid.rows)
+	return grid
+}
+
+func rtuiArtGridFromText(text string) rtuiArtGrid {
+	lines := rtuiSplitLines(text)
+	rows := make([]any, len(lines))
+	for i, line := range lines {
+		rows[i] = line.text
+	}
+	return rtuiNormalizeArt(rows)
+}
+
+func rtuiArtCellAtColumn(row rtuiArtRow, col int) (rtuiArtCell, int, bool) {
+	for _, cell := range row.cells {
+		if col >= cell.col && col < cell.col+cell.width {
+			return cell, cell.col, true
+		}
+	}
+	return rtuiArtCell{}, 0, false
+}
+
+func rtuiArtCellStyle(w *rtuiWidget, cell rtuiArtCell, base rtuiStyle, theme *rtuiTheme) rtuiStyle {
+	m, ok := cell.raw.(map[string]any)
+	if !ok {
+		return base
+	}
+	overrides := make(map[string]any, len(m))
+	for k, v := range m {
+		if k == "glyph" || k == "char" || k == "text" {
+			continue
+		}
+		overrides[k] = v
+	}
+	if len(overrides) == 0 {
+		return base
+	}
+	if st, err := rtuiStyleFromMap(overrides, base, theme); err == nil {
+		return rtuiQuantizeStyle(st, theme.colorMode)
+	}
+	return base
+}
+
+func (r *rtuiRenderer) drawArtGrid(w *rtuiWidget, grid rtuiArtGrid, area rtuiRect, fit, align, valign string, offsetX, offsetY int, baseStyle rtuiStyle, theme *rtuiTheme) {
+	if area.w <= 0 || area.h <= 0 || grid.width <= 0 || grid.height <= 0 {
+		return
+	}
+	if fit == "tile" {
+		for y := 0; y < area.h; y++ {
+			row := grid.rows[y%grid.height]
+			wRow := row.width
+			if wRow <= 0 {
+				continue
+			}
+			for baseX := 0; baseX < area.w; baseX += wRow {
+				for _, cell := range row.cells {
+					if baseX+cell.col >= area.w {
+						break
+					}
+					style := rtuiArtCellStyle(w, cell, baseStyle, theme)
+					r.putStyledTextClip(area.y+y, area.x+baseX+cell.col, cell.glyph, style, area.x, area.y+y, area.w, 1)
+				}
+			}
+		}
+		return
+	}
+	targetW, targetH := grid.width, grid.height
+	switch fit {
+	case "contain":
+		scale := math.Min(float64(area.w)/float64(grid.width), float64(area.h)/float64(grid.height))
+		if scale <= 0 {
+			return
+		}
+		targetW = int(math.Round(float64(grid.width) * scale))
+		targetH = int(math.Round(float64(grid.height) * scale))
+		if targetW < 1 {
+			targetW = 1
+		}
+		if targetH < 1 {
+			targetH = 1
+		}
+		if targetW > area.w {
+			targetW = area.w
+		}
+		if targetH > area.h {
+			targetH = area.h
+		}
+	case "stretch":
+		targetW, targetH = area.w, area.h
+	case "cover":
+		scale := math.Max(float64(area.w)/float64(grid.width), float64(area.h)/float64(grid.height))
+		if scale <= 0 {
+			return
+		}
+		targetW = int(math.Round(float64(grid.width) * scale))
+		targetH = int(math.Round(float64(grid.height) * scale))
+		if targetW < area.w {
+			targetW = area.w
+		}
+		if targetH < area.h {
+			targetH = area.h
+		}
+	}
+	startX := area.x
+	switch align {
+	case "center":
+		startX += (area.w - targetW) / 2
+	case "right":
+		startX += area.w - targetW
+	}
+	startY := area.y
+	switch valign {
+	case "middle":
+		startY += (area.h - targetH) / 2
+	case "bottom":
+		startY += area.h - targetH
+	}
+	startX -= offsetX
+	startY -= offsetY
+	if targetW == grid.width && targetH == grid.height {
+		for y, row := range grid.rows {
+			for _, cell := range row.cells {
+				style := rtuiArtCellStyle(w, cell, baseStyle, theme)
+				r.putStyledTextClip(startY+y, startX+cell.col, cell.glyph, style, area.x, area.y, area.w, area.h)
+			}
+		}
+		return
+	}
+	for ty := 0; ty < targetH; ty++ {
+		sy := int((float64(ty) + 0.5) * float64(grid.height) / float64(targetH))
+		if sy < 0 {
+			sy = 0
+		}
+		if sy >= grid.height {
+			sy = grid.height - 1
+		}
+		row := grid.rows[sy]
+		tx := 0
+		for tx < targetW {
+			sx := int((float64(tx) + 0.5) * float64(grid.width) / float64(targetW))
+			if sx < 0 {
+				sx = 0
+			}
+			if sx >= grid.width {
+				sx = grid.width - 1
+			}
+			cell, startCol, ok := rtuiArtCellAtColumn(row, sx)
+			if !ok {
+				tx++
+				continue
+			}
+			endTarget := tx + 1
+			for endTarget < targetW {
+				sx2 := int((float64(endTarget) + 0.5) * float64(grid.width) / float64(targetW))
+				if sx2 >= startCol+cell.width {
+					break
+				}
+				endTarget++
+			}
+			runLen := endTarget - tx
+			style := rtuiArtCellStyle(w, cell, baseStyle, theme)
+			if runLen >= cell.width {
+				px := tx
+				for px+cell.width <= tx+runLen {
+					r.putStyledTextClip(startY+ty, startX+px, cell.glyph, style, area.x, area.y, area.w, area.h)
+					px += cell.width
+				}
+				if px < tx+runLen {
+					fallback := "…"
+					if rtuiLineDisplayWidth(fallback) != 1 {
+						fallback = "?"
+					}
+					r.putStyledTextClip(startY+ty, startX+px, fallback, style, area.x, area.y, area.w, area.h)
+				}
+			} else {
+				fallback := cell.glyph
+				if cell.width > 1 {
+					fallback = "…"
+					if rtuiLineDisplayWidth(fallback) != 1 {
+						fallback = "?"
+					}
+				}
+				r.putStyledTextClip(startY+ty, startX+tx, fallback, style, area.x, area.y, area.w, area.h)
+			}
+			tx = endTarget
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawWidgetBackground(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	if w == nil || theme == nil || (w.backgroundText == "" && len(w.backgroundArt) == 0) {
+		return
+	}
+	rect := rtuiIntersectRect(w.rect, clip)
+	if rect.w <= 0 || rect.h <= 0 {
+		return
+	}
+	var grid rtuiArtGrid
+	if len(w.backgroundArt) > 0 {
+		grid = rtuiNormalizeArt(w.backgroundArt)
+	} else {
+		grid = rtuiArtGridFromText(w.backgroundText)
+	}
+	if grid.width <= 0 || grid.height <= 0 {
+		return
+	}
+	role := w.backgroundRole
+	if role == "" {
+		role = "muted"
+	}
+	style := theme.widgetStyle(w, role)
+	fit := w.backgroundFit
+	if fit == "" {
+		fit = "tile"
+	}
+	align := w.backgroundAlign
+	if align == "" {
+		align = "left"
+	}
+	valign := w.backgroundValign
+	if valign == "" {
+		valign = "top"
+	}
+	r.drawArtGrid(w, grid, rect, fit, align, valign, 0, 0, style, theme)
+}
+
+func rtuiCanvasCellGlyph(cell any) string {
+	if m, ok := cell.(map[string]any); ok {
+		for _, k := range []string{"glyph", "char", "text"} {
+			if raw, ok := m[k]; ok {
+				return fmt.Sprint(raw)
+			}
+		}
+		return " "
+	}
+	return fmt.Sprint(cell)
+}
+
+func rtuiCanvasCellStyle(w *rtuiWidget, cell any, theme *rtuiTheme) rtuiStyle {
+	baseRole := w.styleRole
+	if !w.enabled {
+		baseRole = "disabled"
+	}
+	base := theme.widgetStyle(w, baseRole)
+	m, ok := cell.(map[string]any)
+	if !ok {
+		return base
+	}
+	overrides := make(map[string]any, len(m))
+	for k, v := range m {
+		if k == "glyph" || k == "char" || k == "text" {
+			continue
+		}
+		overrides[k] = v
+	}
+	if len(overrides) == 0 {
+		return base
+	}
+	if st, err := rtuiStyleFromMap(overrides, base, theme); err == nil {
+		return rtuiQuantizeStyle(st, theme.colorMode)
+	}
+	return base
+}
+
+func (r *rtuiRenderer) drawCanvasWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
+	content := rtuiIntersectRect(w.contentRect(theme), clip)
+	if content.w <= 0 || content.h <= 0 || len(w.items) == 0 {
+		return
+	}
+	grid := rtuiNormalizeArt(w.items)
+	if grid.width <= 0 || grid.height <= 0 {
+		return
+	}
+	role := w.styleRole
+	if !w.enabled {
+		role = "disabled"
+	}
+	baseStyle := theme.widgetStyle(w, role)
+	fit := w.artFit
+	if fit == "" {
+		fit = "none"
+	}
+	align := w.artAlign
+	if align == "" {
+		align = "left"
+	}
+	valign := w.artValign
+	if valign == "" {
+		valign = "top"
+	}
+	r.drawArtGrid(w, grid, content, fit, align, valign, w.artOffsetX, w.artOffsetY, baseStyle, theme)
+}
+
 func (r *rtuiRenderer) drawWidgetTree(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
 	if w == nil || w.hidden {
 		return
@@ -2820,6 +5187,61 @@ func (r *rtuiRenderer) drawWidgetTree(w *rtuiWidget, theme *rtuiTheme, clip rtui
 	nodeClip := rtuiIntersectRect(w.rect, clip)
 	if nodeClip.w <= 0 || nodeClip.h <= 0 {
 		return
+	}
+	oldEffect := r.activeEffect
+	oldTX, oldTY := r.translateX, r.translateY
+	if w.effectActive && w.effect != "" && w.effectMs > 0 && !r.effectNow.IsZero() {
+		rawProgress := r.effectNow.Sub(w.effectStart).Seconds() * 1000.0 / float64(w.effectMs)
+		if rawProgress < 0 {
+			rawProgress = 0
+		}
+		if w.effectLoop && rawProgress > 1 {
+			rawProgress = math.Mod(rawProgress, 1)
+		} else if rawProgress > 1 {
+			rawProgress = 1
+		}
+		progress := rtuiEffectEase(rawProgress, w.effectEasing)
+		if w.effect == "wipe" || w.effect == "clear" {
+			reveal := w.rect
+			switch w.effectDir {
+			case "right":
+				reveal.x = w.rect.x + w.rect.w - int(math.Ceil(float64(w.rect.w)*progress))
+				reveal.w = w.rect.x + w.rect.w - reveal.x
+			case "up":
+				reveal.y = w.rect.y + w.rect.h - int(math.Ceil(float64(w.rect.h)*progress))
+				reveal.h = w.rect.y + w.rect.h - reveal.y
+			case "down":
+				reveal.h = int(math.Ceil(float64(w.rect.h) * progress))
+			default:
+				reveal.w = int(math.Ceil(float64(w.rect.w) * progress))
+			}
+			nodeClip = rtuiIntersectRect(nodeClip, reveal)
+			if nodeClip.w <= 0 || nodeClip.h <= 0 {
+				return
+			}
+		} else if w.effect == "slide" {
+			remaining := 1 - progress
+			switch w.effectDir {
+			case "right":
+				r.translateX += -int(math.Round(float64(w.rect.w) * remaining))
+			case "up":
+				r.translateY += int(math.Round(float64(w.rect.h) * remaining))
+			case "down":
+				r.translateY += -int(math.Round(float64(w.rect.h) * remaining))
+			default:
+				r.translateX += int(math.Round(float64(w.rect.w) * remaining))
+			}
+			r.activeEffect = &rtuiRenderWidgetEffect{kind: "slide", dir: w.effectDir, rect: w.rect, progress: progress, colorMode: theme.colorMode}
+			defer func() { r.activeEffect = oldEffect; r.translateX, r.translateY = oldTX, oldTY }()
+		} else {
+			baseBg := theme.widgetStyle(w, w.styleRole).bg
+			r.activeEffect = &rtuiRenderWidgetEffect{kind: w.effect, dir: w.effectDir, rect: w.rect, progress: progress, fadeBg: baseBg, colorMode: theme.colorMode}
+			defer func() { r.activeEffect = oldEffect }()
+		}
+	}
+	isBox := w.kind == "root" || w.kind == "container" || w.kind == "panel" || w.kind == "modal" || w.kind == "grid" || w.kind == "dock"
+	if !isBox {
+		r.drawWidgetBackground(w, theme, nodeClip)
 	}
 	switch w.kind {
 	case "root", "container", "panel", "modal", "grid", "dock":
@@ -2830,6 +5252,7 @@ func (r *rtuiRenderer) drawWidgetTree(w *rtuiWidget, theme *rtuiTheme, clip rtui
 			// opaquely instead of showing the panel underneath.
 			r.fillRect(nodeClip.x, nodeClip.y, nodeClip.w, nodeClip.h, baseStyle)
 		}
+		r.drawWidgetBackground(w, theme, nodeClip)
 		r.drawWidgetBorder(w, theme, nodeClip)
 		content := rtuiIntersectRect(w.contentRect(theme), nodeClip)
 		for _, child := range w.children {
@@ -2845,6 +5268,20 @@ func (r *rtuiRenderer) drawWidgetTree(w *rtuiWidget, theme *rtuiTheme, clip rtui
 		r.drawButtonWidget(w, theme, nodeClip)
 	case "checkbox":
 		r.drawCheckboxWidget(w, theme, nodeClip)
+	case "switch":
+		r.drawSwitchWidget(w, theme, nodeClip)
+	case "checkbox_group":
+		r.drawCheckboxGroupWidget(w, theme, nodeClip)
+	case "calendar":
+		r.drawCalendarWidget(w, theme, nodeClip)
+	case "datetime_picker":
+		r.drawDateTimePickerWidget(w, theme, nodeClip)
+	case "time_picker":
+		r.drawTimePickerWidget(w, theme, nodeClip)
+	case "color_picker":
+		r.drawColorPickerWidget(w, theme, nodeClip)
+	case "canvas":
+		r.drawCanvasWidget(w, theme, nodeClip)
 	case "radio_group", "select_list":
 		r.drawListChoiceWidget(w, theme, nodeClip)
 	case "input", "status_bar", "table", "menu", "dropdown", "log_view", "text_area", "tree", "markdown", "slider", "spinner":
@@ -2874,60 +5311,153 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 			}
 			return children
 		}(),
-		"x":                w.x,
-		"y":                w.y,
-		"width":            w.width,
-		"height":           w.height,
-		"min_width":        w.minWidth,
-		"min_height":       w.minHeight,
-		"layout":           w.layout,
-		"spacing":          w.spacing,
-		"row_spacing":      w.rowSpacing,
-		"tile_break":       w.tileBreak,
-		"tile_row_height":  w.tileRowHeight,
-		"tile_row_weight":  w.tileRowWeight,
-		"tile_row_span":    w.tileRowSpan,
-		"floating":         w.floating,
-		"float_x":          w.floatX,
-		"float_y":          w.floatY,
-		"float_width":      w.floatWidth,
-		"float_height":     w.floatHeight,
-		"float_z":          w.floatZ,
-		"dock_modifier":    w.dockModifier,
-		"padding":          map[string]any{"top": w.padding.top, "right": w.padding.right, "bottom": w.padding.bottom, "left": w.padding.left},
-		"align":            w.align,
-		"valign":           w.valign,
-		"expand":           w.expand,
-		"hidden":           w.hidden,
-		"enabled":          w.enabled,
-		"focusable":        w.focusable,
-		"border":           w.border,
-		"title":            w.title,
-		"text":             w.text,
-		"value":            w.value,
-		"min":              w.min,
-		"max":              w.max,
-		"orientation":      w.orientation,
-		"direction":        w.direction,
-		"format":           w.format,
-		"checked":          w.checked,
-		"selected":         w.selected,
-		"placeholder":      w.placeholder,
-		"detail":           w.detail,
-		"max_length":       w.maxLength,
-		"cursor":           w.inputCursor,
-		"scroll":           w.scroll,
-		"scroll_x":         w.scrollX,
-		"open":             w.open,
-		"follow":           w.follow,
-		"ratio":            w.ratio,
-		"columns":          w.columns,
-		"dock":             w.dock,
-		"path":             w.path,
-		"chart":            w.chartMode,
-		"resample":         w.chartResample,
-		"graph_background": w.graphBackground,
-		"gradient":         w.gradient,
+		"x":               w.x,
+		"y":               w.y,
+		"width":           w.width,
+		"height":          w.height,
+		"min_width":       w.minWidth,
+		"min_height":      w.minHeight,
+		"layout":          w.layout,
+		"spacing":         w.spacing,
+		"row_spacing":     w.rowSpacing,
+		"tile_break":      w.tileBreak,
+		"tile_row_height": w.tileRowHeight,
+		"tile_row_weight": w.tileRowWeight,
+		"tile_row_span":   w.tileRowSpan,
+		"floating":        w.floating,
+		"float_x":         w.floatX,
+		"float_y":         w.floatY,
+		"float_width":     w.floatWidth,
+		"float_height":    w.floatHeight,
+		"float_z":         w.floatZ,
+		"dock_modifier":   w.dockModifier,
+		"date":            w.dateValue,
+		"min_date":        w.minDate,
+		"max_date":        w.maxDate,
+		"datetime":        w.dateValue + "T" + w.timeValue,
+		"time_focused":    w.dateTimeTime,
+		"range_end":       w.rangeEnd,
+		"range_select":    w.rangeSelect,
+		"disabled_dates": func() []any {
+			out := make([]any, len(w.disabledDates))
+			for i, v := range w.disabledDates {
+				out[i] = v
+			}
+			return out
+		}(),
+		"marked_dates": func() []any {
+			out := make([]any, len(w.markedDates))
+			for i, v := range w.markedDates {
+				out[i] = v
+			}
+			return out
+		}(),
+		"marked_role": w.markedRole,
+		"month_names": func() []any {
+			out := make([]any, len(w.monthNames))
+			for i, v := range w.monthNames {
+				out[i] = v
+			}
+			return out
+		}(),
+		"weekday_names": func() []any {
+			out := make([]any, len(w.weekdayNames))
+			for i, v := range w.weekdayNames {
+				out[i] = v
+			}
+			return out
+		}(),
+		"week_start":      w.weekStart,
+		"time":            w.timeValue,
+		"show_seconds":    w.showSeconds,
+		"hour12":          w.hour12,
+		"timezone":        w.timezone,
+		"timezone_offset": w.timezoneOffset,
+		"time_part":       w.timePart,
+		"color":           int(w.colorValue),
+		"hex":             rtuiColorHex(w.colorValue),
+		"picker_mode":     w.pickerMode,
+		"color_channel":   w.colorChannel,
+		"indeterminate":   w.indeterminate,
+		"tristate":        w.tristate,
+		"axes":            w.chartAxes,
+		"legend":          w.chartLegend,
+		"grid":            w.chartGrid,
+		"x_labels": func() []any {
+			out := make([]any, len(w.chartXLabels))
+			for i, v := range w.chartXLabels {
+				out[i] = v
+			}
+			return out
+		}(),
+		"x_label":             w.chartXLabel,
+		"y_label":             w.chartYLabel,
+		"x_min":               w.xMin,
+		"x_max":               w.xMax,
+		"background":          w.backgroundText,
+		"background_role":     w.backgroundRole,
+		"background_art":      w.backgroundArt,
+		"background_fit":      w.backgroundFit,
+		"background_align":    w.backgroundAlign,
+		"background_valign":   w.backgroundValign,
+		"art_fit":             w.artFit,
+		"art_align":           w.artAlign,
+		"art_valign":          w.artValign,
+		"art_offset_x":        w.artOffsetX,
+		"art_offset_y":        w.artOffsetY,
+		"effect":              w.effect,
+		"effect_ms":           w.effectMs,
+		"effect_direction":    w.effectDir,
+		"effect_loop":         w.effectLoop,
+		"effect_easing":       w.effectEasing,
+		"effect_fps":          w.effectFps,
+		"reduced_motion":      w.reducedMotion,
+		"tooltip":             w.tooltip,
+		"tooltip_role":        w.tooltipRole,
+		"tooltip_border_role": w.tooltipBorderRole,
+		"tooltip_delay_ms":    w.tooltipDelayMs,
+		"effect_active":       w.effectActive,
+		"draggable":           w.draggable,
+		"droppable":           w.droppable,
+		"drag_type":           w.dragType,
+		"drag_data":           w.dragData,
+		"drag_threshold":      w.dragThreshold,
+		"drag_ghost":          w.dragGhost,
+		"drop_filter":         w.dropFilter,
+		"padding":             map[string]any{"top": w.padding.top, "right": w.padding.right, "bottom": w.padding.bottom, "left": w.padding.left},
+		"align":               w.align,
+		"valign":              w.valign,
+		"expand":              w.expand,
+		"hidden":              w.hidden,
+		"enabled":             w.enabled,
+		"focusable":           w.focusable,
+		"border":              w.border,
+		"title":               w.title,
+		"text":                w.text,
+		"value":               w.value,
+		"min":                 w.min,
+		"max":                 w.max,
+		"orientation":         w.orientation,
+		"direction":           w.direction,
+		"format":              w.format,
+		"checked":             w.checked,
+		"selected":            w.selected,
+		"placeholder":         w.placeholder,
+		"detail":              w.detail,
+		"max_length":          w.maxLength,
+		"cursor":              w.inputCursor,
+		"scroll":              w.scroll,
+		"scroll_x":            w.scrollX,
+		"open":                w.open,
+		"follow":              w.follow,
+		"ratio":               w.ratio,
+		"columns":             w.columns,
+		"dock":                w.dock,
+		"path":                w.path,
+		"chart":               w.chartMode,
+		"resample":            w.chartResample,
+		"graph_background":    w.graphBackground,
+		"gradient":            w.gradient,
 		"gradient_roles": func() []any {
 			out := make([]any, len(w.gradientRoles))
 			for i, r := range w.gradientRoles {
@@ -2988,6 +5518,40 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 	out["reorderable"] = w.reorderable
 	out["move_modifier"] = w.moveModifier
 	out["movable"] = w.movable
+	out["drop_types"] = func() []any {
+		arr := make([]any, len(w.dropTypes))
+		for i, v := range w.dropTypes {
+			arr[i] = v
+		}
+		return arr
+	}()
+	out["thresholds"] = func() []any {
+		arr := make([]any, len(w.chartThresholds))
+		for i, th := range w.chartThresholds {
+			m := map[string]any{"value": th.value, "style_role": th.role}
+			if th.label != "" {
+				m["label"] = th.label
+			}
+			arr[i] = m
+		}
+		return arr
+	}()
+	if w.kind == "checkbox_group" {
+		idx := []any{}
+		for i := 0; i < len(w.items); i++ {
+			if w.groupChecked != nil && w.groupChecked[i] {
+				idx = append(idx, i)
+			}
+		}
+		out["checked_indices"] = idx
+		for k, v := range rtuiCheckboxGroupStates(w) {
+			if k != "checked_indices" && k != "checked_items" {
+				out[k] = v
+			}
+		}
+	} else {
+		out["checked_indices"] = []any{}
+	}
 	ratios := make([]any, len(w.splitRatios))
 	for i, ratio := range w.splitRatios {
 		ratios[i] = ratio
@@ -3046,13 +5610,23 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 	out["values"] = values
 	series := make([]any, 0, len(w.chartSeries))
 	for _, s := range w.chartSeries {
-		item := make(map[string]any, len(s.styleOverrides)+2)
+		item := make(map[string]any, len(s.styleOverrides)+3)
 		itemValues := make([]any, len(s.values))
 		for i, v := range s.values {
 			itemValues[i] = v
 		}
 		item["values"] = itemValues
+		if len(s.points) > 0 {
+			pointArr := make([]any, len(s.points))
+			for pi, pt := range s.points {
+				pointArr[pi] = map[string]any{"x": pt.x, "y": pt.y}
+			}
+			item["points"] = pointArr
+		}
 		item["gradient"] = s.gradient
+		if s.label != "" {
+			item["label"] = s.label
+		}
 		for k, v := range s.styleOverrides {
 			item[k] = v
 		}
@@ -3068,7 +5642,7 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 
 func rtuiNormalizeWidgetKind(kind string) (string, bool) {
 	switch kind {
-	case "label", "panel", "container", "spacer", "progress", "button", "checkbox", "radio_group", "select_list",
+	case "label", "panel", "container", "spacer", "progress", "button", "checkbox", "checkbox_group", "switch", "calendar", "datetime_picker", "time_picker", "color_picker", "canvas", "radio_group", "select_list",
 		"input", "status_bar", "text_area", "table", "menu", "dropdown", "menubar", "log_view", "scroll_view", "panel_area", "tabs", "split_pane", "modal", "tree",
 		"grid", "dock", "file_selector", "fuzzy_selector", "command_palette", "chart", "markdown", "slider", "spinner", "splitter":
 		return kind, true
@@ -7675,6 +10249,11 @@ func (s *rtuiSession) handleStage7MouseLocked(w *rtuiWidget, ev map[string]any, 
 		if idx := rtuiStage7FileRowAt(w, content, y); idx >= 0 {
 			w.selected = idx
 			s.renderDirty = true
+			if rtuiMouseClickCount(ev) >= 2 {
+				if out, handled := s.handleFileSelectorKeyLocked(w, ev, "enter"); handled {
+					return out, true
+				}
+			}
 			return map[string]any{"type": "select", "widget": w.id, "index": idx, "selected": idx, "value": w.items[idx]}, true
 		}
 		return ev, true
@@ -7797,6 +10376,8 @@ func (r *rtuiRenderer) drawFuzzyWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 
 type rtuiChartDrawSeries struct {
 	values   []float64
+	points   []rtuiChartPoint
+	label    string
 	style    rtuiStyle
 	gradient bool
 }
@@ -7810,7 +10391,7 @@ func (w *rtuiWidget) chartDrawSeries(theme *rtuiTheme) []rtuiChartDrawSeries {
 		if len(w.series) == 0 {
 			return nil
 		}
-		return []rtuiChartDrawSeries{{values: w.series, style: baseStyle}}
+		return []rtuiChartDrawSeries{{values: w.series, label: w.title, style: baseStyle}}
 	}
 	out := make([]rtuiChartDrawSeries, 0, len(w.chartSeries))
 	for _, s := range w.chartSeries {
@@ -7821,7 +10402,7 @@ func (w *rtuiWidget) chartDrawSeries(theme *rtuiTheme) []rtuiChartDrawSeries {
 			}
 		}
 		st = rtuiQuantizeStyle(st, theme.colorMode)
-		out = append(out, rtuiChartDrawSeries{values: s.values, style: st, gradient: s.gradient})
+		out = append(out, rtuiChartDrawSeries{values: s.values, points: s.points, label: s.label, style: st, gradient: s.gradient})
 	}
 	return out
 }
@@ -7839,17 +10420,270 @@ func rtuiChartBounds(w *rtuiWidget, sets []rtuiChartDrawSeries) (float64, float6
 		return min, max
 	}
 	max := min
-	for _, s := range sets {
-		for _, v := range s.values {
-			if v > max {
-				max = v
+	stacked := w.chartMode == "stacked"
+	if stacked {
+		maxLen := 0
+		for _, s := range sets {
+			if len(s.values) > maxLen {
+				maxLen = len(s.values)
 			}
+		}
+		max = min
+		for i := 0; i < maxLen; i++ {
+			total := 0.0
+			for _, s := range sets {
+				if i < len(s.values) {
+					total += s.values[i]
+				}
+			}
+			if total > max {
+				max = total
+			}
+		}
+	} else {
+		for _, s := range sets {
+			for _, v := range s.values {
+				if v > max {
+					max = v
+				}
+				if v < min && !w.minSet {
+					min = v
+				}
+			}
+			for _, pt := range s.points {
+				if pt.y > max {
+					max = pt.y
+				}
+				if pt.y < min && !w.minSet {
+					min = pt.y
+				}
+			}
+		}
+	}
+	for _, th := range w.chartThresholds {
+		if th.value > max {
+			max = th.value
+		}
+		if th.value < min && !w.minSet {
+			min = th.value
 		}
 	}
 	if max <= min {
 		max = min + 1
 	}
 	return min, max
+}
+
+func rtuiChartXBounds(w *rtuiWidget, sets []rtuiChartDrawSeries) (float64, float64) {
+	if w.xMinSet && w.xMaxSet && w.xMax > w.xMin {
+		return w.xMin, w.xMax
+	}
+	min, max := 0.0, 1.0
+	found := false
+	for _, s := range sets {
+		if len(s.points) > 0 {
+			for _, pt := range s.points {
+				if !found {
+					min, max = pt.x, pt.x
+					found = true
+				} else {
+					if pt.x < min {
+						min = pt.x
+					}
+					if pt.x > max {
+						max = pt.x
+					}
+				}
+			}
+		} else if len(s.values) > 1 {
+			if !found {
+				min, max = 0, float64(len(s.values)-1)
+				found = true
+			} else if float64(len(s.values)-1) > max {
+				max = float64(len(s.values) - 1)
+			}
+		}
+	}
+	if w.xMinSet {
+		min = w.xMin
+	}
+	if w.xMaxSet {
+		max = w.xMax
+	}
+	if max <= min {
+		max = min + 1
+	}
+	return min, max
+}
+
+func rtuiChartSeriesValueCount(sets []rtuiChartDrawSeries) int {
+	n := 0
+	for _, s := range sets {
+		if len(s.values) > n {
+			n = len(s.values)
+		}
+	}
+	return n
+}
+
+func (r *rtuiRenderer) drawStackedChart(theme *rtuiTheme, content rtuiRect, sets []rtuiChartDrawSeries, min, max float64, down bool) {
+	n := rtuiChartSeriesValueCount(sets)
+	if n <= 0 || content.w <= 0 || content.h <= 0 {
+		return
+	}
+	barW := content.w / n
+	if barW < 1 {
+		barW = 1
+	}
+	cells := make([][]int, content.h)
+	for i := range cells {
+		cells[i] = make([]int, content.w)
+		for j := range cells[i] {
+			cells[i][j] = -1
+		}
+	}
+	for x := 0; x < content.w; x++ {
+		i := x / barW
+		if i >= n {
+			continue
+		}
+		cumulative := 0.0
+		for si, ds := range sets {
+			v := 0.0
+			if i < len(ds.values) {
+				v = ds.values[i]
+			}
+			startRatio := rtuiChartRatio(cumulative, min, max)
+			cumulative += v
+			endRatio := rtuiChartRatio(cumulative, min, max)
+			startCell := int(math.Round(startRatio * float64(content.h)))
+			endCell := int(math.Round(endRatio * float64(content.h)))
+			if endCell <= startCell {
+				continue
+			}
+			for k := startCell; k < endCell && k < content.h; k++ {
+				row := content.h - 1 - k
+				if down {
+					row = k
+				}
+				if row >= 0 && row < content.h {
+					cells[row][x] = si
+				}
+			}
+		}
+	}
+	for row := 0; row < content.h; row++ {
+		for x := 0; x < content.w; x++ {
+			si := cells[row][x]
+			if si < 0 || si >= len(sets) {
+				continue
+			}
+			style := rtuiChartGradientStyle(sets[si], row, content.h, theme.colorMode, down)
+			r.putStyledTextClip(content.y+row, content.x+x, "█", style, content.x, content.y, content.w, content.h)
+		}
+	}
+}
+
+func (r *rtuiRenderer) drawPieChart(w *rtuiWidget, theme *rtuiTheme, content rtuiRect, sets []rtuiChartDrawSeries) {
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	type slice struct {
+		value float64
+		style rtuiStyle
+		label string
+	}
+	slices := []slice{}
+	if len(sets) > 1 {
+		for _, ds := range sets {
+			sum := 0.0
+			for _, v := range ds.values {
+				if v > 0 {
+					sum += v
+				}
+			}
+			for _, pt := range ds.points {
+				if pt.y > 0 {
+					sum += pt.y
+				}
+			}
+			if sum > 0 {
+				slices = append(slices, slice{value: sum, style: ds.style, label: ds.label})
+			}
+		}
+	} else if len(sets) == 1 {
+		ds := sets[0]
+		roles := []string{"accent", "success", "warning", "error", "marked", "focused", "selected"}
+		for i, v := range ds.values {
+			if v <= 0 {
+				continue
+			}
+			st := ds.style
+			if len(sets) == 1 && len(ds.values) > 1 {
+				st = theme.widgetStyle(w, roles[i%len(roles)])
+			}
+			slices = append(slices, slice{value: v, style: st, label: fmt.Sprintf("%d", i)})
+		}
+	}
+	total := 0.0
+	for _, s := range slices {
+		total += s.value
+	}
+	if total <= 0 {
+		return
+	}
+	cx := float64(content.x) + float64(content.w-1)/2
+	cy := float64(content.y) + float64(content.h-1)/2
+	rx := math.Min(float64(content.w)/2, float64(content.h))
+	ry := rx / 2
+	if ry < 0.5 {
+		ry = 0.5
+	}
+	if rx < 0.5 {
+		rx = 0.5
+	}
+	cumulative := make([]float64, len(slices))
+	c := 0.0
+	for i, s := range slices {
+		cumulative[i] = c
+		c += s.value
+	}
+	donut := w.chartMode == "donut"
+	for y := content.y; y < content.y+content.h; y++ {
+		for x := content.x; x < content.x+content.w; x++ {
+			nx := (float64(x) - cx) / (rx + 0.25)
+			ny := (float64(y) - cy) / (ry + 0.25)
+			r2 := nx*nx + ny*ny
+			if r2 > 1 {
+				continue
+			}
+			if donut && r2 < 0.12 {
+				continue
+			}
+			angle := math.Atan2(-ny, nx)
+			if angle < 0 {
+				angle += 2 * math.Pi
+			}
+			pos := angle / (2 * math.Pi) * total
+			si := len(slices) - 1
+			for i := range slices {
+				next := total
+				if i+1 < len(cumulative) {
+					next = cumulative[i+1]
+				} else {
+					next = total
+				}
+				if pos >= cumulative[i] && pos < next {
+					si = i
+					break
+				}
+			}
+			if si < 0 || si >= len(slices) {
+				si = len(slices) - 1
+			}
+			r.putStyledTextClip(y, x, "█", slices[si].style, content.x, content.y, content.w, content.h)
+		}
+	}
 }
 
 func rtuiChartRatio(v, min, max float64) float64 {
@@ -8153,6 +10987,20 @@ func (r *rtuiRenderer) drawBlocksChart(theme *rtuiTheme, content rtuiRect, sets 
 	}
 }
 
+func rtuiChartLabelText(v float64) string {
+	av := math.Abs(v)
+	if av >= 1000 {
+		return fmt.Sprintf("%.0f", v)
+	}
+	if av >= 100 {
+		return fmt.Sprintf("%.0f", v)
+	}
+	if av >= 10 {
+		return fmt.Sprintf("%.1f", v)
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
 func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
 	content := rtuiIntersectRect(w.contentRect(theme), clip)
 	sets := w.chartDrawSeries(theme)
@@ -8160,88 +11008,368 @@ func (r *rtuiRenderer) drawChartWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 		return
 	}
 	min, max := rtuiChartBounds(w, sets)
+	if w.chartLegend && content.h > 1 {
+		x := content.x
+		for i, ds := range sets {
+			label := ds.label
+			if label == "" {
+				label = fmt.Sprintf("Series %d", i+1)
+			}
+			if x+2 >= content.x+content.w {
+				break
+			}
+			marker := r.putStyledTextClip(content.y, x, "● ", ds.style, content.x, content.y, content.w, 1)
+			_ = marker
+			x += 2
+			labelStyle := theme.widgetStyle(w, w.styleRole)
+			if !w.enabled {
+				labelStyle = theme.widgetStyle(w, "disabled")
+			}
+			r.putStyledTextClip(content.y, x, label, labelStyle, content.x, content.y, content.w, 1)
+			x += rtuiLineDisplayWidth(label) + 2
+			if x >= content.x+content.w {
+				break
+			}
+		}
+		content.y++
+		content.h--
+	}
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	if w.chartMode == "pie" || w.chartMode == "donut" {
+		r.drawPieChart(w, theme, content, sets)
+		return
+	}
+	axisStyle := theme.widgetStyle(w, "muted")
+	if w.chartAxes && w.chartYLabel != "" && content.h > 1 {
+		r.putStyledTextClip(content.y, content.x, w.chartYLabel, axisStyle, content.x, content.y, content.w, 1)
+		content.y++
+		content.h--
+	}
+	var xLabelsRect, xTitleRect rtuiRect
+	if w.chartAxes && content.h > 1 {
+		needLabels := len(w.chartXLabels) > 0
+		needTitle := w.chartXLabel != ""
+		if needLabels && needTitle && content.h > 2 {
+			xTitleRect = rtuiRect{x: content.x, y: content.y + content.h - 1, w: content.w, h: 1}
+			content.h--
+			xLabelsRect = rtuiRect{x: content.x, y: content.y + content.h - 1, w: content.w, h: 1}
+			content.h--
+		} else if needLabels || needTitle {
+			rect := rtuiRect{x: content.x, y: content.y + content.h - 1, w: content.w, h: 1}
+			if needLabels {
+				xLabelsRect = rect
+			} else {
+				xTitleRect = rect
+			}
+			content.h--
+		}
+	}
+	plot := content
+	if w.chartAxes && plot.h > 1 {
+		labels := []string{rtuiChartLabelText(min), rtuiChartLabelText(max)}
+		labelW := 0
+		for _, s := range labels {
+			if lw := rtuiLineDisplayWidth(s); lw > labelW {
+				labelW = lw
+			}
+		}
+		if labelW < 2 {
+			labelW = 2
+		}
+		if labelW > 6 {
+			labelW = 6
+		}
+		if labelW+2 < plot.w {
+			axisX := plot.x + labelW
+			axisStyle := theme.widgetStyle(w, "muted")
+			for yy := plot.y; yy < plot.y+plot.h; yy++ {
+				r.putStyledTextClip(yy, axisX, "│", axisStyle, content.x, content.y, content.w, content.h)
+			}
+			ticks := 3
+			if plot.h >= 9 {
+				ticks = 5
+			}
+			for t := 0; t < ticks; t++ {
+				val := max - (max-min)*float64(t)/float64(ticks-1)
+				row := plot.y
+				if ticks > 1 {
+					row += (plot.h - 1) * t / (ticks - 1)
+				}
+				label := rtuiChartLabelText(val)
+				if rtuiLineDisplayWidth(label) > labelW {
+					label = rtuiEllipsisText(label, labelW)
+				}
+				if lw := rtuiLineDisplayWidth(label); lw < labelW {
+					label = strings.Repeat(" ", labelW-lw) + label
+				}
+				r.putStyledTextClip(row, content.x, label, axisStyle, content.x, content.y, content.w, content.h)
+			}
+			plot.x += labelW + 1
+			plot.w -= labelW + 1
+		}
+	}
+	if plot.w <= 0 || plot.h <= 0 {
+		return
+	}
+	if xLabelsRect.w > 0 || xTitleRect.w > 0 {
+		capX := plot.x
+		capW := plot.w
+		if capW <= 0 {
+			if xLabelsRect.w > 0 {
+				capX, capW = xLabelsRect.x, xLabelsRect.w
+			} else {
+				capX, capW = xTitleRect.x, xTitleRect.w
+			}
+		}
+		if xLabelsRect.w > 0 && len(w.chartXLabels) > 0 {
+			n := len(w.chartXLabels)
+			for i, label := range w.chartXLabels {
+				if label == "" {
+					continue
+				}
+				lw := rtuiLineDisplayWidth(label)
+				if lw > capW {
+					label = rtuiEllipsisText(label, capW)
+					lw = rtuiLineDisplayWidth(label)
+				}
+				lx := capX
+				switch {
+				case n == 1:
+					lx = capX + (capW-lw)/2
+				case i == 0:
+					lx = capX
+				case i == n-1:
+					lx = capX + capW - lw
+				default:
+					lx = capX + i*(capW-1)/(n-1) - lw/2
+				}
+				if lx < capX {
+					lx = capX
+				}
+				if lx+lw > capX+capW {
+					lx = capX + capW - lw
+				}
+				r.putStyledTextClip(xLabelsRect.y, lx, label, axisStyle, capX, xLabelsRect.y, capW, 1)
+			}
+		}
+		if xTitleRect.w > 0 && w.chartXLabel != "" {
+			title := rtuiEllipsisText(w.chartXLabel, capW)
+			tw := rtuiLineDisplayWidth(title)
+			tx := capX + (capW-tw)/2
+			r.putStyledTextClip(xTitleRect.y, tx, title, axisStyle, capX, xTitleRect.y, capW, 1)
+		}
+	}
+	if w.chartGrid {
+		gridStyle := theme.widgetStyle(w, "muted")
+		for t := 1; t < 4; t++ {
+			row := plot.y + (plot.h-1)*t/4
+			if row < plot.y || row >= plot.y+plot.h {
+				continue
+			}
+			for x := plot.x; x < plot.x+plot.w; x++ {
+				r.putStyledTextClip(row, x, "·", gridStyle, plot.x, plot.y, plot.w, plot.h)
+			}
+		}
+	}
 	down := w.direction == "ttb" || w.direction == "down"
 	switch w.chartMode {
 	case "braille":
 		placeholderStyle := theme.widgetStyle(w, w.emptyRole)
-		r.drawBrailleChart(theme, content, sets, min, max, down, w.graphBackground, placeholderStyle, w.chartResample)
-		return
-	case "blocks":
-		r.drawBlocksChart(theme, content, sets, min, max, down, w.chartResample)
-		return
-	}
-	ds := sets[0]
-	values := ds.values
-	style := ds.style
-	switch w.chartMode {
+		r.drawBrailleChart(theme, plot, sets, min, max, down, w.graphBackground, placeholderStyle, w.chartResample)
+	case "blocks", "area":
+		r.drawBlocksChart(theme, plot, sets, min, max, down, w.chartResample)
+	case "stacked":
+		r.drawStackedChart(theme, plot, sets, min, max, down)
+	case "scatter":
+		xMin, xMax := rtuiChartXBounds(w, sets)
+		for _, ds := range sets {
+			drawPoint := func(px, py float64) {
+				row := plot.y + plot.h - 1
+				if plot.h > 1 {
+					row -= int(math.Round(rtuiChartRatio(py, min, max) * float64(plot.h-1)))
+				}
+				xr := rtuiChartRatio(px, xMin, xMax)
+				x := plot.x + int(math.Round(xr*float64(plot.w-1)))
+				style := ds.style
+				if ds.gradient {
+					style = rtuiChartGradientStyle(ds, row-plot.y, plot.h, theme.colorMode, down)
+				}
+				r.putStyledTextClip(row, x, "●", style, plot.x, plot.y, plot.w, plot.h)
+			}
+			if len(ds.points) > 0 {
+				for _, pt := range ds.points {
+					drawPoint(pt.x, pt.y)
+				}
+				continue
+			}
+			n := len(ds.values)
+			for i, v := range ds.values {
+				px := float64(i)
+				if n > 1 && !w.xMinSet && !w.xMaxSet {
+					px = float64(i)
+				}
+				drawPoint(px, v)
+			}
+		}
+	case "histogram":
+		for _, ds := range sets {
+			if len(ds.values) == 0 {
+				continue
+			}
+			bins := make([]int, plot.w)
+			maxCount := 0
+			for _, v := range ds.values {
+				idx := int(rtuiChartRatio(v, min, max)*float64(plot.w-1) + 0.5)
+				if idx < 0 {
+					idx = 0
+				}
+				if idx >= len(bins) {
+					idx = len(bins) - 1
+				}
+				bins[idx]++
+				if bins[idx] > maxCount {
+					maxCount = bins[idx]
+				}
+			}
+			if maxCount <= 0 {
+				continue
+			}
+			for x, count := range bins {
+				if count == 0 {
+					continue
+				}
+				filled := int(math.Round(float64(count) / float64(maxCount) * float64(plot.h)))
+				if filled < 1 {
+					filled = 1
+				}
+				if filled > plot.h {
+					filled = plot.h
+				}
+				for k := 0; k < filled; k++ {
+					row := plot.y + plot.h - 1 - k
+					style := ds.style
+					if ds.gradient {
+						style = rtuiChartGradientStyle(ds, row-plot.y, plot.h, theme.colorMode, down)
+					}
+					r.putStyledTextClip(row, plot.x+x, "█", style, plot.x, plot.y, plot.w, plot.h)
+				}
+			}
+		}
 	case "sparkline":
 		blocks := []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
-		for i := 0; i < len(values) && i < content.w; i++ {
-			level := int(math.Round(rtuiChartRatio(values[i], min, max) * 7))
+		maxN := 0
+		for _, ds := range sets {
+			if len(ds.values) > maxN {
+				maxN = len(ds.values)
+			}
+		}
+		for i := 0; i < maxN && i < plot.w; i++ {
+			bestRatio := -1.0
+			bestStyle := sets[0].style
+			for _, ds := range sets {
+				if i >= len(ds.values) {
+					continue
+				}
+				ratio := rtuiChartRatio(ds.values[i], min, max)
+				if ratio > bestRatio {
+					bestRatio = ratio
+					bestStyle = ds.style
+				}
+			}
+			if bestRatio < 0 {
+				continue
+			}
+			level := int(math.Round(bestRatio * 7))
 			if level < 0 {
 				level = 0
 			}
 			if level > 7 {
 				level = 7
 			}
-			r.putStyledTextClip(content.y, content.x+i, string(blocks[level]), style, content.x, content.y, content.w, content.h)
+			r.putStyledTextClip(plot.y, plot.x+i, string(blocks[level]), bestStyle, plot.x, plot.y, plot.w, plot.h)
 		}
 	case "line":
-		n := len(values)
-		if n > content.w {
-			n = content.w
-		}
-		if n <= 0 {
-			return
-		}
-		for i := 0; i < n; i++ {
-			level := rtuiChartRatio(values[i], min, max)
-			row := content.y + content.h - 1
-			if content.h > 1 {
-				row -= int(math.Round(level * float64(content.h-1)))
+		for _, ds := range sets {
+			n := len(ds.values)
+			if n > plot.w {
+				n = plot.w
 			}
-			col := content.x
-			if n > 1 {
-				col = content.x + i*(content.w-1)/(n-1)
+			if n <= 0 {
+				continue
 			}
-			r.putStyledTextClip(row, col, "•", style, content.x, content.y, content.w, content.h)
+			for i := 0; i < n; i++ {
+				level := rtuiChartRatio(ds.values[i], min, max)
+				row := plot.y + plot.h - 1
+				if plot.h > 1 {
+					row -= int(math.Round(level * float64(plot.h-1)))
+				}
+				col := plot.x
+				if n > 1 {
+					col = plot.x + i*(plot.w-1)/(n-1)
+				}
+				r.putStyledTextClip(row, col, "•", ds.style, plot.x, plot.y, plot.w, plot.h)
+			}
 		}
 	default:
-		n := len(values)
-		if n > content.w {
-			n = content.w
-		}
-		if n <= 0 {
-			return
-		}
-		barW := content.w / n
-		if barW < 1 {
-			barW = 1
-		}
-		for i := 0; i < n; i++ {
-			v := values[i]
-			if v < min {
-				v = min
+		for _, ds := range sets {
+			n := len(ds.values)
+			if n > plot.w {
+				n = plot.w
 			}
-			filled := int(math.Round(rtuiChartRatio(v, min, max) * float64(content.h)))
-			if filled < 0 {
-				filled = 0
+			if n <= 0 {
+				continue
 			}
-			if filled > content.h {
-				filled = content.h
+			barW := plot.w / n
+			if barW < 1 {
+				barW = 1
 			}
-			x := content.x + i*barW
-			for k := 0; k < barW && x+k < content.x+content.w; k++ {
-				if down {
-					for row := 0; row < filled; row++ {
-						r.putStyledTextClip(content.y+row, x+k, "█", style, x+k, content.y+row, 1, 1)
-					}
-				} else {
-					for row := content.h - filled; row < content.h; row++ {
-						r.putStyledTextClip(content.y+row, x+k, "█", style, x+k, content.y+row, 1, 1)
+			for i := 0; i < n; i++ {
+				v := ds.values[i]
+				if v < min {
+					v = min
+				}
+				filled := int(math.Round(rtuiChartRatio(v, min, max) * float64(plot.h)))
+				if filled < 0 {
+					filled = 0
+				}
+				if filled > plot.h {
+					filled = plot.h
+				}
+				x := plot.x + i*barW
+				for k := 0; k < barW && x+k < plot.x+plot.w; k++ {
+					if down {
+						for row := 0; row < filled; row++ {
+							r.putStyledTextClip(plot.y+row, x+k, "█", ds.style, x+k, plot.y+row, 1, 1)
+						}
+					} else {
+						for row := plot.h - filled; row < plot.h; row++ {
+							r.putStyledTextClip(plot.y+row, x+k, "█", ds.style, x+k, plot.y+row, 1, 1)
+						}
 					}
 				}
 			}
+		}
+	}
+	for _, th := range w.chartThresholds {
+		ratio := rtuiChartRatio(th.value, min, max)
+		row := plot.y + plot.h - 1
+		if plot.h > 1 {
+			row -= int(math.Round(ratio * float64(plot.h-1)))
+		}
+		style := theme.widgetStyle(w, th.role)
+		for x := plot.x; x < plot.x+plot.w; x++ {
+			r.putStyledTextClip(row, x, "─", style, plot.x, plot.y, plot.w, plot.h)
+		}
+		if th.label != "" {
+			label := rtuiEllipsisText(th.label, plot.w)
+			lw := rtuiLineDisplayWidth(label)
+			lx := plot.x + plot.w - lw
+			if lx < plot.x {
+				lx = plot.x
+			}
+			r.putStyledTextClip(row, lx, label, style, plot.x, plot.y, plot.w, plot.h)
 		}
 	}
 }

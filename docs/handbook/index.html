@@ -251,6 +251,10 @@ Standard Library Categories</a></p>
 Example Script</a></p>
 <p>F. <a href="#appendix-f-c-library-imports-ffi">Appendix F - C Library
 Imports (FFI)</a></p>
+<p>G. <a href="#appendix-g-rtui-tutorial">Appendix G - RTUI
+Tutorial</a></p>
+<p>H. <a href="#appendix-h-rtui-reference">Appendix H - RTUI
+Reference</a></p>
 <div style="page-break-after: always;">
 
 </div>
@@ -3099,775 +3103,104 @@ tui_screen(1)  # Switch to secondary screen</code></pre>
 position (Row, Col), size (Width, Height), content (Content, Data), and
 styling (Border, colours)</p>
 <h3 id="retained-mode-tui-rtui">38.15 Retained-Mode TUI (RTUI)</h3>
-<p>RTUI provides an owned terminal session, retained cell-buffer
-renderer, widget tree with layout, progress bars, interactive controls,
-and a validated theme layer. Its functions live in the <code>rt</code>
-category namespace with short category-local names; they are not flat
-global functions or <code>std::</code> functions.</p>
-<p>Use qualified names in help and discovery: <code>help rt::open</code>
-shows one function, <code>help rt</code> lists the RTUI category, and
-<code>funcs("rt")</code> searches the category and qualified names. A
-bare name shared with a flat function (for example
-<code>help remove</code>) lists every matching candidate.
-<code>func_categories()</code> includes namespace categories such as
-<code>rt</code>, with each category mapped to its sorted bare local
-function names; the returned category lists can be indexed normally, for
-example <code>func_categories()["rt"]</code>.
-<code>func_inputs()</code>, <code>func_outputs()</code>, and
-<code>func_descriptions()</code> remain flat, while
-<code>func_namespace_metadata()</code> returns category-scoped maps with
-<code>category</code>, <code>name</code>, <code>qualified</code>,
-<code>in</code>, <code>out</code>, and <code>action</code> for tools and
-documentation generation.</p>
+<p>RTUI is Za’s retained-mode terminal interface toolkit. Instead of
+writing escape sequences or redrawing the screen by hand, you create
+widgets, attach them to a widget tree, update their options, and let
+RTUI handle layout, focus, rendering, events, and terminal cleanup. It
+is suited to interactive dashboards, monitors, editors, and other
+full-screen terminal tools.</p>
+<p>RTUI functions live in the <code>rt::</code> namespace and are called
+as <code>rt::open()</code>, <code>rt::create(...)</code>, and so on.
+They are not flat global functions. Use <code>help rt::open</code>,
+<code>help rt</code> or <code>funcs("rt")</code> to explore the API.</p>
+<p>RTUI owns the alternate screen, mouse reporting, raw keyboard input,
+and cursor visibility while a session is open. Do not mix
+<code>println</code>, logging, or blocking input/TUI calls into an
+active RTUI session. RTUI requires an interactive terminal; it works on
+Unix-like terminals and on Windows consoles with virtual-terminal
+support.</p>
+<h4 id="a-minimal-session">A minimal session</h4>
 <pre class="za"><code>rt::open()
 try
-    rt::theme_set(map(
-        .styles: map(.brand: map(.fg: rt::color_rgb(120, 200, 255), .bold: true)),
-        .formats: map(.progress_percent: &quot;{value}/{max} ({percent}%)&quot;)
-    ))
     panel = rt::create(&quot;panel&quot;)
     rt::set(panel, map(
-        .x: 2, .y: 2, .width: 40, .height: 8,
+        .x: 2, .y: 1, .width: 40, .height: 6,
         .layout: &quot;vertical&quot;, .padding: 1, .spacing: 1,
-        .border: &quot;default&quot;, .title: &quot;Status&quot;
+        .title: &quot;Hello RTUI&quot;
     ))
     rt::add(0, panel)
 
     label = rt::create(&quot;label&quot;)
-    rt::set(label, map(.text: &quot;Wide glyph: 界  combining: e\u0301&quot;, .style_role: &quot;brand&quot;))
+    rt::set(label, map(.text: &quot;Press q to quit&quot;))
     rt::add(panel, label)
 
-    progress = rt::create(&quot;progress&quot;)
-    rt::set(progress, map(.value: 42, .min: 0, .max: 100, .expand: true))
-    rt::add(panel, progress)
-
     rt::render()
+    quit = false
+    while not quit
+        ev = rt::poll(200)
+        continue if ev == nil
+        if ev[&quot;type&quot;] == &quot;key&quot; and ev[&quot;key&quot;] == &quot;char&quot; and ev[&quot;ch&quot;] == &quot;q&quot;
+            quit = true
+        endif
+    endwhile
 catch err
-    rt::close()
+    try
+        rt::close()
+    catch cerr
+    endtry
     throw err
 endtry
 rt::close()</code></pre>
-<h4 id="session-and-renderer-functions">Session and renderer
-functions</h4>
-<table>
-<colgroup>
-<col style="width: 50%" />
-<col style="width: 50%" />
-</colgroup>
-<thead>
-<tr>
-<th>Function</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>rt::open()</code></td>
-<td>Enter raw mode, alternate screen, and hide cursor; one session
-only</td>
-</tr>
-<tr>
-<td><code>rt::close()</code></td>
-<td>Restore terminal state; idempotent</td>
-</tr>
-<tr>
-<td><code>rt::size()</code></td>
-<td>Return <code>[columns, rows]</code>, refreshing on terminal
-resize</td>
-</tr>
-<tr>
-<td><code>rt::clear()</code></td>
-<td>Clear the desired cell buffer</td>
-</tr>
-<tr>
-<td><code>rt::put(row, col, text)</code></td>
-<td>Place sanitized text at 1-based row/column (manual renderer
-mode)</td>
-</tr>
-<tr>
-<td><code>rt::render()</code></td>
-<td>Compose widgets when active, otherwise emit changed manual
-cells</td>
-</tr>
-<tr>
-<td><code>rt::invalidate()</code></td>
-<td>Force a full redraw on next render</td>
-</tr>
-</tbody>
-</table>
-<h4 id="theme-and-color-functions">Theme and color functions</h4>
-<table>
-<colgroup>
-<col style="width: 50%" />
-<col style="width: 50%" />
-</colgroup>
-<thead>
-<tr>
-<th>Function</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>rt::color_rgb(r, g, b)</code></td>
-<td>Pack an RGB color (<code>0..255</code> components)</td>
-</tr>
-<tr>
-<td><code>rt::color_index(index)</code></td>
-<td>Pack an indexed color (<code>0..255</code>)</td>
-</tr>
-<tr>
-<td><code>rt::theme_default()</code></td>
-<td>Restore the built-in default theme</td>
-</tr>
-<tr>
-<td><code>rt::theme_set(theme_map)</code></td>
-<td>Validate and apply a partial or complete theme over defaults</td>
-</tr>
-<tr>
-<td><code>rt::theme_get()</code></td>
-<td>Return the active normalized theme map</td>
-</tr>
-</tbody>
-</table>
-<p>Theme maps accept these optional sections:</p>
+<p>The <code>try</code>/<code>catch</code> block guarantees that
+<code>rt::close()</code> restores the terminal even when your
+application fails. <code>rt::close()</code> is idempotent.</p>
+<h4 id="core-ideas">Core ideas</h4>
 <ul>
-<li><code>styles</code> (alias <code>colors</code>): semantic roles
-mapped to <code>fg</code>/<code>bg</code> packed colors and boolean
-attributes <code>bold</code>, <code>dim</code>, <code>italic</code>,
-<code>underline</code>, <code>blink</code>, <code>reverse</code>,
-<code>hidden</code>, and <code>crossed</code>. Default roles include
-<code>base</code>, <code>muted</code>, <code>accent</code>,
-<code>success</code>, <code>warning</code>, <code>error</code>,
-<code>panel</code>, <code>panel_border</code>, <code>panel_title</code>,
-<code>focused</code>, <code>selected</code>, <code>input</code>,
-<code>cursor</code>, <code>button</code>, <code>button_focus</code>,
-<code>status</code>, <code>disabled</code>, <code>progress_fill</code>,
-<code>progress_empty</code>, and <code>progress_label</code>. Roles are
-layered over <code>base</code>: when a role omits <code>fg</code> or
-<code>bg</code>, the corresponding base color is inherited (set
-<code>base</code> colors to theme the default text and background);
-explicit role colors and per-widget <code>.fg</code>/<code>.bg</code>
-overrides win. Providing explicit <code>fg</code>/<code>bg</code> in a
-role style clears any inherited <code>reverse</code> attribute unless
-<code>reverse</code> is also specified (so colored
-cursors/selection/focus bars do not silently invert), and
-<code>rt::theme_from_tui</code> clears the default reverse attributes
-when converting explicit TUI highlight/selection colors.
-<code>focused</code> styles the current keyboard cursor row/item when a
-table, tree, list/radio group, dropdown, file/fuzzy selector, command
-palette, or deepest open menubar row has focus; <code>selected</code>
-styles persistent highlighted rows/items when the widget does not have
-focus, selected tabs, and highlighted parent rows in an open menubar
-path. <code>cursor</code> styles the text insertion caret separately
-from text selections, which use <code>selected</code>. The default theme
-gives <code>focused</code>, <code>selected</code>, and
-<code>cursor</code> distinct colors.</li>
-<li><code>border_styles</code>: named border glyph sets using keys
-<code>tl</code>, <code>tr</code>, <code>bl</code>, <code>br</code>,
-<code>tm</code>, <code>bm</code>, <code>lm</code>, <code>rm</code>,
-<code>iv</code>, and <code>ih</code>; a value can also be an existing
-style name alias. Every glyph must be one printable single-cell
-glyph.</li>
-<li><code>borders</code>: widget/role to border-style names used when
-<code>border</code> is <code>default</code> (built-ins include
-<code>panel</code>, <code>modal</code>, <code>focused</code>, and
-<code>default</code>). Built-in border styles are <code>single</code>,
-<code>rounded</code>, <code>double</code>, <code>heavy</code>,
-<code>dashed</code>, <code>ascii</code>, and <code>none</code>.</li>
-<li><code>glyphs</code>: flat named UI glyphs such as
-<code>selection</code>, <code>cursor</code>,
-<code>checkbox_checked</code>, <code>arrow_up</code>,
-<code>divider_h</code>, and <code>tree_branch</code>, plus nested
-<code>progress_h</code> and <code>progress_v</code> sets with
-<code>filled</code>, <code>partial</code>, <code>empty</code>, and
-<code>head</code>.</li>
-<li><code>formats</code>: progress templates such as
-<code>progress_percent</code>, <code>progress_count</code>,
-<code>progress_both</code>, and <code>progress_none</code>. Placeholders
-are <code>{percent}</code>, <code>{value}</code>, <code>{max}</code>,
-<code>{remaining}</code>, and <code>{width}</code>.</li>
-<li><code>color_mode</code>: <code>auto</code>, <code>truecolor</code>,
-<code>256</code>, <code>16</code>, <code>mono</code>, or output color
-quantization applied to theme/widget styles.</li>
+<li><strong>Session:</strong> <code>rt::open()</code> starts the
+terminal session; <code>rt::poll()</code> waits for input and returns
+event maps; <code>rt::render()</code> forces an explicit redraw. Widget
+updates and <code>rt::poll()</code> redraw changed cells
+incrementally.</li>
+<li><strong>Widget tree:</strong> <code>rt::create(type)</code> returns
+a handle, <code>rt::set(handle, opts)</code> updates it, and
+<code>rt::add(parent, child)</code> attaches it. Handle <code>0</code>
+is the root widget. <code>rt::get(handle)</code> inspects normalized
+options and allocated geometry; <code>rt::remove(handle)</code> destroys
+a subtree.</li>
+<li><strong>Layout:</strong> the root uses absolute placement by
+default, while panels and containers stack children vertically. Use
+<code>horizontal</code>, <code>grid</code>, <code>dock</code>,
+<code>panel_area</code>, <code>split_pane</code>, <code>splitter</code>,
+or <code>scroll_view</code> for other layouts, plus <code>flex</code>,
+<code>width_pct</code>, <code>min_*</code>/<code>max_*</code>,
+<code>padding</code>, and <code>spacing</code>.</li>
+<li><strong>Events:</strong> <code>Tab</code>/<code>Shift-Tab</code>
+move focus; arrows and Enter/Space operate the focused widget; mouse
+presses and wheel events are routed automatically. Widgets emit events
+such as <code>select</code>, <code>change</code>, <code>activate</code>,
+<code>submit</code>, <code>toggle</code>, <code>scroll</code>,
+<code>resize</code>, and drag/move events.</li>
+<li><strong>Themes:</strong> semantic theme roles (<code>accent</code>,
+<code>selected</code>, <code>focused</code>, <code>panel</code>,
+<code>tooltip</code>, etc.) style widgets. Color options accept packed
+colors, named colors, and <code>#rgb</code>/<code>#rrggbb</code>
+strings.</li>
+<li><strong>Advanced interaction:</strong> RTUI includes tooltips,
+double-click activation, modal overlays, panel
+resizing/reordering/floating, drag-and-drop with typed payloads and
+filters, scrollbar dragging, effects, and asynchronous widget
+updates.</li>
 </ul>
-<p>Theme validation rejects unknown sections/keys, malformed or
-out-of-range colors, control-character glyphs/formats, non-single-cell
-border/bar glyphs, unknown border references, and unknown format
-placeholders. Failed updates leave the active theme unchanged.</p>
-<h4 id="widget-functions">Widget functions</h4>
-<table>
-<colgroup>
-<col style="width: 50%" />
-<col style="width: 50%" />
-</colgroup>
-<thead>
-<tr>
-<th>Function</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>rt::create(type)</code></td>
-<td>Create a widget: <code>label</code>, <code>panel</code>,
-<code>container</code>, <code>spacer</code>, <code>progress</code>,
-<code>button</code>, <code>checkbox</code>, <code>radio_group</code>,
-<code>select_list</code>, <code>input</code>, <code>status_bar</code>,
-<code>text_area</code>, <code>table</code>, <code>menu</code>,
-<code>dropdown</code>, <code>menubar</code> (alias
-<code>menu_bar</code>), <code>log_view</code>, <code>scroll_view</code>,
-<code>tabs</code>, <code>split_pane</code>, <code>modal</code>,
-<code>tree</code>, <code>grid</code>, <code>dock</code>,
-<code>file_selector</code>, <code>fuzzy_selector</code>,
-<code>command_palette</code>, <code>chart</code>, or
-<code>markdown</code>; returns handle</td>
-</tr>
-<tr>
-<td><code>rt::from_md(markdown)</code></td>
-<td>Create a scrollable <code>markdown</code> widget from Markdown text
-and return its handle</td>
-</tr>
-<tr>
-<td><code>rt::set(handle, options)</code></td>
-<td>Validate and merge widget options; handle <code>0</code> is the
-root</td>
-</tr>
-<tr>
-<td><code>rt::get(handle)</code></td>
-<td>Return normalized options plus last computed allocation
-geometry</td>
-</tr>
-<tr>
-<td><code>rt::add(parent, child)</code></td>
-<td>Attach a widget under root <code>0</code> or another widget; cycles
-are rejected</td>
-</tr>
-<tr>
-<td><code>rt::remove(handle)</code></td>
-<td>Detach and destroy a widget and its descendant subtree</td>
-</tr>
-<tr>
-<td><code>rt::append(handle, value)</code></td>
-<td>Append an item to list-like widgets (<code>items</code>), append a
-row to a table, append text to an input/text area, or append a line to a
-log viewer</td>
-</tr>
-</tbody>
-</table>
-<p>Widget options include absolute placement (<code>x</code>,
-<code>y</code>, <code>width</code>, <code>height</code>), minimum sizes
-(<code>min_width</code>, <code>min_height</code>), layout
-(<code>absolute</code>, <code>vertical</code>, <code>horizontal</code>,
-<code>grid</code>, <code>dock</code>), <code>padding</code> (integer or
-<code>top</code>/<code>right</code>/<code>bottom</code>/<code>left</code>
-map), <code>spacing</code>, <code>expand</code>, <code>align</code>
-(<code>left</code>/<code>center</code>/<code>right</code>),
-<code>valign</code>
-(<code>top</code>/<code>middle</code>/<code>bottom</code>),
-<code>hidden</code>, <code>enabled</code>, <code>focusable</code>,
-<code>border</code> (boolean, <code>default</code>, <code>none</code>,
-or theme border style name), <code>title</code>, <code>text</code>,
-<code>value</code>/<code>min</code>/<code>max</code>,
-<code>checked</code>, <code>items</code>, <code>selected</code>,
-<code>placeholder</code>, <code>detail</code>, <code>max_length</code>,
-<code>cursor</code>, <code>scroll</code>, <code>scroll_x</code>,
-<code>open</code>, <code>follow</code>, <code>headers</code>,
-<code>rows</code>, <code>ratio</code>, <code>columns</code>,
-<code>dock</code>, <code>path</code>, <code>values</code>,
-<code>series</code>, <code>gradient</code>, <code>gradient_roles</code>,
-<code>chart</code>, <code>resample</code>,
-<code>graph_background</code>, <code>sortable</code>,
-<code>sort_column</code>, <code>sort_desc</code>, <code>tree</code>,
-<code>tree_column</code>, <code>tree_role</code>,
-<code>orientation</code>
-(<code>horizontal</code>/<code>vertical</code>), <code>direction</code>
-(<code>ltr</code>/<code>rtl</code>/<code>btt</code>/<code>ttb</code>,
-with <code>up</code>/<code>down</code> aliases), <code>format</code>
-(<code>percent</code>, <code>count</code>, <code>both</code>,
-<code>none</code>, or a validated template), and style selectors
-<code>style_role</code>, <code>border_role</code>,
-<code>title_role</code>, <code>fill_role</code>,
-<code>empty_role</code>, <code>label_role</code>,
-<code>tree_role</code>, plus direct <code>fg</code>/<code>bg</code> and
-attribute overrides (<code>hidden_attr</code> selects the hidden text
-attribute). Containers and panels default to vertical layout, the root
-defaults to absolute layout, and panels draw a border by default.</p>
-<p>Interactive widget kinds are <code>button</code>,
-<code>checkbox</code>, <code>radio_group</code> (alias
-<code>radio</code>), <code>select_list</code> (aliases
-<code>select</code>, <code>list</code>), <code>input</code> (alias
-<code>text_input</code>), <code>text_area</code> (aliases
-<code>textarea</code>, <code>multiline</code>), <code>table</code>,
-<code>menu</code>, <code>dropdown</code>, <code>log_view</code> (alias
-<code>log</code>), <code>markdown</code>, <code>scroll_view</code>
-(alias <code>scroll</code>), <code>tabs</code> (alias <code>tab</code>),
-<code>tree</code>, and <code>split_pane</code> (alias
-<code>split</code>) containers. They are focusable by default (except
-containers where noted) and support <code>checked</code> (boolean),
-<code>items</code> (array), and <code>selected</code> (zero-based index)
-options. <code>rt::get()</code> includes these values plus
-<code>focused</code>, <code>allocated_x</code>,
-<code>allocated_y</code>, <code>allocated_width</code>, and
-<code>allocated_height</code>.</p>
-<h4 id="text-entry-and-status-widgets">Text entry and status
-widgets</h4>
-<ul>
-<li><code>input</code>: single-line editing with <code>text</code>,
-<code>placeholder</code>, <code>max_length</code>, <code>cursor</code>,
-and <code>selected</code> options. Left/Right/Home/End move the cursor
-over grapheme clusters (a base glyph plus combining marks, variation
-selectors, emoji modifiers, keycap suffixes, ZWJ sequences, or
-regional-indicator flag pairs); Shift+Left/Right extends a selection by
-cluster (Ctrl-A selects all); Backspace/Delete delete the selection or
-adjacent cluster; printable characters and bracketed paste insert text
-(single-line sanitized); Enter emits <code>submit</code>.</li>
-<li><code>text_area</code>: simple multiline edit box with the same
-selection/deletion/ paste behavior plus Enter inserting a newline,
-Up/Down preserving display column and grapheme boundaries across lines
-(including wide/emoji clusters), Home/End per line, and PageUp/PageDown.
-It keeps the cursor visible by scrolling vertically
-(<code>scroll</code>) and horizontally (<code>scroll_x</code>, in
-display columns) as needed. Ctrl-S emits <code>submit</code> with the
-current text and Escape emits <code>cancel</code> with the current text;
-<code>change</code>/<code>cursor</code> events continue to report edits
-and cursor movement. Applications decide what save/cancel mean.</li>
-<li><code>status_bar</code> (alias <code>status</code>): fills content
-with the <code>status</code> style and draws <code>text</code> left and
-optional <code>detail</code> right.</li>
-<li>Editing changes emit <code>change</code> with <code>widget</code>,
-<code>value</code>/<code>text</code>, and <code>cursor</code>;
-cursor-only moves emit <code>cursor</code> (including
-<code>selection_start</code>, and <code>row</code>/<code>col</code> for
-<code>text_area</code>); Enter on <code>input</code> emits
-<code>submit</code>.</li>
-</ul>
-<h4 id="advanced-widgets">Advanced widgets</h4>
-<ul>
-<li><code>table</code>: <code>headers</code> and <code>rows</code>
-arrays, column-aligned rendering, <code>selected</code> row navigation
-with Up/Down/Home/End/PageUp/PageDown, Enter activation, mouse row
-selection, mouse-wheel scrolling, and a scrollbar when rows exceed the
-visible height. Setting <code>sortable</code> makes header clicks emit
-<code>sort</code> events (<code>widget</code>, <code>column</code>,
-<code>descending</code>, <code>label</code>);
-<code>sort_column</code>/<code>sort_desc</code> select the displayed
-sort indicator (<code>▲</code>/<code>▼</code>). Setting
-<code>tree</code> enables hierarchical rows: a row map accepts
-<code>cells</code>, optional <code>children</code>,
-<code>expanded</code> (default <code>true</code>), <code>id</code>,
-<code>style_role</code>, and <code>cell_styles</code> (per-cell theme
-role names), while array rows remain leaves. <code>tree_column</code>
-chooses the cell that receives connector prefixes (default
-<code>0</code>) and <code>tree_role</code> styles them. Tree rendering
-draws <code>│</code>, <code>├─</code>, and <code>└─</code> connectors
-while keeping fixed columns aligned; nodes start expanded, Left/Right
-and Enter/Space (or clicking the prefix) collapse/expand branches and
-emit <code>toggle</code> events with <code>widget</code>,
-<code>index</code>, <code>expanded</code>, and optional <code>id</code>,
-and selection events include <code>id</code> when present. Tree-aware
-wheel scrolling, scrollbar sizing, and sort-header clicks follow the
-visible row count.</li>
-<li><code>menu</code>: vertical selectable menu with arrow/Home/End/Page
-navigation, Enter activation, and mouse selection. <code>dropdown</code>
-displays the selected item with an arrow; Enter/Space or click opens it,
-arrows change selection, and Enter/Space or row click commits and
-closes.</li>
-<li><code>menubar</code> (alias <code>menu_bar</code>): horizontal menu
-bar with opaque dropdown popups, nested submenus, separators, disabled
-entries, checkmarks, shortcut display text, and commands.
-<code>items</code> is an array of top-level menu maps
-(<code>label</code>, <code>items</code>); leaf items accept
-<code>label</code>, <code>command</code>/<code>value</code>,
-<code>shortcut</code>, <code>enabled</code>, <code>checked</code>,
-<code>separator</code>, and nested <code>items</code>. Prefix a label
-character with <code>&amp;</code> to define a mnemonic accelerator
-(<code>&amp;File</code> displays <code>File</code>, activates with
-Alt+F, and underlines the mnemonic glyph); <code>&amp;&amp;</code>
-displays a literal <code>&amp;</code>; an explicit
-<code>.mnemonic</code> string overrides the label marker. Matching is
-case-insensitive and works for UTF-8 labels. Alt+key activates the
-matching top-level menu globally (even while an input or another widget
-is focused, unless blocked by a modal), moves focus to the menubar, and
-opens/switches/toggles that menu; ESC+key, xterm modifyOtherKeys, and
-kitty keyboard Alt encodings are accepted. F10 opens the
-focused/selected top-level menu from anywhere and closes it when
-toggled. Focused menubar uses Left/Right to choose a top-level menu and
-Down/Enter/Space to open it. While open: Up/Down/Home/End/Page keys
-navigate (skipping disabled entries and separators), Enter/Space
-activates or opens submenus, Right opens submenus or moves to the next
-top-level menu, Left closes a submenu or moves to the previous top-level
-menu, item mnemonic characters activate/open their item immediately,
-other typed letters select matching items by prefix, Escape closes one
-level at a time, and Tab closes the popup. Mouse clicks open/switch
-top-level menus, activate items, or dismiss on an outside click. Popups
-are clipped/positioned within the terminal, drawn after normal widgets,
-and scroll when long. Events: <code>open</code> (<code>widget</code>,
-<code>index</code>, <code>label</code>, <code>path</code>,
-<code>indices</code>), <code>select</code> (<code>widget</code>,
-<code>index</code>, <code>selected</code>, <code>value</code>,
-<code>path</code>, <code>indices</code>), <code>close</code>
-(<code>widget</code>, <code>reason</code>, <code>path</code>,
-<code>indices</code>), and <code>activate</code> (<code>widget</code>,
-<code>label</code>, <code>command</code>/<code>value</code>, optional
-<code>shortcut</code>, <code>checked</code>, <code>path</code>,
-<code>indices</code>).</li>
-<li><code>log_view</code>: <code>items</code> rendered as log lines;
-follows the tail by default (<code>follow</code> true), with
-Up/Down/PageUp/PageDown/Home/End and wheel scrolling.</li>
-<li><code>markdown</code>: renders Markdown text using RTUI theme roles
-with word wrapping. Supports headings, paragraphs,
-bold/italic/strikethrough, inline code, links/images, bullet and ordered
-lists, blockquotes, fenced code blocks, and horizontal rules.
-Up/Down/PageUp/PageDown/Home/End and mouse wheel scroll the rendered
-content; <code>rt::from_md(markdown)</code> is a convenience that
-creates and populates this widget. Legacy <code>md2ansi()</code> and
-RTUI markdown share the same parser with separate output backends.</li>
-<li><code>scroll_view</code>: vertically lays out children in a
-scrollable viewport with <code>scroll</code>/<code>scroll_max</code>,
-wheel/PageUp/PageDown/Home/End scrolling, and a scrollbar using
-<code>scrollbar_track</code>/<code>scrollbar_thumb</code> glyphs.</li>
-<li><code>tabs</code>: <code>items</code> tab labels (or child titles)
-with child pages; only the selected page is laid out/focused/rendered.
-Left/Right/Home/End and header clicks change tabs and emit
-<code>select</code>.</li>
-<li><code>split_pane</code>: splits content between the first two
-children using <code>orientation</code> (<code>horizontal</code> =
-side-by-side, <code>vertical</code> = stacked) and <code>ratio</code>
-(0..1), drawing a divider glyph.</li>
-<li><code>tree</code>: nested <code>items</code> maps
-(<code>text</code>, optional <code>expanded</code>, recursive
-<code>children</code>) or string leaves; Up/Down/Home/End select visible
-nodes, Left/Right and Enter/Space expand/collapse branches, and clicks
-select. Branch expansion emits <code>toggle</code>; selection emits
-<code>select</code> with <code>text</code>, <code>value</code>,
-<code>index</code>, and <code>depth</code>.</li>
-<li><code>modal</code> (alias <code>dialog</code>): panel-like overlay
-that restricts focus to its descendant widgets (plus itself if
-focusable). Adding/showing a modal saves the previous focus and moves
-focus inside; removing/hiding it restores the saved focus when still
-eligible. It uses the <code>modal</code> border role and title
-styling.</li>
-</ul>
-<h4 id="input-event-focus-and-async-functions">Input, event, focus, and
-async functions</h4>
-<table>
-<colgroup>
-<col style="width: 50%" />
-<col style="width: 50%" />
-</colgroup>
-<thead>
-<tr>
-<th>Function</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>rt::poll([timeout_ms])</code></td>
-<td>Process queued updates/render changes, then return the next event
-map or <code>nil</code>. <code>0</code> is nonblocking; positive values
-wait that many milliseconds; negative values wait until an event, close,
-or task cancellation. Only one task may poll a session at a time; a
-concurrent poll returns an error immediately</td>
-</tr>
-<tr>
-<td><code>rt::focus(handle)</code></td>
-<td>Assign keyboard focus to an eligible widget (or clear it with a
-negative handle); returns <code>true</code> on success and queues a
-<code>focus</code> event when changed</td>
-</tr>
-<tr>
-<td><code>rt::focused()</code></td>
-<td>Return the focused widget handle, or <code>-1</code> when none is
-focused</td>
-</tr>
-<tr>
-<td><code>rt::post(event_map[, timeout_ms])</code></td>
-<td>Enqueue an application event map (requiring a non-empty string
-<code>type</code>) on the bounded reliable event queue</td>
-</tr>
-<tr>
-<td><code>rt::submit(handle, options[, timeout_ms])</code></td>
-<td>Enqueue a widget state update from foreground or background tasks.
-Updates for the same handle coalesce; <code>0</code> is nonblocking,
-positive waits up to the timeout, negative waits until
-space/close/cancel</td>
-</tr>
-<tr>
-<td><code>rt::theme_from_tui(tui_style_map[, base_theme_map])</code></td>
-<td>Convert a TUI style map (<code>bg</code>, <code>fg</code>,
-<code>hi_bg</code>, <code>hi_fg</code>, <code>select_bg</code>,
-<code>select_fg</code>, <code>border</code> glyphs/colors) into a
-validated RTUI theme map suitable for <code>rt::theme_set</code></td>
-</tr>
-<tr>
-<td><code>rt::suspend()</code></td>
-<td>Leave raw mode, alternate screen, mouse, and cursor hidden state for
-running an external interactive command; marks the session
-suspended</td>
-</tr>
-<tr>
-<td><code>rt::resume()</code></td>
-<td>Re-enter the RTUI terminal state after <code>rt::suspend</code>,
-invalidates buffers, and redraws</td>
-</tr>
-</tbody>
-</table>
-<p>Interactive widgets use the theme’s focus, selected, button, and
-disabled styles. Mouse reporting is enabled automatically when an RTUI
-session opens and disabled on close, suspend, and emergency restore.
-<code>Tab</code>/<code>Shift-Tab</code> move focus among visible,
-enabled, focusable widgets; arrow keys navigate lists/radio groups;
-<code>Home</code>/<code>End</code>/<code>PageUp</code>/<code>PageDown</code>
-navigate lists; <code>Enter</code> and space activate buttons/checkboxes
-or activate the current list selection. Mouse presses focus and
-activate/toggle/select the hit widget; wheel events move list selection.
-Selection changes produce <code>select</code> events, checkbox toggles
-produce <code>change</code>, buttons and Enter produce
-<code>activate</code>, and focus changes produce <code>focus</code>
-events.</p>
-<p>Event maps use <code>type</code> plus fields:</p>
-<ul>
-<li><code>key</code>: <code>key</code> (<code>char</code>,
-<code>enter</code>, <code>tab</code>, <code>shift_tab</code>, arrows,
-<code>home</code>, <code>end</code>, <code>page_up</code>,
-<code>page_down</code>, <code>backspace</code>, <code>escape</code>,
-<code>ctrl_c</code>, etc.), <code>code</code>, and for printable input
-<code>ch</code>, plus boolean <code>shift</code>, <code>alt</code>,
-<code>ctrl</code>.</li>
-<li><code>mouse</code>: <code>action</code> (<code>press</code>,
-<code>release</code>, <code>move</code>, <code>wheel_up</code>,
-<code>wheel_down</code>), <code>button</code>, one-based
-<code>row</code>/<code>col</code>, and modifiers.</li>
-<li><code>paste</code>: <code>text</code>.</li>
-<li><code>focus</code>: <code>widget</code>,
-<code>old_widget</code>.</li>
-<li><code>activate</code>: <code>widget</code>, and for list widgets
-<code>index</code>/<code>selected</code>/<code>value</code>.</li>
-<li><code>change</code>: <code>widget</code>, and for checkboxes
-<code>checked</code>/<code>value</code>; for input/text areas
-<code>value</code>/<code>text</code> and <code>cursor</code>.</li>
-<li><code>cursor</code>: <code>widget</code>, <code>cursor</code>,
-optional <code>selection_start</code>, and for <code>text_area</code>
-<code>row</code>/<code>col</code>.</li>
-<li><code>submit</code>: <code>widget</code>,
-<code>value</code>/<code>text</code>.</li>
-<li><code>cancel</code>: <code>widget</code>,
-<code>value</code>/<code>text</code> (emitted by <code>text_area</code>
-on Escape).</li>
-<li><code>select</code>: <code>widget</code>, <code>index</code>,
-<code>selected</code>, <code>value</code>; tree selections also carry
-<code>text</code> and <code>depth</code>.</li>
-<li><code>toggle</code>: <code>widget</code>,
-<code>index</code>/<code>selected</code>, <code>expanded</code>,
-<code>text</code>/<code>value</code>.</li>
-<li><code>open</code>/<code>close</code>: <code>widget</code>,
-<code>open</code> (dropdown; menubar open/close also include
-<code>path</code>/<code>indices</code>, and menubar close includes a
-<code>reason</code>).</li>
-<li><code>scroll</code>: <code>widget</code>, <code>scroll</code>, and
-for log views <code>follow</code>.</li>
-<li><code>resize</code>: <code>width</code>, <code>height</code>
-(emitted when terminal dimensions change).</li>
-<li><code>update_error</code>: <code>widget</code>, <code>error</code>
-(emitted when a previously accepted <code>rt::submit()</code> update for
-a still-existing widget fails during application; updates targeting
-widgets removed before delivery are skipped silently).</li>
-<li>Application-posted maps retain their fields; posted events are
-bounded at 256 entries and never silently discarded (overflow errors or
-uses the requested backpressure wait).</li>
-</ul>
-<p><code>rt::poll()</code> drains pending <code>rt::submit()</code>
-updates before waiting, applies them in submission order (coalesced
-updates keep the latest value per option), and uses the same widget
-post-processing and validation semantics as <code>rt::set()</code>.
-Updates for widgets destroyed before processing are skipped; failures
-applying an update to a still-existing widget are reported as an
-<code>update_error</code> event. <code>rt::render()</code> and
-<code>rt::get()</code> also drain pending updates synchronously. Update
-and event queues are bounded at 256 entries; blocked producers wake on
-queue space, session close, or task cancellation. Session shutdown
-clears queued work and releases blocked producers and polls.</p>
-<p><code>rt::poll()</code> uses a single session-owned input reader/wait
-path and returns <code>nil</code> on timeout, controlled session close,
-or task cancellation. It is a single-consumer API: only one task may
-poll a given session at a time, and a concurrent call returns an error
-immediately rather than waiting for the active poll (including for
-<code>timeout_ms = 0</code>). Terminal resize detection refreshes
-buffers before emitting a <code>resize</code> event. In async tasks,
-cancellation stops waiting promptly and a blocked
-<code>rt::submit()</code> or <code>rt::post()</code> returns a
-cancellation error. Ordinary widget updates use incremental rendering
-against the displayed screen; full invalidation is reserved for explicit
-invalidation, resize, terminal resumption, and output failure
-recovery.</p>
-<h4 id="layouts-and-optional-widgets">Layouts and optional widgets</h4>
-<ul>
-<li><code>grid</code>: container with <code>columns</code> (default 2)
-and <code>spacing</code>; distributes available content width/height
-across rows/columns, giving remainder cells to early columns/rows.</li>
-<li><code>dock</code>: container whose children declare
-<code>dock</code> as <code>top</code>, <code>bottom</code>,
-<code>left</code>, <code>right</code>, or <code>fill</code>; children
-consume strips from the remaining content area in child order, with
-spacing between strips.</li>
-<li><code>file_selector</code> (alias <code>file_picker</code>):
-directory browser using <code>path</code>. <code>items</code> lists
-<code>..</code>, directories with trailing <code>/</code>, and files;
-Up/Down/Home/ End/PageUp/PageDown and clicking select rows; Enter on a
-directory updates <code>path</code> and emits <code>navigate</code>;
-Enter on a file emits <code>activate</code> with its full path; typed
-characters jump to matching entries.</li>
-<li><code>fuzzy_selector</code> (alias <code>fuzzy</code>): editable
-fuzzy query in <code>text</code> filters <code>items</code> by
-case-insensitive subsequence; typed characters/Backspace/Ctrl-U/ Escape
-update the query (<code>change</code> events with
-<code>query</code>/<code>count</code>), Up/Down select filtered items,
-and Enter emits <code>activate</code> with the selected value.</li>
-<li><code>command_palette</code> (alias <code>palette</code>): fuzzy
-selector whose items may be maps with <code>label</code> and
-<code>command</code> (or <code>text</code>/<code>value</code>);
-activation includes <code>command</code>/<code>label</code> when
-present.</li>
-<li><code>progress</code>: displays <code>value</code> between
-<code>min</code> and <code>max</code> horizontally or vertically.
-Setting <code>gradient</code> enables btop-style meter rendering using
-the theme <code>meter</code> glyph (default <code>■</code>): every cell
-is <code>■</code>, filled cells are selected by rounded percentage
-thresholds, and <code>gradient_roles</code> selects theme style roles
-for colour stops across the meter.</li>
-<li><code>chart</code>: plots numeric data using <code>chart</code> =
-<code>bar</code> (vertical blocks), <code>sparkline</code> (one-row
-block ramp), <code>line</code> (dot plot), <code>braille</code> (filled
-2×4 dot-matrix history graph), or <code>blocks</code> (eighth-block
-filled columns). Single-series plots accept <code>values</code>;
-<code>braille</code> and <code>blocks</code> also accept
-<code>series</code>, an array of maps with <code>values</code> plus
-optional <code>gradient</code> and style fields
-(<code>style_role</code>, <code>fg</code>, <code>bg</code>, and text
-attributes). Multiple series overlay in order. <code>direction</code>
-accepts <code>up</code>/<code>down</code> (or
-<code>btt</code>/<code>ttb</code>) to plot upward or downward from the
-top/bottom edge for separate graph areas. <code>graph_background</code>
-fills braille charts with a dim baseline glyph (<code>⣀</code> up,
-<code>⠉</code> down) using <code>empty_role</code>, keeping empty graph
-rows visible. Charts auto-scale to their data unless explicit
-<code>min</code> and <code>max</code> options fix the range. For
-<code>braille</code> and <code>blocks</code> histories wider than the
-plot, <code>resample</code> selects how samples map to columns:
-<code>peak</code> (default) takes the peak of each index bucket, while
-<code>window</code> (alias <code>latest</code>) renders the newest
-samples one-to-one so history scrolls smoothly without regrouping older
-columns; braille charts in window mode use one symmetric sample per
-character cell (both braille columns) so peaks move cell-by-cell without
-alternating left/right half-cell glyphs. With <code>gradient</code>
-enabled, higher rows brighten toward the series foreground color and
-respect the active theme color mode.</li>
-<li>Controlled suspension: <code>rt::suspend()</code> restores the
-terminal for external interactive commands and marks the RTUI session
-suspended (render/poll report a suspended-session error);
-<code>rt::resume()</code> re-enters raw/alternate/ cursor state and
-redraws. Closing while suspended leaves the terminal restored. Use this
-handoff to run a real external editor when an application needs full
-editing features; RTUI itself intentionally provides only the simple
-<code>text_area</code> edit box.</li>
-<li>TUI compatibility: <code>rt::theme_from_tui</code> accepts existing
-TUI style maps, including <code>[#bN]</code>/<code>[#N]</code>/numeric
-color codes and border glyph maps, and returns a complete RTUI theme map
-with matching base/focused/selected colors and border style roles.</li>
-</ul>
-<h4 id="example-applications">Example applications</h4>
-<p>Run the retained examples from the repository root:</p>
-<ul>
-<li><code>./za eg/rt/sysmon/sysmon.za</code> — interactive process and
-resource monitor with a live process table, filtering, process details,
-and confirmed SIGINT/SIGTERM/SIGKILL delivery. Use Tab/Shift-Tab to move
-focus, type to filter, arrows/Home/End/Page keys to browse,
-<code>p</code> to pause, <code>r</code> to refresh, and Ctrl-C or
-<code>q</code> to quit.</li>
-<li><code>./za eg/rt/filebrowser/filebrowser.za [directory]</code> —
-directory browser with metadata/preview and a simple RTUI edit box.
-Enter/click selects or navigates, Refresh reloads, and Edit opens the
-selected text file in a scrollable <code>text_area</code> view with
-title/status bars. Ctrl-S or the Save button writes changes and returns
-to the browser; Escape or Cancel discards changes; Tab reaches the
-action buttons. Ctrl-C or <code>q</code> quits. For full editing
-features, hand off to an external editor through
-<code>rt::suspend()</code> / <code>rt::resume()</code>.</li>
-<li><code>./za eg/rt/themegallery/themegallery.za</code> — live RTUI
-theme gallery. Select a theme in the list or press
-<code>n</code>/<code>p</code> to cycle Default, Midnight, Paper, Amber
-CRT, Mono Slate, and Legacy TUI themes. <code>d</code> restores the
-default theme, <code>m</code> opens a themed modal that continues to
-respond to <code>n</code>/<code>p</code>, and Escape closes it. The
-preview shows semantic styles, controls, progress format templates,
-charts, collections, border styles, glyphs, and color modes
-(<code>auto</code>, <code>truecolor</code>, <code>256</code>,
-<code>16</code>, <code>mono</code>) including a theme converted with
-<code>rt::theme_from_tui()</code>. Semantic role samples use distinct
-background tints per theme (attribute-based in <code>mono</code> mode).
-A top <code>menubar</code> provides File/Themes/Help dropdowns with
-commands, shortcuts, separators, disabled entries, nested Presets
-submenu, active-theme checkmarks, and Alt/item mnemonic accelerators.
-The Controls panel has an Edit Box tab (<code>e</code>) with a multiline
-<code>text_area</code> for typing and pasting UTF-8, combining marks,
-CJK/Hangul, and fullwidth text; the dashboard also previews multilingual
-and mixed-width content. Ctrl-C quits.</li>
-<li><code>./za eg/rt/minesweeper/minesweeper.za</code> — colour/Unicode
-Minesweeper game with a start/options menu and Beginner (9×9, 10 mines),
-Intermediate (16×16, 40 mines), and Expert (16×30, 99 mines)
-difficulties. The board uses coloured Unicode cells (<code>■</code>,
-<code>⚑</code>, <code>✹</code>, <code>·</code>, and
-<code>1</code>–<code>8</code>) with a highlighted cursor, first-click
-safety, flood reveal, flag handling, win/loss detection, and restart. In
-the menu use Up/Down or W/S and Enter/Space or click to choose; in game
-use arrows/WASD to move, Space/Enter or left click to reveal,
-<code>f</code> or right click to flag, <code>r</code> to restart,
-<code>m</code> or Escape to return to the menu, and <code>q</code> or
-Ctrl-C to quit.</li>
-<li><code>./za eg/rt/mandelbrot/mandelbrot.za [mode] [cols rows] [max_iter]</code>
-— animated colour Mandelbrot viewer. <code>ansi</code> (default) uses
-Unicode half-block cells with separate foreground/background RGB colours
-for two vertical samples per cell; <code>ascii</code> uses a coloured
-density ramp. Auto-size fills the terminal width and height (minus the
-hint/status rows), using <code>term_w()</code>/<code>term_h()</code>;
-explicit <code>cols rows</code> overrides are also supported. The view
-starts on the full set, smoothly pans toward the Misiurewicz-style
-target near <code>-0.1011+0.9563i</code>, zooms continuously with
-iteration depth increasing automatically, and resets before detail
-becomes flat. <code>max_iter</code> sets the base iteration limit
-(default 40). Controls: Space/<code>p</code> pause,
-<code>+</code>/<code>-</code> zoom speed, Arrows/WASD pan,
-<code>r</code> reset, <code>m</code> toggle ANSI/ASCII, and
-<code>q</code>/Escape/Ctrl-C quit.</li>
-<li><code>./za eg/rt/fps/fps.za [mode] [seconds] [cols] [rows]</code> —
-manual RTUI throughput/FPS benchmark for comparing terminal consoles.
-<code>mode</code> is <code>both</code> (default), <code>widgets</code>,
-or <code>manual</code>; each mode runs for <code>seconds</code> (default
-3) using a payload grid of <code>cols</code> by <code>rows</code>
-(default 80×24 = 1,920 printable ASCII characters per frame;
-<code>0 0</code> uses the full current terminal size). Every payload
-character changes each frame, so the reported FPS and characters/sec
-reflect the full known load. Results print after the terminal is
-restored. Press <code>q</code>, Escape, or Ctrl-C to abort early.</li>
-</ul>
-<p>Widget text is literal and control sequences are stripped. Embedded
-ANSI escape/OSC sequences, C0/C1 controls, and invalid UTF-8 cannot pass
-through as terminal commands. Combining marks, variation selectors,
-emoji skin-tone modifiers, keycap suffixes, tag characters, and ZWJ
-sequences stay attached to their grapheme cluster; regional-indicator
-pairs form one flag cluster; East Asian wide/fullwidth glyphs and
-emoji-presentation glyphs occupy two cells; widgets are clipped to their
-parent content rectangles. Normal terminal output (<code>println</code>,
-<code>pf</code>, logging, and blocking immediate-mode TUI/input
-functions) must not be used while an RTUI session owns the terminal.
-Creating/using widgets switches rendering to composed widget frames; a
-manual <code>rt::put</code> workflow remains available when no widgets
-are used. RTUI requires an interactive terminal: it works on Unix-like
-terminals and on Windows consoles with virtual-terminal support, and
-returns an error outside a TTY or when raw/VT mode cannot be
-enabled.</p>
+<h4 id="where-to-go-next">Where to go next</h4>
+<p>For a step-by-step introduction and complete runnable examples, see
+<a href="#appendix-g-rtui-tutorial">Appendix G — RTUI Tutorial</a>. For
+exhaustive documentation of functions, widgets, options, events, and
+themes, see <a href="#appendix-h-rtui-reference">Appendix H — RTUI
+Reference</a>. The repository also contains runnable applications under
+<code>eg/rt/</code>, including <code>ansigallery</code>,
+<code>filebrowser</code>, <code>themegallery</code>,
+<code>minesweeper</code>, <code>mandelbrot</code>, <code>fps</code>,
+<code>mon</code>, and <code>logviewer</code>.</p>
 <h3 id="notification-operations">38.16 Notification Operations</h3>
 <p>Za provides 7 builtin file system notification library functions.</p>
 <p>Watcher Management Functions</p>
@@ -5385,14 +4718,17 @@ umask, user_add, user_del, user_info, user_list, username</p>
 <p><strong>Functions (3):</strong></p>
 <p>reg_filter, reg_match, reg_replace</p>
 <h2 id="rt">rt</h2>
-<p><strong>Functions (26):</strong></p>
+<p><strong>Functions (36):</strong></p>
 <p>These functions are namespace-local and are called with the
 <code>rt::</code> prefix.</p>
-<p>rt::add, rt::append, rt::clear, rt::close, rt::color_index,
-rt::color_rgb, rt::create, rt::from_md, rt::focus, rt::focused, rt::get,
-rt::invalidate, rt::open, rt::poll, rt::post, rt::put, rt::remove,
-rt::render, rt::resume, rt::set, rt::size, rt::submit, rt::suspend,
-rt::theme_default, rt::theme_from_tui, rt::theme_get, rt::theme_set</p>
+<p>rt::add, rt::ansi_art, rt::ansi_art_file, rt::append, rt::bind_key,
+rt::clear, rt::clipboard_get, rt::clipboard_set, rt::close,
+rt::color_index, rt::color_rgb, rt::create, rt::focus, rt::focused,
+rt::from_md, rt::get, rt::invalidate, rt::notify, rt::open, rt::poll,
+rt::post, rt::put, rt::remove, rt::render, rt::resume, rt::set,
+rt::set_title, rt::size, rt::submit, rt::suspend,
+rt::synchronized_output, rt::theme_default, rt::theme_from_tui,
+rt::theme_get, rt::theme_set, rt::unbind_key</p>
 <h2 id="smtp">smtp</h2>
 <p><strong>Functions (13):</strong></p>
 <p>email_add_header, email_base64_decode, email_base64_encode,
@@ -9444,5 +8780,3299 @@ commands with external tools.</li>
 <p><em>This appendix documents Za’s experimental FFI feature. The API
 may change in future versions. Test thoroughly before relying on FFI in
 production.</em></p>
+<h1 id="appendix-g-rtui-tutorial">Appendix G — RTUI Tutorial</h1>
+<p>This appendix teaches RTUI from the ground up. Each section explains
+the concept before showing code, then walks through the options and
+events used in the example. For per-option and per-event reference
+tables, see <a href="#appendix-h-rtui-reference">Appendix H — RTUI
+Reference</a>.</p>
+<p>Run complete examples from the repository root:</p>
+<div class="sourceCode" id="cb390"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb390-1"><a href="#cb390-1" aria-hidden="true" tabindex="-1"></a><span class="ex">./za</span> my_rtui_script.za</span></code></pre></div>
+<p>RTUI requires an interactive terminal or PTY.</p>
+<h2 id="g.1-your-first-rtui-program">G.1 Your first RTUI program</h2>
+<p>An RTUI application has five phases: open a session, build a widget
+tree, render, process events, and restore the terminal. The
+<code>try</code>/<code>catch</code> block is important because it
+guarantees terminal cleanup even if the script throws.</p>
+<pre class="za"><code>rt::open()
+try
+    panel = rt::create(&quot;panel&quot;)
+    rt::set(panel, map(
+        .x: 2, .y: 1, .width: 44, .height: 8,
+        .layout: &quot;vertical&quot;, .padding: 1, .spacing: 1,
+        .title: &quot;My first RTUI app&quot;
+    ))
+    rt::add(0, panel)
+
+    hello = rt::create(&quot;label&quot;)
+    rt::set(hello, map(.text: &quot;Press q or Ctrl-C to quit&quot;, .style_role: &quot;accent&quot;))
+    rt::add(panel, hello)
+
+    progress = rt::create(&quot;progress&quot;)
+    rt::set(progress, map(.value: 42, .min: 0, .max: 100, .expand: true))
+    rt::add(panel, progress)
+
+    rt::render()
+    quit = false
+    while not quit
+        ev = rt::poll(200)
+        continue if ev == nil
+        if ev[&quot;type&quot;] == &quot;key&quot;
+            if ev[&quot;key&quot;] == &quot;ctrl_c&quot; or (ev[&quot;key&quot;] == &quot;char&quot; and ev[&quot;ch&quot;] == &quot;q&quot;)
+                quit = true
+            endif
+        endif
+    endwhile
+catch err
+    try
+        rt::close()
+    catch cerr
+    endtry
+    throw err
+endtry
+rt::close()</code></pre>
+<p>What each part does:</p>
+<ul>
+<li><code>rt::open()</code> enters the alternate screen, enables raw
+keyboard and mouse input, hides the cursor, and creates an empty root
+widget (<code>0</code>). Do not mix <code>println</code>, logging, or
+blocking TUI/input calls into an active session.</li>
+<li><code>rt::create("panel")</code> returns a handle.
+<code>rt::set(handle, options)</code> stores validated options; changing
+options later updates only changed cells.</li>
+<li><code>rt::add(0, panel)</code> attaches the panel to the root. Root
+layout is absolute/1-based, so <code>x: 2, y: 1</code> places the panel
+at column 2, row 1. <code>width</code>/<code>height</code> are in
+terminal cells. <code>padding: 1</code> insets the panel’s content;
+<code>spacing: 1</code> puts one blank row between children.
+<code>title</code> draws a title in the top border using the
+<code>panel_title</code> theme role.</li>
+<li>A <code>label</code> is a single-line or wrapped text widget.
+<code>style_role: "accent"</code> asks the theme for the
+<code>accent</code> style instead of the default <code>base</code>
+style.</li>
+<li><code>progress</code> normalizes <code>value</code> between
+<code>min</code> and <code>max</code>; <code>expand: true</code> asks
+the vertical panel to give it the remaining content height.</li>
+<li><code>rt::render()</code> draws the initial frame. In a poll loop
+you normally do not call it after every update; RTUI redraws changed
+cells automatically.</li>
+<li><code>rt::poll(200)</code> waits up to 200 ms. It returns
+<code>nil</code> on timeout, a <code>key</code> event map for keyboard
+input, or another event map such as <code>mouse</code>,
+<code>select</code>, or <code>change</code>.
+<code>continue if ev == nil</code> keeps the loop alive so animations
+and tooltips keep ticking.</li>
+<li><code>rt::close()</code> leaves raw mode/alternate screen and
+restores the cursor. It is idempotent, so calling it from a catch block
+and again at the end is safe.</li>
+</ul>
+<h2 id="g.2-widgets-nesting-and-layouts">G.2 Widgets, nesting, and
+layouts</h2>
+<p>Every widget has a parent except root <code>0</code>. Parents own
+layout: a <code>panel</code> or <code>container</code> stacks children
+vertically by default, but <code>.layout: "horizontal"</code> places
+them side by side. The root uses absolute positioning by default.
+Options such as <code>x</code>, <code>y</code>, <code>width</code>, and
+<code>height</code> are used directly by absolute layouts and as sizing
+hints where the parent layout supports them.</p>
+<pre class="za"><code>rt::open()
+try
+    header = rt::create(&quot;label&quot;)
+    rt::set(header, map(.x: 2, .y: 1, .text: &quot;Dashboard&quot;, .style_role: &quot;accent&quot;))
+    rt::add(0, header)
+
+    row = rt::create(&quot;container&quot;)
+    rt::set(row, map(
+        .x: 2, .y: 3, .width: 60, .height: 10,
+        .layout: &quot;horizontal&quot;, .spacing: 1
+    ))
+    rt::add(0, row)
+
+    left = rt::create(&quot;panel&quot;)
+    rt::set(left, map(.title: &quot;Left&quot;, .flex: 1))
+    rt::add(row, left)
+
+    right = rt::create(&quot;panel&quot;)
+    rt::set(right, map(.title: &quot;Right&quot;, .flex: 2))
+    rt::add(row, right)
+
+    rt::render()
+catch err
+    try
+        rt::close()
+    catch cerr
+    endtry
+    throw err
+endtry
+rt::close()</code></pre>
+<p>In this example the horizontal container has 60 columns and one
+column of spacing. Its remaining width is shared by <code>flex</code>
+weight: Left gets one third and Right gets two thirds. <code>flex</code>
+is weight, not a fixed cell count. If a child uses a fixed
+<code>width</code> instead, it keeps that width (clamped by
+<code>min_width</code>/<code>max_width</code>).
+<code>width_pct</code>/<code>height_pct</code> express percentages of
+the available main-axis space. <code>align</code>
+(<code>left</code>/<code>center</code>/<code>right</code>) controls
+cross-axis placement inside a parent, and <code>valign</code>
+(<code>top</code>/<code>middle</code>/<code>bottom</code>) applies where
+the layout supports it.</p>
+<h3 id="choosing-a-layout">Choosing a layout</h3>
+<ul>
+<li><strong>Absolute root (<code>0</code>)</strong>: place top-level
+widgets explicitly with <code>x</code>, <code>y</code>,
+<code>width</code>, and <code>height</code>. This is convenient for
+fixed dashboards and demos.</li>
+<li><strong><code>panel</code> / <code>container</code></strong>:
+vertical stack by default. Use horizontal layout for toolbars,
+side-by-side panes, or rows. <code>panel</code> adds a border and title
+by default; <code>container</code> has no border by default.</li>
+<li><strong><code>scroll_view</code></strong>: lays children out
+vertically in a clipped viewport and adds a scrollbar when content
+exceeds the viewport. Child <code>flex</code> values act as explicit row
+heights.</li>
+<li><strong><code>grid</code></strong>: lays children into
+<code>columns</code> cells (default 2) with <code>spacing</code>.</li>
+<li><strong><code>dock</code></strong>: places each child according to
+its <code>dock</code> option: <code>top</code>, <code>bottom</code>,
+<code>left</code>, <code>right</code>, or <code>fill</code>. Docked
+children consume strips of the remaining content area in child
+order.</li>
+<li><strong><code>tabs</code></strong>: shows one child page at a time.
+Page labels come from <code>items</code> or child titles;
+Left/Right/Home/End and header clicks switch pages.</li>
+<li><strong><code>split_pane</code></strong>: divides space between its
+first two children using <code>orientation</code> and <code>ratio</code>
+(default <code>0.5</code>).</li>
+<li><strong><code>splitter</code></strong>: divides space among N
+children using <code>ratios</code>; opt into interactive divider
+dragging with <code>resizable: true</code> and <code>linked</code>
+overflow redistribution.</li>
+<li><strong><code>panel_area</code></strong>: tiles direct panel
+children into implicit rows without wrapper containers.
+<code>tile_break: true</code> starts a new row;
+<code>tile_row_span</code> makes a child span consecutive rows;
+<code>spacing</code> and <code>row_spacing</code> control gaps.
+Non-scrollable areas distribute height using
+<code>tile_row_weight</code> (or explicit <code>tile_row_height</code>
+when scrollable). Setting <code>resizable</code> and
+<code>reorderable</code> enables panel-edge resizing and title-bar
+moves.</li>
+</ul>
+<p>Use <code>rt::get(handle)</code> after layout or render to inspect
+the computed geometry (<code>allocated_x</code>,
+<code>allocated_y</code>, <code>allocated_width</code>,
+<code>allocated_height</code>) as well as normalized options and child
+handles. Geometry is recomputed after terminal resize and panel
+changes.</p>
+<h2 id="g.3-events-focus-and-forms">G.3 Events, focus, and forms</h2>
+<p>Keyboard focus moves among visible, enabled, focusable widgets.
+<code>Tab</code> and <code>Shift-Tab</code> traverse focus; mouse clicks
+focus the hit widget; <code>rt::focus(id)</code> and
+<code>rt::focused()</code> read or change focus programmatically. A
+focused widget uses the theme’s <code>focused</code> style, while
+unfocused selection uses <code>selected</code>.</p>
+<p><code>rt::poll()</code> returns maps whose <code>type</code>
+identifies what happened:</p>
+<ul>
+<li><code>key</code>: keyboard input. <code>key</code> names
+non-printable keys (<code>left</code>, <code>enter</code>,
+<code>tab</code>, <code>esc</code>/<code>escape</code>,
+<code>ctrl_c</code>, <code>page_up</code>, function keys, etc.);
+printable input arrives with <code>key: "char"</code> and
+<code>ch</code>. Boolean <code>shift</code>, <code>alt</code>, and
+<code>ctrl</code> report modifiers. Test
+<code>ev["key"] == "char"</code> before reading <code>ev["ch"]</code>
+when you want literal letters.</li>
+<li><code>mouse</code>: <code>action</code> is <code>press</code>,
+<code>release</code>, <code>move</code>, <code>wheel_up</code>, or
+<code>wheel_down</code>; <code>button</code> is 1 (left), 2 (middle), or
+3 (right); <code>row</code>/<code>col</code> are 1-based. Press events
+carry <code>click_count</code> (<code>2</code> means double-click).</li>
+<li><code>focus</code>: <code>widget</code> and
+<code>old_widget</code>.</li>
+<li>Widget events: <code>change</code>, <code>select</code>,
+<code>activate</code>, <code>submit</code>, <code>toggle</code>,
+<code>sort</code>, and others. They carry the emitting widget’s handle
+plus relevant fields.</li>
+</ul>
+<p>A small form:</p>
+<pre class="za"><code>rt::open()
+try
+    form = rt::create(&quot;panel&quot;)
+    rt::set(form, map(
+        .x: 2, .y: 1, .width: 48, .height: 12,
+        .layout: &quot;vertical&quot;, .padding: 1, .spacing: 1,
+        .title: &quot;Greeting&quot;
+    ))
+    rt::add(0, form)
+
+    name = rt::create(&quot;input&quot;)
+    rt::set(name, map(.placeholder: &quot;Your name&quot;, .text: &quot;&quot;))
+    rt::add(form, name)
+
+    agree = rt::create(&quot;checkbox&quot;)
+    rt::set(agree, map(.text: &quot;Remember me&quot;))
+    rt::add(form, agree)
+
+    save = rt::create(&quot;button&quot;)
+    rt::set(save, map(.text: &quot;Save&quot;))
+    rt::add(form, save)
+
+    status = rt::create(&quot;status_bar&quot;)
+    rt::set(status, map(.text: &quot;Ready&quot;))
+    rt::add(form, status)
+
+    rt::render()
+    quit = false
+    while not quit
+        ev = rt::poll(200)
+        continue if ev == nil
+        if ev[&quot;type&quot;] == &quot;key&quot;
+            if ev[&quot;key&quot;] == &quot;ctrl_c&quot; or (ev[&quot;key&quot;] == &quot;char&quot; and ev[&quot;ch&quot;] == &quot;q&quot;)
+                quit = true
+            endif
+            continue
+        endif
+        case ev[&quot;type&quot;]
+        is &quot;submit&quot;
+            rt::set(status, map(.text: &quot;Hello, &quot; + ev[&quot;value&quot;].as_string))
+        is &quot;change&quot;
+            if ev[&quot;widget&quot;] == agree
+                rt::set(status, map(.text: ev[&quot;checked&quot;] ? &quot;Agreed&quot; : &quot;Not agreed&quot;))
+            endif
+        is &quot;activate&quot;
+            if ev[&quot;widget&quot;] == save
+                rt::set(status, map(.text: &quot;Saved&quot;))
+            endif
+        endcase
+    endwhile
+catch err
+    try
+        rt::close()
+    catch cerr
+    endtry
+    throw err
+endtry
+rt::close()</code></pre>
+<p>Why those handlers work:</p>
+<ul>
+<li><code>input</code> is a single-line editor. Printable keys and
+bracketed paste insert text; Left/Right/Home/End move by grapheme
+cluster; Shift+arrows select; Ctrl-A selects all; Ctrl-Z/Ctrl-Y
+undo/redo; Ctrl-C/Ctrl-X/Ctrl-V copy, cut, and paste through the RTUI
+clipboard; Backspace/Delete remove selections or adjacent clusters.
+Enter emits <code>submit</code> with
+<code>value</code>/<code>text</code>, while every edit emits
+<code>change</code> with <code>value</code>, <code>text</code>, and
+<code>cursor</code>. <code>max_length</code> limits length;
+<code>masked: true</code> hides display without hiding event
+values.</li>
+<li><code>checkbox</code> toggles on Enter, Space, or click. With
+<code>tristate: true</code>, it cycles unchecked → checked → mixed
+(<code>indeterminate: true</code>); <code>change</code> events include
+<code>checked</code>, <code>indeterminate</code>, <code>state</code>,
+and <code>value</code>.</li>
+<li><code>button</code> activates on Enter, Space, or left click and
+emits <code>activate</code>.</li>
+<li><code>status_bar</code> fills its area with the <code>status</code>
+style and draws <code>text</code> on the left and optional
+<code>detail</code> on the right.</li>
+<li><code>text_area</code> adds multiline editing: Enter inserts a
+newline, Ctrl-S emits <code>submit</code>, Escape emits
+<code>cancel</code>, and Up/Down preserve display columns across lines
+and wide glyphs. It scrolls internally with
+<code>scroll</code>/<code>scroll_x</code>.</li>
+<li><code>rt::append(handle, value)</code> appends text to
+<code>input</code>/<code>text_area</code>, rows to a table, items to
+list-like widgets, or lines to a log view.</li>
+</ul>
+<h2 id="g.4-tables-trees-and-data-widgets">G.4 Tables, trees, and data
+widgets</h2>
+<p>A <code>table</code> takes <code>headers</code> and
+<code>rows</code>. Rows may be arrays of cells or maps with
+<code>cells</code>, optional <code>children</code>,
+<code>expanded</code>, <code>id</code>, <code>style_role</code>, and
+per-cell <code>cell_styles</code>. Cell text ellipsizes by default
+(<code>ellipsis: false</code> opts out), so items are stored.</p>
+<pre class="za"><code>table = rt::create(&quot;table&quot;)
+rt::set(table, map(
+    .x: 2, .y: 2, .width: 54, .height: 8,
+    .headers: [&quot;NAME&quot;, &quot;STATUS&quot;],
+    .rows: [
+        [&quot;api&quot;, &quot;running&quot;],
+        [&quot;worker&quot;, &quot;idle&quot;]
+    ],
+    .sortable: true,
+    .multi_select: true
+))
+rt::add(0, table)</code></pre>
+<p>How to use it:</p>
+<ul>
+<li>Focus the table and use arrows/Home/End/PageUp/PageDown to move.
+<code>selected</code> is the current row index in
+<code>rt::get()</code>. Selection emits <code>select</code> with
+<code>index</code>, <code>values</code>, <code>value</code> (the copied
+cell array), and <code>row</code>. Double-click/Enter emits
+<code>activate</code> with the same payload.</li>
+<li>Setting <code>sortable: true</code> makes header clicks emit
+<code>sort</code> with <code>column</code>, <code>descending</code>, and
+<code>label</code>. RTUI does not reorder rows itself; sort your data
+and call <code>rt::set(table, map(.rows: sorted_rows))</code>.
+<code>sort_column</code> and <code>sort_desc</code> control the
+displayed <code>▲</code>/<code>▼</code> indicator.</li>
+<li><code>multi_select: true</code> enables Ctrl-click row selection and
+includes <code>selected_rows</code> in selection events. Ctrl-C copies
+selected rows as tab-separated text and emits <code>copy</code> with
+<code>text</code> and <code>rows</code>, also placing it in the RTUI
+clipboard.</li>
+<li><code>column_widths</code> overrides automatic widths;
+<code>resizable_columns</code> (default true) lets you drag header
+separators or the trailing header space. Drags emit
+<code>column_resize_start</code>/<code>column_resize</code>/<code>column_resize_end</code>
+with <code>column</code>, <code>width</code>, and <code>widths</code>;
+Escape restores the prior widths and sets <code>cancelled: true</code>.
+Non-<code>hscroll</code> tables grow into unused width first, while
+<code>hscroll: true</code> enables horizontal scrolling and independent
+column resizing.</li>
+<li><code>.tree: true</code> treats rows with <code>children</code> as
+expandable nodes. Branch prefixes use <code>tree_column</code> and
+<code>tree_role</code>; Left/Right/Enter/Space or clicking a prefix
+toggles a branch and emits <code>toggle</code>. Row maps can provide
+<code>id</code> so selection/toggle events identify the node by
+<code>id</code> too.</li>
+</ul>
+<p>Related data views:</p>
+<ul>
+<li><code>tree</code> renders nested maps/strings with
+<code>text</code>, <code>expanded</code>, and <code>children</code>;
+selection events include <code>text</code> and <code>depth</code>.</li>
+<li><code>select_list</code> and <code>radio_group</code> provide simple
+single-column choices with <code>items</code> and <code>selected</code>
+(zero-based).</li>
+<li><code>file_selector</code> browses directories using
+<code>path</code>; Enter on a directory updates <code>path</code> and
+emits <code>navigate</code>, while Enter on a file emits
+<code>activate</code> with its full path. Typed characters jump to
+matching names. With <code>draggable: true</code>, file rows carry their
+full path in drag payloads.</li>
+<li><code>fuzzy_selector</code> is an editable type-to-filter list:
+<code>text</code> is the query, Up/Down chooses a filtered item, and
+Enter emits <code>activate</code> with the chosen value.
+<code>command_palette</code> is the same widget for maps carrying
+<code>command</code>/<code>label</code>/<code>value</code>, adding
+<code>command</code>/<code>label</code> to activation events.</li>
+<li><code>log_view</code> displays <code>items</code> as scrolling log
+lines and follows the tail by default (<code>follow: true</code>).
+Up/Down/PageUp/PageDown/Home/End and the wheel scroll; reach the bottom
+again to resume following.</li>
+<li><code>markdown</code> renders headings, paragraphs,
+emphasis/code/links, lists, quotes, fenced code, tables, and rules with
+theme roles. Use <code>rt::from_md(markdown)</code> to create and
+populate one.</li>
+<li><code>chart</code> plots <code>values</code> or <code>series</code>
+maps. <code>chart</code> selects <code>bar</code>, <code>stacked</code>,
+<code>sparkline</code>, <code>line</code>, <code>braille</code>,
+<code>blocks</code>, <code>area</code>, <code>scatter</code>,
+<code>histogram</code>, <code>pie</code>, or <code>donut</code>.
+<code>series</code> entries accept <code>values</code> (and
+<code>points</code> for explicit x/y scatter data), optional
+<code>label</code>, <code>gradient</code>, and style fields such as
+<code>style_role</code>, <code>fg</code>, <code>bg</code>, and
+attributes. Enable <code>axes</code>, <code>legend</code>,
+<code>grid</code>, and <code>thresholds</code> as needed; axis captions
+use <code>x_label</code>, <code>y_label</code>, and
+<code>x_labels</code>.</li>
+</ul>
+<h3 id="canvas-art-and-ansi-backgrounds">Canvas art and ANSI
+backgrounds</h3>
+<p><code>canvas</code> is for cell-accurate art. <code>items</code>
+accepts rows as strings, string arrays, or arrays of cell maps
+(<code>glyph</code>/<code>char</code>/<code>text</code> plus
+<code>style_role</code>, <code>fg</code>, <code>bg</code>, and text
+attributes). For ANSI or plain text art, pass a string through
+<code>.ansi</code> or a parsed file through <code>.items</code>;
+<code>rt::ansi_art(text)</code> parses an in-memory string and
+<code>rt::ansi_art_file(path)</code> reads a file. The parser emulates
+an ANSI screen buffer with cursor movement, autowrap, same-row
+overwrite, erase display/line, cursor save/restore, CR/LF/BS/TAB, and
+SGR colors/attributes (16-color, 256-color, truecolor), plus optional
+<code>auto</code>/ <code>utf8</code>/<code>cp437</code> decoding. If a
+trailing SAUCE metadata record is present, its width and height define
+the opaque screen frame; trailing comments/metadata are clipped and the
+parser stops at the SAUCE EOF marker. ANSI art is fixed-cell art: use
+<code>art_fit: "none"</code> for native rendering; nearest-neighbor fit
+modes scale or crop cells and can distort block art/text.</p>
+<pre class="za"><code>canvas = rt::create(&quot;canvas&quot;)
+rt::set(canvas, map(
+    .x: 2, .y: 1, .width: 84, .height: 27,
+    .items: rt::ansi_art_file(&quot;banner.ans&quot;),
+    .art_fit: &quot;none&quot;, .art_align: &quot;center&quot;, .art_valign: &quot;middle&quot;,
+    .art_offset_x: 0, .art_offset_y: 0
+))
+rt::add(0, canvas)
+
+panel = rt::create(&quot;panel&quot;)
+rt::set(panel, map(
+    .x: 2, .y: 14, .width: 40, .height: 10, .title: &quot;ANSI background&quot;,
+    .background_ansi: $in &quot;logo.ans&quot;,
+    .background_fit: &quot;contain&quot;,
+    .background_align: &quot;center&quot;,
+    .background_valign: &quot;middle&quot;
+))
+rt::add(0, panel)</code></pre>
+<p>Fitting and positioning work on the terminal cell grid:</p>
+<ul>
+<li><code>art_fit</code> (canvas) is <code>none</code> (default; native
+cell size, clipped), <code>contain</code>, <code>stretch</code>, or
+<code>cover</code>. <code>background_fit</code> adds <code>tile</code>
+(the default for <code>background</code>) and accepts the same four
+modes.</li>
+<li><code>contain</code> scales up or down while preserving the art’s
+cell aspect ratio; <code>stretch</code> fills width and height
+independently; <code>cover</code> fills and crops. Scaling is
+terminal-cell nearest-neighbor sampling/repetition—not font or image
+scaling—and repeats/samples characters, so keep ANSI art at
+<code>art_fit: "none"</code> for faithful rendering. Wide glyphs may
+become a single-cell marker when downscaled.</li>
+<li><code>art_offset_x</code>/<code>art_offset_y</code> pan native
+canvas art in cells (subtracted after alignment, before clipping).
+Combine them with
+<code>art_align: "left"</code>/<code>art_valign: "top"</code> when an
+artwork is larger than the viewport; the gallery example does this for
+panning.</li>
+<li><code>art_align</code>/<code>art_valign</code> and
+<code>background_align</code>/<code>background_valign</code> choose
+<code>left</code>/<code>center</code>/<code>right</code> and
+<code>top</code>/<code>middle</code>/<code>bottom</code> placement or
+cropping.</li>
+<li>Plain <code>background</code> is a tiled text pattern by default;
+use <code>background_art</code> (canvas rows) or
+<code>background_ansi</code> (string) for ANSI art. Backgrounds draw
+behind widget content and borders using <code>background_role</code> as
+the base style, with per-cell art styles layered over it.</li>
+<li>RTUI is cell-art only: there are no image protocols
+(Kitty/Sixel/iTerm2) or smooth raster scaling. For art derived from
+images, convert it to ANSI or Unicode cell text before passing it to
+RTUI.</li>
+</ul>
+<h2 id="g.5-inputs-dates-times-and-colors">G.5 Inputs, dates, times, and
+colors</h2>
+<p>Beyond text inputs, RTUI provides specialized controls:</p>
+<ul>
+<li><strong><code>checkbox_group</code></strong>: <code>items</code> may
+be strings or maps with <code>label</code>, <code>checked</code>,
+<code>indeterminate</code>, <code>disabled</code>,
+<code>description</code>, <code>help</code>, <code>tooltip</code>, and
+<code>accessible_label</code>. Up/Down moves the cursor; Space/Enter
+toggles. <code>change</code> events include
+<code>checked_indices</code>, <code>checked_items</code>,
+<code>checked_labels</code>, <code>indeterminate_items</code>,
+<code>mixed</code>, and <code>group_state</code>.</li>
+<li><strong><code>switch</code></strong>: a compact toggle with optional
+<code>text</code> label and theme glyphs
+<code>switch_on</code>/<code>switch_off</code>; emits
+<code>change</code> with <code>checked</code>.</li>
+<li><strong><code>radio_group</code> /
+<code>select_list</code></strong>: choose one item from
+<code>items</code>; Enter/Space or select events report
+<code>index</code>/<code>value</code>.</li>
+<li><strong><code>slider</code></strong>: numeric <code>value</code>
+between <code>min</code> and <code>max</code> with <code>step</code>;
+arrows, PageUp/PageDown, Home/End, and clicks update it and emit
+<code>change</code>.</li>
+<li><strong><code>spinner</code></strong>: animated glyph frames from
+<code>items</code> at <code>interval_ms</code>; set
+<code>interval_ms: 0</code> and <code>selected</code> for a static
+frame.</li>
+<li><strong><code>calendar</code></strong>: <code>date</code> is
+<code>YYYY-MM-DD</code>; arrows move day/week, PageUp/PageDown change
+month, Home/End jump to month bounds, and Enter/Space activates.
+<code>min_date</code>/<code>max_date</code> bound selection.
+<code>disabled_dates</code> accepts date strings or
+<code>{start, end}</code>/<code>{date}</code> maps;
+<code>marked_dates</code> highlights dates with
+<code>marked_role</code>; <code>month_names</code> (12 strings) and
+<code>weekday_names</code> (7 strings starting Sunday) localize labels;
+<code>week_start</code> is 0 (Sunday) or 1 (Monday, default). Set
+<code>range_select: true</code> and use Shift+arrow/Shift+click to
+extend a range from <code>date</code>; events include
+<code>range_start</code>, <code>range_end</code>, and
+<code>range</code>.</li>
+<li><strong><code>time_picker</code></strong>: <code>time</code> is
+<code>HH:MM</code> or <code>HH:MM:SS</code>; Left/Right select a segment
+(including AM/PM when <code>hour12: true</code>), Up/Down/Page keys
+change it, and Home/End jump. <code>show_seconds</code> defaults true.
+<code>timezone</code> is a display label and
+<code>timezone_offset</code> (minutes, −840..840) adds
+<code>offset_minutes</code> and <code>utc_time</code> to events and
+converts the displayed fixed-offset time.</li>
+<li><strong><code>datetime_picker</code></strong>: combines calendar and
+time in one widget. Press <code>t</code> (or set
+<code>time_focused: true</code>) to switch keyboard focus between date
+and time; events include <code>datetime</code>
+(<code>YYYY-MM-DDTHH:MM:SS</code>) plus date/time fields.</li>
+<li><strong><code>color_picker</code></strong>: <code>color</code>
+accepts a packed color, named color, or
+<code>#rgb</code>/<code>#rrggbb</code> string. <code>items</code>
+optionally overrides the palette. In <code>palette</code> mode arrows
+navigate swatches and Enter/Space commits; <code>m</code> toggles to
+<code>rgb</code> mode, where Left/Right choose R/G/B, Up/Down/Page
+keys/Home/End edit the channel, and <code>+</code>/<code>-</code> step
+it. <code>change</code>/<code>activate</code> events carry
+<code>color</code> (packed integer), <code>hex</code>,
+<code>value</code>, <code>r</code>, <code>g</code>, <code>b</code>,
+<code>channel</code>, and <code>mode</code>.</li>
+</ul>
+<p>Color strings and ANSI helpers:</p>
+<pre class="za"><code>picker = rt::create(&quot;color_picker&quot;)
+rt::set(picker, map(.color: &quot;#336699&quot;, .picker_mode: &quot;palette&quot;))
+rt::add(0, picker)
+
+# Later, in the event loop:
+#   rt::set(picker, map(.color: ev[&quot;hex&quot;]))
+#   ansi = fgrgb(ev[&quot;hex&quot;])
+#   ansi = bgrgb(ev[&quot;r&quot;], ev[&quot;g&quot;], ev[&quot;b&quot;])</code></pre>
+<p>Color values in RTUI options and themes may be packed integers from
+<code>rt::color_rgb(r, g, b)</code> or <code>rt::color_index(n)</code>,
+named colors (<code>black</code>, <code>red</code>, <code>green</code>,
+<code>yellow</code>, <code>blue</code>, <code>magenta</code>,
+<code>cyan</code>, <code>white</code>,
+<code>gray</code>/<code>grey</code>, and <code>bright_*</code>
+variants), or <code>#rgb</code>/<code>#rrggbb</code> strings.
+<code>transparent</code>/<code>none</code>/ <code>default</code> map to
+no color (<code>0</code>). <code>fgrgb</code> and <code>bgrgb</code>
+accept either three numeric components or one such color string and
+return ANSI truecolor escape sequences when ANSI output is enabled.</p>
+<h2 id="g.6-themes-and-styling">G.6 Themes and styling</h2>
+<p>RTUI themes are validated maps layered over built-in defaults. Apply
+a partial theme with <code>rt::theme_set()</code>; omitted roles inherit
+the base theme.</p>
+<pre class="za"><code>rt::theme_set(map(
+    .styles: map(
+        .base: map(.fg: &quot;#d8e2f0&quot;, .bg: &quot;#0e121a&quot;),
+        .brand: map(.fg: &quot;#78c8ff&quot;, .bold: true)
+    ),
+    .formats: map(.progress_percent: &quot;{value}/{max} ({percent}%)&quot;)
+))
+
+label = rt::create(&quot;label&quot;)
+rt::set(label, map(.text: &quot;Themed label&quot;, .style_role: &quot;brand&quot;))</code></pre>
+<p>Key styling rules:</p>
+<ul>
+<li>A style role map contains <code>fg</code>/<code>bg</code> colors and
+optional boolean attributes <code>bold</code>, <code>dim</code>,
+<code>italic</code>, <code>underline</code>, <code>blink</code>,
+<code>reverse</code>, <code>hidden</code>, <code>crossed</code>. A role
+that omits <code>fg</code>/<code>bg</code> inherits those colors from
+<code>base</code>. Supplying explicit colors clears inherited
+<code>reverse</code> unless you also set <code>reverse</code>
+explicitly.</li>
+<li>Widgets select a role with <code>style_role</code> (default
+<code>base</code>), <code>border_role</code> (default
+<code>panel_border</code>), <code>title_role</code>
+(<code>panel_title</code>), <code>fill_role</code>,
+<code>empty_role</code>, <code>label_role</code>, and
+<code>tree_role</code>. Direct widget <code>fg</code>/<code>bg</code>
+and attribute flags override the role.</li>
+<li><code>focused</code> is the current keyboard cursor;
+<code>selected</code> is persistent selection when unfocused;
+<code>cursor</code> is the text insertion caret. Keeping them distinct
+makes focus easy to follow. <code>hover</code>, <code>pressed</code>,
+and <code>button_focus</code> style interactive buttons;
+<code>dragging</code> and <code>drop_target</code> indicate drag state;
+<code>marked</code>, <code>tooltip</code>, and
+<code>tooltip_border</code> support calendar marks and tooltips.</li>
+<li><code>border_styles</code> defines named glyph sets using keys
+<code>tl</code>, <code>tr</code>, <code>bl</code>, <code>br</code>,
+<code>tm</code>, <code>bm</code>, <code>lm</code>, <code>rm</code>,
+<code>iv</code>, and <code>ih</code>; every glyph must be one printable
+cell. <code>borders</code> maps roles (including <code>default</code>,
+<code>panel</code>, <code>modal</code>, <code>focused</code>,
+<code>dragging</code>, <code>drop_target</code>, <code>tooltip</code>)
+to those styles. Built-ins include <code>single</code>,
+<code>rounded</code>, <code>double</code>, <code>heavy</code>,
+<code>dashed</code>, <code>ascii</code>, and <code>none</code>.</li>
+<li><code>glyphs</code> overrides UI glyph names such as
+<code>selection</code>, <code>checkbox_checked</code>,
+<code>checkbox_mixed</code>, <code>switch_on</code>,
+<code>switch_off</code>, <code>scrollbar_thumb</code>,
+<code>color_swatch</code>, <code>arrow_up</code>,
+<code>tree_branch</code>, and progress sets <code>progress_h</code>/
+<code>progress_v</code> with <code>filled</code>, <code>partial</code>,
+<code>empty</code>, <code>head</code>.</li>
+<li><code>formats</code> customize progress text
+(<code>progress_percent</code>, <code>progress_count</code>,
+<code>progress_both</code>, <code>progress_none</code> or a widget
+<code>format</code> template). Valid placeholders are
+<code>{percent}</code>, <code>{value}</code>, <code>{max}</code>,
+<code>{remaining}</code>, <code>{width}</code>.</li>
+<li><code>color_mode</code> is <code>auto</code>,
+<code>truecolor</code>, <code>256</code>, <code>16</code>, or
+<code>mono</code>. Colors are quantized to the selected terminal
+capability; <code>mono</code> strips color while retaining
+attributes.</li>
+<li>Theme validation rejects unknown sections/keys, invalid colors,
+malformed glyphs/formats, unknown style references, and bad color modes;
+a failed update leaves the active theme unchanged.
+<code>rt::theme_get()</code> returns the normalized map.
+<code>rt::theme_from_tui()</code> converts legacy TUI style maps into an
+RTUI theme map.</li>
+</ul>
+<p>Accessibility metadata is available through
+<code>accessible_role</code>, <code>accessible_label</code>,
+<code>accessible_description</code>, and <code>dir</code>. It is exposed
+by <code>rt::get()</code> for external tooling; terminal-level RTL
+shaping is not implemented.</p>
+<h2 id="g.7-mouse-tooltips-drag-and-drop-and-panels">G.7 Mouse,
+tooltips, drag and drop, and panels</h2>
+<p>Mouse events are enabled automatically. Hovering updates
+<code>hoverID</code> and emits
+<code>hover_enter</code>/<code>hover_leave</code>; pressing
+selects/focuses the hit widget; double clicks are reported via
+<code>click_count == 2</code> and activate list/table/calendar items
+like Enter. Right-click presses keep the normal <code>mouse</code> event
+with <code>context: true</code> and also queue a
+<code>type: "context"</code> event with widget/item metadata.</p>
+<p>Any widget can set <code>.tooltip: "text"</code>. Hovering shows a
+themed overlay after <code>tooltip_delay_ms</code> (root option, default
+500 ms). Widgets without a tooltip fall back to
+<code>accessible_description</code>; table/list/tree/selector/checkbox/
+calendar items can supply <code>tooltip</code>,
+<code>description</code>, or <code>help</code> metadata.
+<code>tooltip_role</code> and <code>tooltip_border_role</code> override
+theme roles; defaults are <code>tooltip</code> and
+<code>tooltip_border</code> (rounded border). Tooltips dismiss on leave,
+click, or Escape and do not take focus.</p>
+<p>Drag and drop uses declarative options:</p>
+<pre class="za"><code>source = rt::create(&quot;table&quot;)
+rt::set(source, map(
+    .headers: [&quot;FILE&quot;], .rows: [[&quot;report.txt&quot;]],
+    .draggable: true, .drag_type: &quot;file&quot;
+))
+rt::add(0, source)
+
+target = rt::create(&quot;panel&quot;)
+rt::set(target, map(
+    .x: 30, .y: 1, .width: 24, .height: 6, .title: &quot;Drop here&quot;,
+    .droppable: true, .drop_types: [&quot;file&quot;],
+    .drop_filter: map(.prefix: &quot;report&quot;)
+))
+rt::add(0, target)</code></pre>
+<ul>
+<li><code>draggable: true</code> makes a widget/items draggable;
+<code>drag_type</code> names the payload type (defaults to the widget
+kind). <code>drag_data</code> supplies a custom payload for generic
+widgets; <code>drag_threshold</code> (default 2 cells) prevents
+accidental drags.</li>
+<li><code>droppable: true</code> accepts drops; <code>drop_types</code>
+whitelists types (<code>"*"</code> is a wildcard).
+<code>drop_filter</code> adds declarative checks: <code>prefix</code>,
+<code>contains</code>, <code>keys</code>, <code>match</code> (map
+subset), <code>min_items</code>, and <code>max_items</code>.</li>
+<li>Events are <code>drag_start</code>, <code>drag_enter</code>,
+<code>drag_leave</code>, <code>drop</code>, and <code>drag_end</code>.
+Payload fields include <code>source</code>, <code>source_index</code>,
+<code>item</code>, <code>value</code>, <code>drag_type</code>, and
+target fields <code>target</code>, <code>target_index</code>,
+<code>target_item</code>, <code>zone</code>, <code>x</code>,
+<code>y</code>. Multi-selected table rows include <code>items</code>,
+<code>values</code>, <code>indices</code>, and <code>count</code>.</li>
+<li><code>drag_ghost</code> (default true) draws a label near the
+pointer; dragging near the top/bottom of scroll views, panel areas,
+tables, log views, or Markdown auto-scrolls. Escape cancels and emits
+<code>drag_end</code> with <code>cancelled: true</code> (outside release
+emits <code>dropped: false</code>). Source and target rectangles use
+<code>dragging</code>/<code>drop_target</code> styles.</li>
+</ul>
+<p>Scrollbars on tables, scroll views, and scrollable
+<code>panel_area</code>s can be clicked and dragged: the thumb moves
+proportionally, emitting <code>scroll</code> with
+<code>dragging: true</code> during drag and <code>scroll_end</code> on
+release (Escape restores the starting offset with
+<code>cancelled: true</code>).</p>
+<p>Panel layouts add richer interactions:</p>
+<ul>
+<li><code>resizable: true</code> on horizontal/vertical containers or
+<code>panel_area</code> enables panel-edge resizing;
+<code>splitter</code> enables divider resizing. Constraints use child
+<code>min_width</code>/<code>min_height</code> and <code>max_*</code>;
+<code>linked: true</code> redistributes remaining space to other
+siblings. Resize events are
+<code>resize_start</code>/<code>resize</code>/<code>resize_end</code>
+with <code>widget</code>, <code>index</code> (where useful),
+<code>ratios</code>, <code>sizes</code>, and <code>axis</code> on
+<code>panel_area</code>.</li>
+<li><code>reorderable: true</code> on containers/<code>panel_area</code>
+lets movable children (<code>movable</code>, default true) be dragged by
+title bar or with <code>move_modifier</code> (<code>alt</code> default,
+<code>ctrl</code>, <code>shift</code>, or <code>none</code>). Drops
+resolve the deepest visible reorderable container under the pointer,
+allowing reparenting between containers and implicit rows; events are
+<code>move_start</code>/<code>move</code>/<code>move_end</code> with
+source/target container and child handles.</li>
+<li>In <code>panel_area</code>, a direct child can be
+<code>floating: true</code> with
+<code>float_x</code>/<code>float_y</code> (1-based within area content),
+<code>float_width</code>, <code>float_height</code>, and
+<code>float_z</code>. Floating panels draw above tiled panels, raise on
+click, move by title drag, and resize from left/right/bottom edges or
+corners. Dragging a tiled panel outside the area detaches it; with
+<code>dock_modifier</code> (default <code>ctrl</code>) dropping onto a
+tiled panel redocks it. <code>floating: false</code> returns it to tiled
+layout.</li>
+<li><code>modal</code> (alias <code>dialog</code>) is an opaque panel
+overlay that restricts focus to descendants while visible; it uses the
+<code>modal</code> border role and restores previous focus when
+hidden/removed.</li>
+<li>Escape cancels active panel moves and panel/floating/splitter
+resizes, restoring the pre-drag snapshot and emitting
+<code>move_end</code>/<code>resize_end</code> with
+<code>cancelled: true</code>.</li>
+</ul>
+<h2 id="g.8-effects-and-background-updates">G.8 Effects and background
+updates</h2>
+<p>Attach an effect to a widget with <code>effect</code> to animate a
+reveal. Effects are driven by <code>rt::poll()</code> and emit
+<code>effect_end</code> when complete.</p>
+<ul>
+<li><code>wipe</code> reveals by clipping in
+<code>effect_direction</code> (<code>left</code> default,
+<code>right</code>, <code>up</code>, <code>down</code>);
+<code>slide</code> translates content into place; <code>fade</code>
+blends colors through the theme’s color mode with quantized fallback;
+<code>dissolve</code> reveals cells with a stable hash pattern;
+<code>clear</code> is a reveal mask useful for clearing overlays. Hiding
+a widget with an effect records a clearing overlay over its old
+rectangle.</li>
+<li><code>effect_ms</code> is duration (default 300),
+<code>effect_loop</code> repeats, <code>effect_easing</code> is
+<code>linear</code>, <code>ease_in</code>, <code>ease_out</code>, or
+<code>ease_in_out</code>, and <code>effect_fps</code> (1–120, default
+30) controls frame cadence (root or per-widget).</li>
+<li>Root <code>reduced_motion: true</code> completes active effects
+immediately and emits <code>effect_end</code> with
+<code>reduced_motion: true</code>; use it for accessibility.</li>
+</ul>
+<p>Background tasks should not mutate widgets directly. Use
+<code>rt::submit(handle, options[, timeout_ms])</code>: updates for the
+same handle coalesce and are applied before the next poll/render/get. A
+positive timeout waits for queue space, a negative timeout waits until
+space/close/cancel, and <code>0</code> is nonblocking.
+<code>rt::post(event_map[, timeout_ms])</code> queues custom events for
+<code>rt::poll()</code>. Both queues are bounded at 256 entries; full
+queues return errors or use the requested backpressure wait. Updates for
+destroyed widgets are skipped; apply failures on live widgets emit
+<code>update_error</code> with <code>widget</code> and
+<code>error</code>. Only one task should call <code>rt::poll()</code>
+per session; concurrent calls error.</p>
+<h2 id="g.9-suspending-for-external-tools">G.9 Suspending for external
+tools</h2>
+<p>Do not run an interactive CLI or editor while RTUI owns the terminal.
+Use <code>rt::suspend()</code> to restore the terminal, run the external
+command, then <code>rt::resume()</code> to re-enter raw/alternate mode
+and redraw:</p>
+<pre class="za"><code>rt::suspend()
+try
+    # run the external interactive command here
+catch err
+    rt::resume()
+    throw err
+endtry
+rt::resume()</code></pre>
+<p><code>text_area</code> is intentionally a simple editor;
+suspend/resume is the intended handoff for full-featured external
+editors. Closing while suspended leaves the terminal restored. While
+suspended, render/poll report a suspended-session error; call resume
+before continuing the UI loop.</p>
+<h2 id="g.10-testing-and-troubleshooting">G.10 Testing and
+troubleshooting</h2>
+<ul>
+<li>RTUI requires a real terminal or PTY. Outside a TTY,
+<code>rt::open()</code> errors.</li>
+<li>Always wrap the session in <code>try</code>/<code>catch</code> and
+close in the catch path as well. <code>rt::close()</code> is idempotent
+and safe to call twice.</li>
+<li>Never mix <code>println</code>, logging, or blocking immediate
+TUI/input calls into an active session; use widgets, files, or
+<code>rt::post</code> instead. On exit, call <code>rt::close()</code>
+before printing normal output.</li>
+<li>Text is sanitized: ANSI/OSC escape sequences and C0/C1 controls are
+stripped, invalid UTF-8 is rejected, and combining marks/wide/emoji
+clusters are kept intact. Wide glyphs occupy two cells; widgets clip to
+parent content.</li>
+<li>If geometry is surprising, inspect <code>rt::get(handle)</code>
+after render for <code>allocated_x/y/width/height</code>,
+<code>children</code>, and resolved table column widths.</li>
+<li>Prefer a positive <code>rt::poll(200)</code> timeout rather than
+busy-looping with <code>0</code>. <code>nil</code> means timeout, not
+failure; always handle ignored events cleanly.</li>
+<li>Test interactions under a PTY harness; existing tests under
+<code>tests/</code> and <code>eg/rt</code> examples show how to drive
+keyboard/mouse input deterministically.</li>
+</ul>
+<h2 id="g.11-examples-to-study">G.11 Examples to study</h2>
+<ul>
+<li><code>./za eg/rt/ansigallery/ansigallery.za [base_url]</code> — ANSI
+art gallery example using a native-cell <code>canvas</code>.</li>
+<li><code>./za eg/rt/filebrowser/filebrowser.za [directory]</code> —
+directory browser and text viewer with <code>text_area</code>, status
+bar, and suspend/resume integration.</li>
+<li><code>./za eg/rt/themegallery/themegallery.za</code> — interactive
+theme gallery with a menubar, modal, charts, collections, and
+<code>theme_from_tui</code>.</li>
+<li><code>./za eg/rt/minesweeper/minesweeper.za</code> — colour/Unicode
+game with menus, keyboard/mouse input, and custom styling.</li>
+<li><code>./za eg/rt/mandelbrot/mandelbrot.za [mode] [cols rows] [max_iter]</code>
+— animated RGB half-block renderer using manual <code>rt::put</code>
+rendering.</li>
+<li><code>./za eg/rt/fps/fps.za [mode] [seconds] [cols] [rows]</code> —
+widget and manual renderer throughput benchmark.</li>
+<li><code>./za eg/rt/mon/mon.za</code> — full dashboard using panel
+areas, charts, tables, themes, and persisted table widths.</li>
+<li><code>./za eg/rt/logviewer/logviewer.za [logfile]</code> — real log
+browser with file selection, drag-and-drop loading, dates, charts,
+tooltips, and color picker.</li>
+</ul>
+<p>For exhaustive option, widget, event, and theme documentation,
+continue to <a href="#appendix-h-rtui-reference">Appendix H — RTUI
+Reference</a>.</p>
+<h1 id="appendix-h-rtui-reference">Appendix H — RTUI Reference</h1>
+<p>This appendix documents every RTUI function, widget, shared option,
+event, and theme component. For a guided introduction and complete
+examples, see <a href="#appendix-g-rtui-tutorial">Appendix G — RTUI
+Tutorial</a>.</p>
+<h2 id="h.1-conventions-and-value-types">H.1 Conventions and value
+types</h2>
+<ul>
+<li>Handles are non-negative integers. Handle <code>0</code> is the root
+widget. Most widget functions return an error if a handle is unknown or
+an option is invalid.</li>
+<li>Geometry (<code>x</code>, <code>y</code>, <code>width</code>,
+<code>height</code>, padding, spacing, float positions) is measured in
+terminal cells. Coordinates are 1-based.</li>
+<li>Options are merged onto existing widget state by
+<code>rt::set()</code>. Validation is atomic: if any option in the
+update is invalid, the widget is unchanged.</li>
+<li>Strings are sanitized before rendering: C0/C1 controls, terminal
+escapes, and invalid UTF-8 are rejected or stripped as documented in
+H.7.</li>
+<li>Numeric options accept Za integer/number values; integers are
+truncated only where the option is documented as integer.
+<code>float</code> values are used for <code>flex</code>,
+<code>value</code>/<code>min</code>/<code>max</code>/<code>step</code>,
+chart data, and percentages.</li>
+<li>Arrays accept Za list syntax <code>[...]</code>; maps use
+<code>map(.key: value, ...)</code> syntax (or <code>.key value</code>
+without the colon).</li>
+<li><strong>Colors</strong> accept:
+<ul>
+<li>Packed RTUI colors from <code>rt::color_rgb(r, g, b)</code> or
+<code>rt::color_index(n)</code>.</li>
+<li>Named colors: <code>black</code>, <code>red</code>,
+<code>green</code>, <code>yellow</code>, <code>blue</code>,
+<code>magenta</code>, <code>cyan</code>, <code>white</code>,
+<code>gray</code>/<code>grey</code>, and <code>bright_red</code>,
+<code>bright_green</code>, <code>bright_yellow</code>,
+<code>bright_blue</code>, <code>bright_magenta</code>,
+<code>bright_cyan</code>, <code>bright_white</code>.</li>
+<li>Hex strings <code>#rgb</code> and <code>#rrggbb</code>
+(case-insensitive).</li>
+<li><code>transparent</code>, <code>none</code>, <code>default</code>,
+or <code>""</code> to clear a color (<code>0</code>).</li>
+</ul></li>
+<li><strong>Style roles</strong> in widget options must exist in the
+active theme; the default theme supplies all roles listed in H.6.
+<code>rt::theme_set()</code> can add custom roles.</li>
+<li>The theme <code>color_mode</code> quantizes RGB colors when
+rendering; packed values remain available for introspection through
+<code>rt::get()</code>.</li>
+</ul>
+<h2 id="h.2-functions">H.2 Functions</h2>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Function</th>
+<th>Arguments and return</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rt::open()</code></td>
+<td>none → bool</td>
+<td>Enters raw mode, alternate screen, hides the cursor, enables mouse
+reporting, and creates the root. Only one session may be open. Fails
+outside a TTY or when raw/alternate/cursor/mouse setup fails; failed
+setup restores already-changed state.</td>
+</tr>
+<tr>
+<td><code>rt::close()</code></td>
+<td>none → bool</td>
+<td>Restores mouse mode, cursor, alternate screen, and terminal
+attributes. Idempotent; safe in catch blocks. Clears queued
+updates/events and marks the session closed.</td>
+</tr>
+<tr>
+<td><code>rt::size()</code></td>
+<td>none → <code>[cols, rows]</code></td>
+<td>Refreshes and returns current terminal dimensions. Poll also detects
+resizes and emits a <code>resize</code> event.</td>
+</tr>
+<tr>
+<td><code>rt::clear()</code></td>
+<td>none → bool</td>
+<td>Clears the desired cell buffer without changing widget state. Useful
+for manual rendering; next render repaints.</td>
+</tr>
+<tr>
+<td><code>rt::invalidate()</code></td>
+<td>none → bool</td>
+<td>Forces the next render to redraw the full screen instead of using
+differential updates.</td>
+</tr>
+<tr>
+<td><code>rt::put(row, col, text)</code></td>
+<td>int, int, string → int</td>
+<td>Places sanitized text at a 1-based cell in manual-renderer mode
+(when no widgets are used). Returns cells placed. Ignored/clipped at
+bounds.</td>
+</tr>
+<tr>
+<td><code>rt::render()</code></td>
+<td>none → bool</td>
+<td>Lays out and renders immediately, draining pending
+<code>rt::submit()</code> updates first. In composed mode draws changed
+cells; in manual mode draws cells from <code>rt::put</code>.</td>
+</tr>
+<tr>
+<td><code>rt::color_rgb(r, g, b)</code></td>
+<td>0..255 ints → packed color</td>
+<td>Packs an RGB color for theme/widget
+<code>.fg</code>/<code>.bg</code>/<code>.color</code> options. Rejects
+out-of-range components.</td>
+</tr>
+<tr>
+<td><code>rt::color_index(index)</code></td>
+<td>0..255 int → packed color</td>
+<td>Packs an indexed terminal palette color.</td>
+</tr>
+<tr>
+<td><code>rt::theme_default()</code></td>
+<td>none → bool</td>
+<td>Restores the built-in default theme and invalidates the
+renderer.</td>
+</tr>
+<tr>
+<td><code>rt::theme_set(map)</code></td>
+<td>theme map → bool</td>
+<td>Validates and applies a partial or complete theme over defaults.
+Unknown sections/keys, malformed colors/glyphs/formats, and bad
+references fail atomically.</td>
+</tr>
+<tr>
+<td><code>rt::theme_get()</code></td>
+<td>none → map</td>
+<td>Returns the active normalized theme map with <code>styles</code>,
+<code>borders</code>, <code>border_styles</code>, <code>glyphs</code>,
+<code>formats</code>, and <code>color_mode</code>.</td>
+</tr>
+<tr>
+<td><code>rt::create(type)</code></td>
+<td>widget type string → handle</td>
+<td>Creates a widget in detached state. Accepts canonical names and
+aliases from H.4. Unknown types error.</td>
+</tr>
+<tr>
+<td><code>rt::set(handle, options)</code></td>
+<td>handle, map → bool</td>
+<td>Validates and merges widget options; handle <code>0</code>
+configures root/session options. Triggers effects, floating clamping,
+layout invalidation, and option-specific refreshes (file selector,
+menubar).</td>
+</tr>
+<tr>
+<td><code>rt::get(handle)</code></td>
+<td>handle → map</td>
+<td>Returns normalized options plus computed/read-only fields (H.8),
+current <code>focused</code> state, and allocated geometry after laying
+out the current tree.</td>
+</tr>
+<tr>
+<td><code>rt::add(parent, child)</code></td>
+<td>handles → bool</td>
+<td>Reparents/attaches a widget under root or another widget. Rejects
+cycles and non-widget handles.</td>
+</tr>
+<tr>
+<td><code>rt::remove(handle)</code></td>
+<td>handle → bool</td>
+<td>Detaches and destroys a widget and all descendants; cannot remove
+root. Restores modal/focus state as needed.</td>
+</tr>
+<tr>
+<td><code>rt::append(handle, value)</code></td>
+<td>handle, any → bool</td>
+<td>Appends to <code>items</code> for list-like widgets, appends a row
+to a table, appends text to an input/text area, or appends a line to a
+log view.</td>
+</tr>
+<tr>
+<td><code>rt::from_md(markdown)</code></td>
+<td>string → handle</td>
+<td>Creates a scrollable <code>markdown</code> widget with the given
+text and returns its handle (not attached).</td>
+</tr>
+<tr>
+<td><code>rt::ansi_art(text[,encoding])</code></td>
+<td>string, optional encoding → array</td>
+<td>Parses plain/ANSI art through a screen-buffer emulator into canvas
+cell rows. Supports SGR reset/attributes, standard/bright 16-color,
+256-color, and truecolor; cursor up/down/forward/back, CNL/CPL,
+CHA/VPA/CUP/HVP, save/restore cursor; erase display/line, insert/delete
+characters; CR/LF/BS/TAB and autowrap; and private mode <code>?7</code>
+autowrap toggling. Optional encoding is <code>auto</code> (default:
+valid UTF-8 else CP437), <code>utf8</code>, or <code>cp437</code>.
+Trailing SAUCE metadata supplies the fixed screen width/height (opaque
+padded frame); trailing comments are clipped. Stops at 0x1a SAUCE
+EOF.</td>
+</tr>
+<tr>
+<td><code>rt::ansi_art_file(path[,encoding])</code></td>
+<td>path, optional encoding → array</td>
+<td>Reads the file and decodes/parses it like <code>rt::ansi_art</code>
+(including SAUCE dimensions and screen emulation); returns an error if
+unreadable or encoding is unsupported.</td>
+</tr>
+<tr>
+<td><code>rt::poll([timeout_ms])</code></td>
+<td>optional int → event map or nil</td>
+<td>Applies pending updates, advances effects/tooltips, renders dirty
+state, then waits for the next event. <code>0</code> is nonblocking;
+positive waits up to that many milliseconds; negative waits indefinitely
+until event/close/cancel. Returns <code>nil</code> on
+timeout/close/cancel. Only one task may poll a session at a time.</td>
+</tr>
+<tr>
+<td><code>rt::focus(handle)</code></td>
+<td>handle → bool</td>
+<td>Assigns keyboard focus when the widget is focusable/enabled/visible.
+A negative handle clears focus. Emits/queues a <code>focus</code> event
+when focus changes.</td>
+</tr>
+<tr>
+<td><code>rt::focused()</code></td>
+<td>none → handle</td>
+<td>Returns the current focus handle or <code>-1</code>.</td>
+</tr>
+<tr>
+<td><code>rt::post(event[, timeout_ms])</code></td>
+<td>event map, optional int → bool</td>
+<td>Enqueues a custom event map (requires non-empty string
+<code>type</code>) on the bounded event queue. The next poll returns it
+in order. Positive timeout waits for space; negative waits until
+space/close/cancel.</td>
+</tr>
+<tr>
+<td><code>rt::submit(handle, options[, timeout_ms])</code></td>
+<td>handle, options map, optional int → bool</td>
+<td>Queues an asynchronous widget update. Updates for the same handle
+coalesce; poll/render/get drain them in order and validate identically
+to <code>rt::set()</code>. Updates for destroyed widgets are skipped;
+application failures emit <code>update_error</code>. Timeout semantics
+match <code>post</code>. Queue capacity is 256.</td>
+</tr>
+<tr>
+<td><code>rt::bind_key(spec, action)</code></td>
+<td>key spec string, action string → bool</td>
+<td>Registers a custom key binding. Matching key input returns an
+<code>action</code> event with <code>binding</code> and
+<code>action</code>. Specs include <code>ctrl_l</code>, <code>f5</code>,
+<code>char:q</code>, etc. Empty specs/actions error.</td>
+</tr>
+<tr>
+<td><code>rt::unbind_key(spec)</code></td>
+<td>string → bool</td>
+<td>Removes a custom key binding.</td>
+</tr>
+<tr>
+<td><code>rt::clipboard_set(text)</code></td>
+<td>string → bool</td>
+<td>Stores text in the RTUI clipboard and emits OSC 52 when the terminal
+is active. Empty text clears storage without emitting.</td>
+</tr>
+<tr>
+<td><code>rt::clipboard_get()</code></td>
+<td>none → string</td>
+<td>Returns the RTUI clipboard text.</td>
+</tr>
+<tr>
+<td><code>rt::set_title(title)</code></td>
+<td>string → bool</td>
+<td>Sets terminal title/icon name with OSC 0 using a sanitized
+single-line title.</td>
+</tr>
+<tr>
+<td><code>rt::notify(title, body)</code></td>
+<td>strings → bool</td>
+<td>Emits a terminal notification using OSC 9 (<code>title: body</code>
+when body is non-empty). Control characters are sanitized.</td>
+</tr>
+<tr>
+<td><code>rt::synchronized_output(enabled)</code></td>
+<td>bool → bool</td>
+<td>Wraps future frame writes in DEC synchronized-output markers
+(<code>CSI ?2026h</code>/<code>l</code>).</td>
+</tr>
+<tr>
+<td><code>rt::theme_from_tui(style[, base])</code></td>
+<td>TUI style map, optional theme map → map</td>
+<td>Converts legacy TUI style map fields (<code>bg</code>,
+<code>fg</code>, <code>hi_bg</code>, <code>hi_fg</code>,
+<code>select_bg</code>, <code>select_fg</code>, <code>border</code>
+glyphs/colors) into a validated RTUI theme map over optional base
+theme.</td>
+</tr>
+<tr>
+<td><code>rt::suspend()</code></td>
+<td>none → bool</td>
+<td>Restores terminal modes/screens for running an external interactive
+command; marks session suspended. Render/poll report suspended-session
+errors until resume.</td>
+</tr>
+<tr>
+<td><code>rt::resume()</code></td>
+<td>none → bool</td>
+<td>Re-enters raw/alternate/cursor/mouse state, refreshes size,
+invalidates buffers, redraws.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="h.3-common-options">H.3 Common options</h2>
+<p>These options are accepted by multiple widget kinds. Widget-specific
+options are documented in H.4; read-only fields returned by
+<code>rt::get()</code> are in H.8.</p>
+<h3 id="placement-sizing-and-layout">Placement, sizing, and layout</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x</code>, <code>y</code></td>
+<td>int / <code>1</code></td>
+<td>1-based position in absolute layouts and as placement hints in
+containers. Values must be ≥ 1.</td>
+</tr>
+<tr>
+<td><code>width</code>, <code>height</code></td>
+<td>int / <code>0</code></td>
+<td>Requested cell width/height; <code>0</code> means
+intrinsic/preferred size or layout allocation.</td>
+</tr>
+<tr>
+<td><code>min_width</code>, <code>min_height</code></td>
+<td>int / <code>0</code></td>
+<td>Minimum size enforced during layout/resizing.</td>
+</tr>
+<tr>
+<td><code>max_width</code>, <code>max_height</code></td>
+<td>int / <code>0</code></td>
+<td>Maximum size (0 = unlimited).</td>
+</tr>
+<tr>
+<td><code>flex</code></td>
+<td>number ≥ 0 / <code>0</code></td>
+<td>Main-axis weight in horizontal/vertical containers; remaining space
+is shared by weight. In <code>scroll_view</code>, acts as explicit row
+height.</td>
+</tr>
+<tr>
+<td><code>width_pct</code>, <code>height_pct</code></td>
+<td>number 0..100 / <code>0</code></td>
+<td>Percentage sizing relative to available parent main-axis space.</td>
+</tr>
+<tr>
+<td><code>expand</code></td>
+<td>bool / kind-dependent</td>
+<td>Asks the parent to give the widget remaining space. Panels,
+containers, root, spacer, scroll_view, grid, dock, splitter default
+true; most leaves false.</td>
+</tr>
+<tr>
+<td><code>layout</code></td>
+<td>string / kind-dependent</td>
+<td>Container child layout: <code>absolute</code>,
+<code>vertical</code>, <code>horizontal</code>, <code>grid</code>, or
+<code>dock</code>. Panels/containers default <code>vertical</code>; root
+<code>absolute</code>.</td>
+</tr>
+<tr>
+<td><code>padding</code></td>
+<td>int or map / <code>0</code></td>
+<td>Inner inset. An int applies all sides; map keys <code>top</code>,
+<code>right</code>, <code>bottom</code>, <code>left</code>
+(non-negative).</td>
+</tr>
+<tr>
+<td><code>spacing</code></td>
+<td>int / <code>0</code></td>
+<td>Gap between adjacent children in
+vertical/horizontal/grid/panel_area/splitter layouts and extra spacing
+in panel areas.</td>
+</tr>
+<tr>
+<td><code>row_spacing</code></td>
+<td>int / <code>0</code></td>
+<td>Vertical gap between implicit rows in <code>panel_area</code>;
+defaults to <code>0</code>.</td>
+</tr>
+<tr>
+<td><code>align</code></td>
+<td>string / <code>"left"</code></td>
+<td>Cross-axis alignment: <code>left</code>, <code>center</code>,
+<code>right</code> (aliases <code>start</code>/<code>end</code>).</td>
+</tr>
+<tr>
+<td><code>valign</code></td>
+<td>string / <code>"top"</code></td>
+<td>Vertical alignment: <code>top</code>, <code>middle</code>,
+<code>bottom</code> (alias <code>center</code>).</td>
+</tr>
+<tr>
+<td><code>orientation</code></td>
+<td><code>horizontal</code>/<code>vertical</code> /
+<code>"horizontal"</code></td>
+<td>Orientation for progress, slider, split_pane, splitter, and
+scroll-related layout where applicable.</td>
+</tr>
+<tr>
+<td><code>columns</code></td>
+<td>int ≥ 1 / <code>2</code></td>
+<td>Column count for <code>grid</code> containers (also valid on other
+kinds though unused).</td>
+</tr>
+<tr>
+<td><code>dock</code></td>
+<td><code>top</code>/<code>bottom</code>/<code>left</code>/<code>right</code>/<code>fill</code>
+/ none</td>
+<td>Dock edge for children of a <code>dock</code> container.</td>
+</tr>
+<tr>
+<td><code>ratio</code></td>
+<td>number 0..1 / <code>0.5</code></td>
+<td>Split fraction for <code>split_pane</code>.</td>
+</tr>
+<tr>
+<td><code>ratios</code></td>
+<td>array of positive numbers / empty</td>
+<td>Weights for <code>splitter</code> children; number of entries should
+match visible children.</td>
+</tr>
+<tr>
+<td><code>direction</code></td>
+<td><code>ltr</code>/<code>rtl</code>/<code>btt</code>/<code>ttb</code>
+/ none</td>
+<td>Direction for charts (<code>up</code>/<code>down</code> are aliases
+for <code>btt</code>/<code>ttb</code>) and directional widgets.</td>
+</tr>
+<tr>
+<td><code>dock_modifier</code></td>
+<td><code>alt</code>/<code>ctrl</code>/<code>shift</code>/<code>none</code>
+/ <code>"ctrl"</code></td>
+<td>Modifier required to dock a floating panel onto a tiled target.</td>
+</tr>
+<tr>
+<td><code>move_modifier</code></td>
+<td><code>alt</code>/<code>ctrl</code>/<code>shift</code>/<code>none</code>
+/ <code>"alt"</code></td>
+<td>Modifier for moving a panel in a reorderable container.</td>
+</tr>
+<tr>
+<td><code>child_order</code></td>
+<td>array of child handles / none</td>
+<td>Reorders existing children to the listed order; must contain each
+child exactly once.</td>
+</tr>
+<tr>
+<td><code>tab_index</code></td>
+<td>int / <code>0</code></td>
+<td>Stable-sort priority for Tab focus order; lower values come
+first.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="visibility-state-and-accessibility">Visibility, state, and
+accessibility</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hidden</code></td>
+<td>bool / <code>false</code></td>
+<td>Excludes a widget from layout/hit-testing/rendering. Hiding a widget
+with an effect creates a clearing overlay.</td>
+</tr>
+<tr>
+<td><code>enabled</code></td>
+<td>bool / <code>true</code></td>
+<td>Disabled widgets render with <code>disabled</code>, reject
+input/activation, and cannot receive focus. Disabling cancels active
+drags/resizes.</td>
+</tr>
+<tr>
+<td><code>focusable</code></td>
+<td>bool / kind-dependent</td>
+<td>Allows keyboard focus and inclusion in Tab order. Interactive leaves
+default true; panels/labels default false unless set.</td>
+</tr>
+<tr>
+<td><code>scrollable</code></td>
+<td>bool / <code>false</code></td>
+<td>Enables scrolling in <code>panel_area</code> (and affects scroll
+layout); scrollable panel areas use explicit row heights and accept
+vertical scrolling.</td>
+</tr>
+<tr>
+<td><code>accessible_role</code>, <code>accessible_label</code>,
+<code>accessible_description</code></td>
+<td>strings / <code>""</code></td>
+<td>Accessibility metadata returned by <code>rt::get()</code>.
+<code>accessible_description</code> is used as tooltip fallback when no
+explicit tooltip exists.</td>
+</tr>
+<tr>
+<td><code>dir</code></td>
+<td><code>ltr</code>/<code>rtl</code>/<code>auto</code> /
+<code>""</code></td>
+<td>Text direction metadata exposed via <code>rt::get()</code>;
+terminal-level shaping is not implemented.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="borders-styling-and-backgrounds">Borders, styling, and
+backgrounds</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>border</code></td>
+<td>bool or style name / <code>"none"</code> except panel/modal
+<code>"default"</code></td>
+<td><code>true</code> means <code>default</code>; <code>false</code>
+means <code>none</code>; otherwise a built-in or custom border style
+name. <code>default</code> resolves via the theme border role for the
+widget kind.</td>
+</tr>
+<tr>
+<td><code>title</code></td>
+<td>string / <code>""</code></td>
+<td>Title drawn in the top border; uses <code>title_role</code>.</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td>string / <code>""</code></td>
+<td>Primary text/content for labels, buttons, checkboxes, switches,
+inputs, text areas, status bars, fuzzy selectors, and menus. Setting
+text on inputs resets cursor/selection/scroll; on fuzzy selectors resets
+filter selection; on markdown resets scroll.</td>
+</tr>
+<tr>
+<td><code>style_role</code></td>
+<td>theme role / <code>"base"</code> (some kinds default
+differently)</td>
+<td>Base style role for normal content. Button defaults to
+<code>button</code>, input/text_area to <code>input</code>, status to
+<code>status</code>, tree prefix uses <code>tree_role</code>. Unknown
+roles error.</td>
+</tr>
+<tr>
+<td><code>border_role</code></td>
+<td>theme role / <code>"panel_border"</code></td>
+<td>Color/style for border glyphs. Invalid roles error.</td>
+</tr>
+<tr>
+<td><code>title_role</code></td>
+<td>theme role / <code>"panel_title"</code></td>
+<td>Color/style for panel titles.</td>
+</tr>
+<tr>
+<td><code>fill_role</code></td>
+<td>theme role / <code>"progress_fill"</code></td>
+<td>Fill style for progress, slider, and chart base series.</td>
+</tr>
+<tr>
+<td><code>empty_role</code></td>
+<td>theme role / <code>"progress_empty"</code></td>
+<td>Unfilled style for progress/slider and chart empty/background role
+(<code>graph_background</code> baseline).</td>
+</tr>
+<tr>
+<td><code>label_role</code></td>
+<td>theme role / <code>"progress_label"</code></td>
+<td>Role for progress/slider labels.</td>
+</tr>
+<tr>
+<td><code>tree_role</code></td>
+<td>theme role / <code>"muted"</code></td>
+<td>Style for tree/table branch connector prefixes.</td>
+</tr>
+<tr>
+<td><code>fg</code>, <code>bg</code></td>
+<td>color / inherited</td>
+<td>Per-widget foreground/background override; accepts packed colors,
+names, hex strings, or clear values.</td>
+</tr>
+<tr>
+<td><code>bold</code>, <code>dim</code>, <code>italic</code>,
+<code>underline</code>, <code>blink</code>, <code>reverse</code>,
+<code>hidden_attr</code>, <code>crossed</code></td>
+<td>bool / inherited off</td>
+<td>Text attribute overrides; <code>hidden_attr</code> is the
+hidden-text attribute (not widget visibility).</td>
+</tr>
+<tr>
+<td><code>background</code></td>
+<td>string / <code>""</code></td>
+<td>Plain multiline text pattern rendered on the widget background
+(e.g. <code>"· "</code> or plain ASCII/Unicode art). Replaces any
+<code>background_art</code>/<code>background_ansi</code> value.
+Positioning/scaling uses
+<code>background_fit</code>/<code>background_align</code>/<code>background_valign</code>;
+default <code>tile</code> repeats the pattern from the top-left.</td>
+</tr>
+<tr>
+<td><code>background_art</code></td>
+<td>array / empty</td>
+<td>Canvas-style art rows rendered as the widget background (use
+<code>rt::ansi_art(text)</code> or <code>rt::ansi_art_file(path)</code>,
+or raw cell maps). Replaces <code>background</code>. Not wrapped in
+escape parsing again; cell maps may set style
+roles/colors/attributes.</td>
+</tr>
+<tr>
+<td><code>background_ansi</code></td>
+<td>string / <code>""</code></td>
+<td>Convenience option that parses plain/ANSI SGR art immediately into
+<code>background_art</code> and clears <code>background</code>. Also
+clears background text if both were set.</td>
+</tr>
+<tr>
+<td><code>background_fit</code></td>
+<td><code>tile</code>/<code>none</code>/<code>contain</code>/<code>stretch</code>/<code>cover</code>
+/ <code>"tile"</code></td>
+<td>How background art/pattern fits the widget rectangle.
+<code>tile</code> repeats rows/pattern; <code>none</code> natural size;
+<code>contain</code> scales up/down preserving cell-grid aspect;
+<code>stretch</code> fills width and height independently;
+<code>cover</code> scales to fill and crops overflow.</td>
+</tr>
+<tr>
+<td><code>background_align</code></td>
+<td><code>left</code>/<code>center</code>/<code>right</code> /
+<code>"left"</code></td>
+<td>Horizontal placement/crop origin for background art when
+smaller/larger than the widget.</td>
+</tr>
+<tr>
+<td><code>background_valign</code></td>
+<td><code>top</code>/<code>middle</code>/<code>bottom</code> /
+<code>"top"</code></td>
+<td>Vertical placement/crop origin for background art.</td>
+</tr>
+<tr>
+<td><code>background_role</code></td>
+<td>theme role / <code>"muted"</code></td>
+<td>Base theme style for background text/art; per-cell style maps
+override it.</td>
+</tr>
+<tr>
+<td><code>art_fit</code></td>
+<td><code>none</code>/<code>contain</code>/<code>stretch</code>/<code>cover</code>
+/ <code>"none"</code></td>
+<td>Scaling/fit mode for <code>canvas</code> content (<code>none</code>
+keeps natural cell size and clips; others fit the canvas content box).
+Scaling samples/repeats terminal cells and is not faithful for
+fixed-cell ANSI art.</td>
+</tr>
+<tr>
+<td><code>art_align</code></td>
+<td><code>left</code>/<code>center</code>/<code>right</code> /
+<code>"left"</code></td>
+<td>Horizontal alignment/crop origin for canvas content inside its
+content rectangle. Use <code>left</code> when panning oversized
+art.</td>
+</tr>
+<tr>
+<td><code>art_valign</code></td>
+<td><code>top</code>/<code>middle</code>/<code>bottom</code> /
+<code>"top"</code></td>
+<td>Vertical alignment/crop origin for canvas content. Use
+<code>top</code> when panning oversized art.</td>
+</tr>
+<tr>
+<td><code>art_offset_x</code>, <code>art_offset_y</code></td>
+<td>int ≥ 0 / <code>0</code></td>
+<td>Native canvas pan offsets in cells, applied after alignment and
+before clipping. Use with <code>art_align</code>/<code>art_valign</code>
+<code>left</code>/<code>top</code> for oversized art; clips at content
+bounds.</td>
+</tr>
+<tr>
+<td><code>format</code></td>
+<td><code>percent</code>/<code>count</code>/<code>both</code>/<code>none</code>
+or template / <code>"percent"</code></td>
+<td>Progress display format. Templates may use <code>{percent}</code>,
+<code>{value}</code>, <code>{max}</code>, <code>{remaining}</code>,
+<code>{width}</code>.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="tooltips">Tooltips</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tooltip</code></td>
+<td>string / <code>""</code></td>
+<td>Text shown in a hovering tooltip after delay; falls back to
+<code>accessible_description</code> if empty.</td>
+</tr>
+<tr>
+<td><code>tooltip_delay_ms</code></td>
+<td>int ≥ 0 / <code>500</code></td>
+<td>Hover delay before showing a tooltip. Set on root for all widgets or
+per widget. <code>0</code> shows immediately.</td>
+</tr>
+<tr>
+<td><code>tooltip_role</code></td>
+<td>theme role / <code>"tooltip"</code></td>
+<td>Body style for tooltip overlay.</td>
+</tr>
+<tr>
+<td><code>tooltip_border_role</code></td>
+<td>theme role / <code>"tooltip_border"</code></td>
+<td>Border glyph style for tooltip overlay.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="numeric-selection-and-text-state">Numeric, selection, and text
+state</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>value</code>, <code>min</code>, <code>max</code></td>
+<td>number / <code>0</code>, <code>0</code>, <code>100</code></td>
+<td>Scalar value and range for progress, slider, and charts.
+<code>min</code>/<code>max</code> on charts fix axis bounds and disable
+auto-scaling.</td>
+</tr>
+<tr>
+<td><code>step</code></td>
+<td>number &gt; 0 / <code>1</code></td>
+<td>Increment for slider/step values.</td>
+</tr>
+<tr>
+<td><code>checked</code></td>
+<td>bool / <code>false</code></td>
+<td>Check/toggle state for checkbox, switch, and checkbox-group initial
+state.</td>
+</tr>
+<tr>
+<td><code>indeterminate</code></td>
+<td>bool / <code>false</code></td>
+<td>Mixed state for checkbox; setting true clears
+<code>checked</code>.</td>
+</tr>
+<tr>
+<td><code>tristate</code></td>
+<td>bool / <code>false</code></td>
+<td>Enables three-state toggling for checkbox.</td>
+</tr>
+<tr>
+<td><code>items</code></td>
+<td>array / kind-dependent</td>
+<td>Choices for list/radio/checkbox_group/menu/dropdown/menubar, items
+for file/fuzzy selectors, frames for spinner, canvas rows, or palette
+colors for color_picker.</td>
+</tr>
+<tr>
+<td><code>selected</code></td>
+<td>int ≥ 0 / <code>0</code></td>
+<td>Zero-based active index for lists, menus, dropdowns, tabs, radio
+groups, spinner frames, color picker palette, table rows, etc.
+Out-of-range values error where validated; renderers clamp.</td>
+</tr>
+<tr>
+<td><code>placeholder</code></td>
+<td>string / <code>""</code></td>
+<td>Placeholder text for empty input/text_area.</td>
+</tr>
+<tr>
+<td><code>detail</code></td>
+<td>string / <code>""</code></td>
+<td>Right-aligned detail text for <code>status_bar</code>.</td>
+</tr>
+<tr>
+<td><code>max_length</code></td>
+<td>int ≥ 0 / <code>0</code></td>
+<td>Input character limit; 0 means unlimited.</td>
+</tr>
+<tr>
+<td><code>cursor</code></td>
+<td>int ≥ 0 / end of text</td>
+<td>Input/text_area cursor position in runes; setting clamps to text
+length and clears selection.</td>
+</tr>
+<tr>
+<td><code>masked</code> (alias <code>password</code>)</td>
+<td>bool / <code>false</code></td>
+<td>Displays input characters as mask glyphs while preserving actual
+text/events.</td>
+</tr>
+<tr>
+<td><code>open</code></td>
+<td>bool / <code>false</code></td>
+<td>Whether dropdown/menubar popup is open.</td>
+</tr>
+<tr>
+<td><code>scroll</code>, <code>scroll_x</code></td>
+<td>int ≥ 0 / <code>0</code></td>
+<td>Vertical and horizontal scroll offsets for scrollable
+widgets/inputs/tables/log views/markdown. Exact clamping is
+widget-specific.</td>
+</tr>
+<tr>
+<td><code>follow</code></td>
+<td>bool / true for log_view</td>
+<td>Whether <code>log_view</code> follows the end of its items;
+scrolling up clears follow, reaching bottom restores it.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="data-display-options">Data display options</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>headers</code></td>
+<td>array / empty</td>
+<td>Column header labels for <code>table</code>.</td>
+</tr>
+<tr>
+<td><code>rows</code></td>
+<td>array / empty</td>
+<td>Table rows: arrays or maps (<code>cells</code>,
+<code>children</code>, <code>expanded</code>, <code>id</code>,
+<code>style_role</code>, <code>cell_styles</code>). Validated/normalized
+on set.</td>
+</tr>
+<tr>
+<td><code>column_widths</code></td>
+<td>array of ints ≥ 0 / auto</td>
+<td>Initial/explicit table column widths. <code>rt::get()</code> returns
+<code>resolved_column_widths</code>.</td>
+</tr>
+<tr>
+<td><code>ellipsis</code></td>
+<td>bool / <code>true</code> for table</td>
+<td>Truncate clipped cell/table text with an ellipsis; labels/other
+widgets may opt in.</td>
+</tr>
+<tr>
+<td><code>wrap</code></td>
+<td>bool / <code>false</code></td>
+<td>Word-wrap labels and markdown text instead of single-line
+clipping.</td>
+</tr>
+<tr>
+<td><code>hscroll</code></td>
+<td>bool / <code>false</code></td>
+<td>Enables horizontal scrolling for tables.</td>
+</tr>
+<tr>
+<td><code>resizable_columns</code></td>
+<td>bool / <code>true</code> for table</td>
+<td>Enables drag-resizing table columns; setting false restores/prevents
+resize state.</td>
+</tr>
+<tr>
+<td><code>multi_select</code></td>
+<td>bool / <code>false</code></td>
+<td>Enables Ctrl-click multi-row selection and copy for tables.</td>
+</tr>
+<tr>
+<td><code>sortable</code></td>
+<td>bool / <code>false</code></td>
+<td>Header clicks emit <code>sort</code> events.</td>
+</tr>
+<tr>
+<td><code>sort_column</code></td>
+<td>int ≥ -1 / <code>-1</code></td>
+<td>Column index that displays the sort indicator.</td>
+</tr>
+<tr>
+<td><code>sort_desc</code></td>
+<td>bool / <code>false</code></td>
+<td>Displays descending indicator when sortable/active.</td>
+</tr>
+<tr>
+<td><code>tree</code></td>
+<td>bool / <code>false</code></td>
+<td>For tables, enables hierarchical row maps with children; for tree
+widgets, this option is accepted as a compatibility flag.</td>
+</tr>
+<tr>
+<td><code>tree_column</code></td>
+<td>int ≥ -1 / <code>-1</code></td>
+<td>Table column that receives tree connectors; -1 disables.</td>
+</tr>
+<tr>
+<td><code>tree_role</code></td>
+<td>theme role / <code>"muted"</code></td>
+<td>Color/style for tree connector prefixes.</td>
+</tr>
+<tr>
+<td><code>path</code></td>
+<td>string / <code>"."</code></td>
+<td>Directory for <code>file_selector</code>; changing it refreshes
+entries and resets selection if different.</td>
+</tr>
+<tr>
+<td><code>values</code></td>
+<td>array of numbers / empty</td>
+<td>Chart data for a single implicit series.</td>
+</tr>
+<tr>
+<td><code>series</code></td>
+<td>array of maps / empty</td>
+<td>Chart series maps with <code>values</code> or <code>points</code>,
+optional <code>label</code>, <code>gradient</code>, and style fields
+(<code>style_role</code>, <code>fg</code>, <code>bg</code>,
+attributes).</td>
+</tr>
+<tr>
+<td><code>gradient</code></td>
+<td>bool / <code>false</code></td>
+<td>Enables gradient-style rendering for progress meters/chart
+series/terminal effects where supported.</td>
+</tr>
+<tr>
+<td><code>gradient_roles</code></td>
+<td>array of theme roles / empty</td>
+<td>Theme roles used as color stops for meter/chart gradients.</td>
+</tr>
+<tr>
+<td><code>chart</code></td>
+<td>string / <code>"bar"</code></td>
+<td>Chart mode: <code>bar</code>, <code>stacked</code>,
+<code>sparkline</code>, <code>line</code>, <code>braille</code>,
+<code>blocks</code>, <code>area</code>, <code>scatter</code>,
+<code>histogram</code>, <code>pie</code>, or <code>donut</code>.</td>
+</tr>
+<tr>
+<td><code>resample</code></td>
+<td><code>peak</code>/<code>window</code>/<code>latest</code> /
+<code>"peak"</code></td>
+<td>Chart history resampling; <code>window</code>/<code>latest</code>
+map newest samples one-to-one.</td>
+</tr>
+<tr>
+<td><code>graph_background</code></td>
+<td>bool / <code>false</code></td>
+<td>Draws dim braille baseline glyphs in empty chart rows using
+<code>empty_role</code>.</td>
+</tr>
+<tr>
+<td><code>axes</code>, <code>legend</code>, <code>grid</code></td>
+<td>bool / <code>false</code></td>
+<td>Chart options: value axis/ticks, legend row, and guide lines.
+(<code>grid</code> is also a layout/container concept, but the option
+key targets chart grid.)</td>
+</tr>
+<tr>
+<td><code>thresholds</code></td>
+<td>array of numbers/maps / empty</td>
+<td>Chart reference lines. Maps accept <code>value</code>, optional
+<code>label</code>, <code>style_role</code> (default
+<code>warning</code>). Labels are rendered on the plot.</td>
+</tr>
+<tr>
+<td><code>x_labels</code></td>
+<td>array of strings / empty</td>
+<td>X-axis tick labels distributed across the plot width.</td>
+</tr>
+<tr>
+<td><code>x_label</code>, <code>y_label</code></td>
+<td>strings / <code>""</code></td>
+<td>Axis captions/titles for charts.</td>
+</tr>
+<tr>
+<td><code>x_min</code>, <code>x_max</code></td>
+<td>numbers / auto</td>
+<td>Explicit scatter x bounds; if both are set and
+<code>x_max &gt; x_min</code>, they override auto-bounds.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="effects-and-animation">Effects and animation</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>effect</code></td>
+<td><code>wipe</code>/<code>slide</code>/<code>fade</code>/<code>dissolve</code>/<code>clear</code>/<code>none</code>
+/ off</td>
+<td>Starts a reveal animation; <code>none</code>/empty disables. Setting
+an effect restarts it. Hidden widgets use clearing overlays.</td>
+</tr>
+<tr>
+<td><code>effect_ms</code></td>
+<td>int ≥ 0 / <code>300</code></td>
+<td>Animation duration in milliseconds; 0 uses 300 internally.</td>
+</tr>
+<tr>
+<td><code>effect_direction</code></td>
+<td><code>left</code>/<code>right</code>/<code>up</code>/<code>down</code>
+/ <code>"left"</code></td>
+<td>Direction for wipe/slide reveals.</td>
+</tr>
+<tr>
+<td><code>effect_loop</code></td>
+<td>bool / <code>false</code></td>
+<td>Loops reveal progress instead of stopping at 1.</td>
+</tr>
+<tr>
+<td><code>effect_easing</code></td>
+<td><code>linear</code>/<code>ease_in</code>/<code>ease_out</code>/<code>ease_in_out</code>
+/ <code>"linear"</code></td>
+<td>Easing applied to effect progress.</td>
+</tr>
+<tr>
+<td><code>effect_fps</code></td>
+<td>int 1..120 / <code>30</code></td>
+<td>Animation frame cadence (minimum active cadence is used). Root
+default applies unless overridden per widget.</td>
+</tr>
+<tr>
+<td><code>reduced_motion</code></td>
+<td>bool / <code>false</code></td>
+<td>Root option: finishes active effects immediately and emits
+<code>effect_end</code> with <code>reduced_motion: true</code>; prevents
+new reveal animation.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="drag-drop-and-interaction">Drag, drop, and interaction</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>draggable</code></td>
+<td>bool / <code>false</code></td>
+<td>Allows the widget/its items to start drags after threshold.</td>
+</tr>
+<tr>
+<td><code>droppable</code></td>
+<td>bool / <code>false</code></td>
+<td>Accepts drops on the widget or its items.</td>
+</tr>
+<tr>
+<td><code>drag_type</code></td>
+<td>string / widget kind</td>
+<td>Payload type used for source drags and <code>drop_types</code>
+checks.</td>
+</tr>
+<tr>
+<td><code>drag_data</code></td>
+<td>any / widget text/title/kind fallback</td>
+<td>Custom payload for generic widgets; item maps may override
+<code>drag_type</code>/<code>drag_data</code> and set
+<code>draggable: false</code>.</td>
+</tr>
+<tr>
+<td><code>drop_types</code></td>
+<td>array of strings / any</td>
+<td>Whitelist of accepted drag types; <code>"*"</code> accepts any.
+Empty accepts all.</td>
+</tr>
+<tr>
+<td><code>drag_threshold</code></td>
+<td>int ≥ 1 / <code>2</code></td>
+<td>Pointer movement in cells before drag activates.</td>
+</tr>
+<tr>
+<td><code>drag_ghost</code></td>
+<td>bool / <code>true</code></td>
+<td>Shows a small label near the pointer during drag.</td>
+</tr>
+<tr>
+<td><code>drop_filter</code></td>
+<td>map / none</td>
+<td>Declarative acceptance checks:
+<code>prefix</code>/<code>contains</code> (stringified payload),
+<code>keys</code> (required map keys), <code>match</code> (required
+key/value pairs), <code>min_items</code>/<code>max_items</code> (payload
+count).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="resizing-reordering-and-floating">Resizing, reordering, and
+floating</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Type / default</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>resizable</code></td>
+<td>bool / <code>false</code> (splitter/panel containers opt-in)</td>
+<td>Enables panel-edge/divider/corner resizing depending on widget kind.
+Can be toggled at runtime without geometry jumps.</td>
+</tr>
+<tr>
+<td><code>linked</code></td>
+<td>bool / <code>false</code></td>
+<td>Lets resize overflow redistribute to further siblings in
+splitter/panel groups.</td>
+</tr>
+<tr>
+<td><code>reorderable</code></td>
+<td>bool / <code>false</code></td>
+<td>Enables panel reordering/reparenting by title-bar drag or modifier
+drag in containers/panel_area.</td>
+</tr>
+<tr>
+<td><code>movable</code></td>
+<td>bool / <code>true</code></td>
+<td>Allows a child to participate in reorder moves; set false to pin
+it.</td>
+</tr>
+<tr>
+<td><code>tile_break</code></td>
+<td>bool / <code>false</code></td>
+<td>In <code>panel_area</code>, starts a new implicit row before this
+child (first child always starts one).</td>
+</tr>
+<tr>
+<td><code>tile_row_height</code></td>
+<td>int / <code>0</code></td>
+<td>Explicit row height in scrollable panel areas (0 =
+auto/preferred).</td>
+</tr>
+<tr>
+<td><code>tile_row_weight</code></td>
+<td>positive number / <code>1</code> effective</td>
+<td>Relative row height weight in non-scrollable panel areas.</td>
+</tr>
+<tr>
+<td><code>tile_row_span</code></td>
+<td>int ≥ 1 / <code>1</code></td>
+<td>Number of consecutive rows a panel spans; later rows skip its
+occupied column.</td>
+</tr>
+<tr>
+<td><code>floating</code></td>
+<td>bool / <code>false</code></td>
+<td>Detaches a direct child of <code>panel_area</code> into an overlay
+positioned by float options.</td>
+</tr>
+<tr>
+<td><code>float_x</code>, <code>float_y</code></td>
+<td>int / <code>1</code></td>
+<td>1-based relative position within the panel area’s content for
+floating panels.</td>
+</tr>
+<tr>
+<td><code>float_width</code>, <code>float_height</code></td>
+<td>int / area half/clamped</td>
+<td>Floating panel size; 0/omitted defaults/clamps against content and
+min sizes.</td>
+</tr>
+<tr>
+<td><code>float_z</code></td>
+<td>int / next highest on conversion</td>
+<td>Stacking order among floating panels; higher draws/hit-tests above
+lower.</td>
+</tr>
+<tr>
+<td><code>dock_modifier</code></td>
+<td>modifier string / <code>"ctrl"</code></td>
+<td>Modifier held while dropping a floating panel onto a tiled panel to
+redock it.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="widget-specific-options-not-covered-above">Widget-specific
+options not covered above</h3>
+<p>The remaining options are documented with their widgets in H.4:
+<code>date</code>, <code>min_date</code>, <code>max_date</code>,
+<code>range_end</code>, <code>range_select</code>,
+<code>disabled_dates</code>, <code>marked_dates</code>,
+<code>marked_role</code>, <code>month_names</code>,
+<code>weekday_names</code>, <code>week_start</code>, <code>time</code>,
+<code>show_seconds</code>, <code>hour12</code>, <code>timezone</code>,
+<code>timezone_offset</code>, <code>time_focused</code>,
+<code>color</code>, <code>picker_mode</code>, <code>interval_ms</code>,
+and <code>indeterminate</code> (detail in H.4).
+<code>tooltip_role</code>/<code>tooltip_border_role</code>,
+<code>style_role</code>, <code>border_role</code>,
+<code>title_role</code>, <code>fill_role</code>,
+<code>empty_role</code>, <code>label_role</code>, <code>tree_role</code>
+are theme-role options described in H.3/H.6.</p>
+<h2 id="h.4-widget-reference">H.4 Widget reference</h2>
+<h3 id="basic-containers-and-leaves">Basic containers and leaves</h3>
+<ul>
+<li><strong><code>label</code></strong> — Displays <code>text</code>
+with <code>style_role</code>; no interaction. <code>wrap: true</code>
+wraps long text to the allocated width using word/grapheme wrapping;
+otherwise lines are clipped/ellipsized when <code>ellipsis: true</code>.
+Alignment uses <code>align</code>/<code>valign</code>; padding and
+background patterns apply.</li>
+<li><strong><code>panel</code></strong> — Vertical container with a
+border and optional <code>title</code> by default. Border uses
+<code>border</code>/<code>border_role</code>; content is inset by border
+and padding. Panels clip children to their content rectangle and can be
+resized/reordered/floated when their parent enables it. A panel title is
+drawn in the top border with <code>title_role</code>.</li>
+<li><strong><code>container</code></strong> — Plain grouping widget with
+no default border; defaults to vertical layout and
+<code>expand: true</code>. Used for rows
+(<code>layout: "horizontal"</code>), columns, or custom composite
+widgets. Supports <code>resizable</code> panel-edge resizing and
+reordering when its layout is horizontal/vertical.</li>
+<li><strong><code>spacer</code></strong> — Empty flexible gap; defaults
+to <code>expand: true</code> and has no content or interaction. Useful
+in toolbars/rows to push widgets apart.</li>
+<li><strong><code>progress</code></strong> — Displays a bar/meter for
+<code>value</code> between <code>min</code> and <code>max</code>.
+<code>orientation: "horizontal"</code> (default) or
+<code>"vertical"</code> chooses bar direction. <code>format</code>
+selects <code>percent</code>, <code>count</code>, <code>both</code>,
+<code>none</code>, or a template using <code>{percent}</code>,
+<code>{value}</code>, <code>{max}</code>, <code>{remaining}</code>,
+<code>{width}</code>; <code>fill_role</code>, <code>empty_role</code>,
+and <code>label_role</code> style fill/empty/label. Setting
+<code>gradient</code> uses the <code>meter</code> glyph (<code>■</code>
+by default) with <code>gradient_roles</code> color stops.</li>
+<li><strong><code>canvas</code></strong> — Cell-accurate art surface.
+<code>items</code> is an array of rows; each row may be a plain string,
+an array of strings, or an array of cell maps. A cell map uses
+<code>glyph</code> (aliases <code>char</code>/<code>text</code>) for the
+glyph and optional style fields: <code>style_role</code>,
+<code>fg</code>, <code>bg</code>, and boolean attributes
+<code>bold</code>, <code>dim</code>, <code>italic</code>,
+<code>underline</code>, <code>blink</code>, <code>reverse</code>,
+<code>hidden</code>, <code>crossed</code>. Plain strings use the
+widget’s <code>style_role</code> (or <code>disabled</code> when
+disabled); map cells layer their style over that base. Rows are drawn
+left-to-right from the top-left of the canvas content rectangle and
+clipped to it; there is no direct interaction.
+<ul>
+<li><strong>Supplying art:</strong> use <code>items</code> for inline
+cell arrays, or <code>ansi</code> with a plain/ANSI SGR string.
+<code>rt::ansi_art(text)</code> / <code>rt::ansi_art_file(path)</code>
+return normalized cell rows for use with <code>items</code> or
+backgrounds; for example
+<code>rt::set(canvas, map(.ansi: $in "banner.ans"))</code> or
+<code>rt::set(canvas, map(.items: rt::ansi_art_file("banner.ans")))</code>.</li>
+<li><strong>Position/scale/pan:</strong> <code>art_fit</code> is
+<code>none</code> (default; native size, clipped), <code>contain</code>
+(scale preserving cell-grid aspect), <code>stretch</code> (fill
+width/height independently), or <code>cover</code> (fill and crop).
+<code>art_align</code>
+(<code>left</code>/<code>center</code>/<code>right</code>) and
+<code>art_valign</code>
+(<code>top</code>/<code>middle</code>/<code>bottom</code>) position the
+result inside the content box. Scaling is nearest-neighbor at the
+terminal-cell level—it repeats or samples glyphs, so use
+<code>art_fit: "none"</code> for faithful ANSI art.
+<code>art_offset_x</code>/<code>art_offset_y</code> pan native art in
+cells after alignment; pair them with <code>left</code>/<code>top</code>
+alignment to scroll through art larger than the viewport. Set the canvas
+layout/size (e.g. a full-width panel) to provide the native 80-column
+viewport.</li>
+<li><strong>ANSI support/limits:</strong> the parser emulates an ANSI
+screen buffer, not just row splitting: cursor movement/positioning,
+autowrap, same-row overwrite, erase display/line, save/restore cursor,
+SGR reset/attributes, foreground/background
+16-color/256-color/truecolor, optional CP437/UTF-8 decoding, and SAUCE
+frame dimensions. Unsupported terminal controls (scroll regions,
+alternate character sets, sixel/graphics, etc.) are skipped or ignored;
+this is not an image protocol and does not render fonts or raster
+images.</li>
+</ul></li>
+<li><strong><code>background</code> / <code>background_art</code> /
+<code>background_ansi</code></strong> — Every widget can draw a
+background behind/under its content. <code>background</code> takes a
+plain multiline text pattern; <code>background_art</code> takes
+canvas-style rows (for example from <code>rt::ansi_art_file</code>), and
+<code>background_ansi</code> takes a raw plain/ANSI string and parses it
+immediately. Setting one replaces the other. Background styling uses
+<code>background_role</code> (default <code>muted</code>) as the base,
+optionally overridden per cell by art map styles.
+<code>background_fit</code> defaults to <code>tile</code> (repeat
+rows/pattern across the rectangle, closest to the historical
+<code>background</code> behavior) and also accepts <code>none</code>,
+<code>contain</code>, <code>stretch</code>, and <code>cover</code>;
+<code>background_align</code>
+(<code>left</code>/<code>center</code>/<code>right</code>) and
+<code>background_valign</code>
+(<code>top</code>/<code>middle</code>/<code>bottom</code>) control
+placement/cropping. Backgrounds are drawn before borders and child
+content and are clipped to the widget rectangle.</li>
+</ul>
+<h3 id="interactive-controls">Interactive controls</h3>
+<ul>
+<li><strong><code>button</code></strong> — Clickable text button.
+Renders <code>[text]</code> when space permits, centers text, and uses
+<code>button</code>, <code>button_focus</code>, <code>hover</code>,
+<code>pressed</code>, and <code>disabled</code> roles. Focusable; Enter,
+Space, or left click emits <code>activate</code> with
+<code>widget</code> and optional <code>click_count</code>. No persistent
+state.</li>
+<li><strong><code>checkbox</code></strong> — Single checkbox with
+optional <code>text</code>. <code>checked</code> is boolean;
+<code>tristate: true</code> cycles unchecked → checked → mixed using
+<code>indeterminate</code> and theme glyphs
+<code>checkbox_checked</code>/<code>checkbox_unchecked</code>/<code>checkbox_mixed</code>.
+Enter/Space/click emits <code>change</code> with <code>checked</code>,
+<code>indeterminate</code>, <code>state</code>
+(<code>unchecked</code>/<code>checked</code>/<code>mixed</code>), and
+<code>value</code>.</li>
+<li><strong><code>switch</code></strong> — Toggle control using
+<code>checked</code> and optional <code>text</code>, displayed with
+<code>switch_on</code>/<code>switch_off</code> glyphs. Enter/Space/click
+toggles and emits <code>change</code>.</li>
+<li><strong><code>checkbox_group</code></strong> — Multi-check list
+using <code>items</code> (strings or maps with <code>label</code>,
+<code>checked</code>, <code>indeterminate</code>, <code>disabled</code>,
+<code>description</code>, <code>help</code>, <code>tooltip</code>,
+<code>accessible_label</code>). <code>selected</code> tracks the cursor
+row; Up/Down moves, Space/Enter toggles the focused row (disabled rows
+reject toggles). Descriptions render in muted style when width permits.
+<code>change</code> events carry <code>index</code>,
+<code>checked</code>, <code>label</code>, <code>description</code>,
+<code>accessible_label</code>,
+<code>checked_indices</code>/<code>checked_items</code>/<code>checked_labels</code>,
+<code>indeterminate_items</code>, <code>mixed</code>,
+<code>group_state</code>, and <code>indeterminate_items</code>.</li>
+<li><strong><code>radio_group</code></strong> (alias <code>radio</code>)
+— Single-choice list using <code>items</code> and <code>selected</code>.
+Renders <code>radio_on</code>/<code>radio_off</code> glyphs.
+Up/Down/Left/Right/Home/ End/Page keys move selection and emit
+<code>select</code>; Enter/Space/click emits <code>activate</code>
+(double-click also activates). Wheel changes selection.</li>
+<li><strong><code>select_list</code></strong> (aliases
+<code>select</code>, <code>list</code>) — Single-choice text list like
+radio_group without radio glyphs; uses <code>selection</code> glyph for
+current item. Same navigation/events as radio_group.</li>
+<li><strong><code>slider</code></strong> — Horizontal/vertical value
+control using <code>value</code>, <code>min</code>, <code>max</code>,
+<code>step</code>, and optional <code>format</code>,
+<code>fill_role</code>, <code>empty_role</code>,
+<code>label_role</code>, <code>orientation</code>. Arrow keys step ±1,
+Page keys step ±10% range, Home/End jump to min/max, mouse clicks set
+proportional value; changes emit <code>change</code> with
+<code>value</code>.</li>
+<li><strong><code>spinner</code></strong> — Animated single-cell
+indicator cycling through <code>items</code> frames every
+<code>interval_ms</code> (default 100). Set <code>interval_ms: 0</code>
+and <code>selected</code> to display one frame statically. No
+events.</li>
+<li><strong><code>input</code></strong> (alias <code>text_input</code>)
+— Single-line editor with <code>text</code>, <code>placeholder</code>,
+<code>max_length</code>, <code>cursor</code>,
+<code>masked</code>/<code>password</code>. Grapheme-aware
+Left/Right/Home/End, Shift+arrow selection, Ctrl-A select all,
+Backspace/Delete, Undo/Redo (Ctrl-Z/Ctrl-Y), copy/cut/paste
+(Ctrl-C/X/V), mouse click/drag selection, double-click word selection.
+Enter emits <code>submit</code>; edits emit <code>change</code>
+(<code>value</code>/<code>text</code>/<code>cursor</code>); cursor moves
+emit <code>cursor</code> (with <code>selection_start</code>); paste
+input uses bracketed paste when available.</li>
+<li><strong><code>text_area</code></strong> (aliases
+<code>textarea</code>, <code>multiline</code>) — Multiline editor with
+the same grapheme/selection/undo/clipboard behavior, plus Enter inserts
+newline, Up/Down preserve display column across wrapped/wide text,
+Home/End are line-local, PageUp/PageDown scroll vertically, cursor stays
+visible via internal <code>scroll</code>/<code>scroll_x</code>. Ctrl-S
+emits <code>submit</code>; Escape emits <code>cancel</code>;
+changes/cursor emit <code>change</code>/<code>cursor</code> with
+<code>row</code> and <code>col</code>.</li>
+<li><strong><code>status_bar</code></strong> (alias <code>status</code>)
+— One-line reverse-styled status area filled with the
+<code>status</code> role; <code>text</code> is left-aligned and
+<code>detail</code> is right-aligned. No interaction.</li>
+</ul>
+<h3 id="tables-trees-menus-and-tabs">Tables, trees, menus, and tabs</h3>
+<ul>
+<li><strong><code>table</code></strong> — See G.4 for guided usage.
+Options: <code>headers</code>, <code>rows</code>,
+<code>column_widths</code>, <code>ellipsis</code> (default true),
+<code>hscroll</code>, <code>resizable_columns</code> (default true),
+<code>multi_select</code>, <code>sortable</code>,
+<code>sort_column</code>, <code>sort_desc</code>, <code>tree</code>,
+<code>tree_column</code>, <code>tree_role</code>, <code>selected</code>,
+<code>scroll</code>/<code>scroll_x</code>. Rows are arrays or maps with
+<code>cells</code>, <code>children</code>, <code>expanded</code>,
+<code>id</code>, <code>style_role</code>, <code>cell_styles</code>
+(per-cell role names). Clicking/keyboard selects rows;
+Enter/double-click activates; Ctrl-C copies; header clicks emit
+<code>sort</code>; column separator drags emit column-resize events;
+tree rows emit <code>toggle</code> on branches and include
+<code>id</code> when present. It draws a vertical scrollbar when rows
+exceed height; dragging that thumb updates selection/scroll.</li>
+<li><strong><code>tree</code></strong> — Nested node list.
+<code>items</code> entries are strings or maps with <code>text</code>,
+optional <code>expanded</code> (default true), and recursive
+<code>children</code>. <code>selected</code> is the visible-row index.
+Up/Down/Home/End/Page keys navigate; Left/Right/Enter/Space or clicking
+a branch toggles expansion and emits <code>toggle</code>
+(<code>widget</code>, <code>index</code>, <code>expanded</code>,
+<code>text</code>/<code>value</code>); selection emits
+<code>select</code> with <code>text</code>, <code>value</code>,
+<code>index</code>, <code>depth</code>. <code>tree_role</code> styles
+branch connectors (<code>tree_branch</code>/<code>tree_last</code>
+glyphs). Wraps in a scroll viewport.</li>
+<li><strong><code>menu</code></strong> — Vertical menu of
+<code>items</code> (strings or maps with <code>label</code>,
+<code>value</code>/<code>command</code>, <code>enabled</code>,
+<code>checked</code>, <code>separator</code>). Focusable; arrow/
+Home/End/Page navigation changes <code>selected</code>, Enter/Space
+activates and emits <code>activate</code>, clicking selects/activates.
+Draws selection glyph and optional checkmarks/shortcuts.</li>
+<li><strong><code>dropdown</code></strong> — One-line collapsed selector
+showing selected item and <code>arrow_down</code> glyph;
+<code>.open: true</code> expands items. Enter/Space/click opens or
+commits; arrows navigate; <code>open</code>, <code>select</code>,
+<code>activate</code>, and <code>close</code> events are emitted as
+appropriate. <code>selected</code> is the committed index.</li>
+<li><strong><code>menubar</code></strong> (alias <code>menu_bar</code>)
+— Horizontal menu bar with popup dropdowns. <code>items</code> are
+top-level maps (<code>label</code>, <code>items</code>); leaves accept
+<code>label</code>, <code>command</code>/<code>value</code>,
+<code>shortcut</code>, <code>enabled</code>, <code>checked</code>,
+<code>separator</code>, nested <code>items</code>, and mnemonic markers
+(<code>&amp;File</code>, <code>&amp;&amp;</code> literal ampersand,
+explicit <code>mnemonic</code>). <code>open</code>,
+<code>menu_path</code>, <code>selected</code> expose state. Left/Right
+choose top-level menus; Down/Enter/Space opens; arrows/Home/End/Page
+navigate (skipping disabled/separators); Enter/Space activates/opens
+submenus; Left/Right close/move between menus/submenus; mnemonic letters
+and Alt+key activate; F10 toggles; Escape closes one level; Tab closes;
+mouse opens/activates/dismisses outside clicks. Events:
+<code>open</code>, <code>select</code>, <code>close</code>,
+<code>activate</code> with <code>path</code>/<code>indices</code> and
+item metadata.</li>
+<li><strong><code>tabs</code></strong> — Page container.
+<code>items</code> tab labels (or child titles) and child pages; only
+the <code>selected</code> page lays out/focuses/renders. Header displays
+labels separated by <code>│</code>; Left/Right/Home/End and header
+clicks select tabs and emit <code>select</code> (<code>index</code>,
+<code>selected</code>, <code>value</code>). Uses
+<code>selected</code>/<code>focused</code> styles depending on
+focus.</li>
+</ul>
+<h3 id="layout-and-scrolling-containers">Layout and scrolling
+containers</h3>
+<ul>
+<li><strong><code>grid</code></strong> — Layout-only container with
+<code>columns</code> (default 2) and <code>spacing</code>; allocates
+visible children into a regular grid, distributing remainder cells to
+early rows/columns. Children are laid out in child order. No special
+interaction.</li>
+<li><strong><code>dock</code></strong> — Layout-only container using
+each child’s <code>dock</code> option: <code>top</code>,
+<code>bottom</code>, <code>left</code>, <code>right</code>, or
+<code>fill</code>. Docked strips consume remaining content in child
+order, with <code>spacing</code> gaps. No special interaction.</li>
+<li><strong><code>split_pane</code></strong> (alias <code>split</code>)
+— Divides content between the first two visible children according to
+<code>orientation</code> (<code>horizontal</code> = side-by-side,
+<code>vertical</code> = stacked) and <code>ratio</code> (0..1, default
+0.5). Draws a single-cell divider between children. Use
+<code>splitter</code> for interactive resizing.</li>
+<li><strong><code>splitter</code></strong> — N-child tiling split
+container using <code>orientation</code>, <code>ratios</code> weights,
+and single-cell dividers. <code>resizable</code> defaults false; setting
+true enables divider dragging (respecting child min/max) and emits
+<code>resize_start</code>/<code>resize</code>/<code>resize_end</code>.
+<code>linked: true</code> redistributes overflow across further
+siblings; dividers highlight on hover/drag; Escape cancels and restores
+geometry. Toggling <code>resizable</code> preserves current
+geometry.</li>
+<li><strong><code>scroll_view</code></strong> — Vertical viewport that
+lays out children as rows and clips to content.
+<code>scroll</code>/<code>scroll_max</code> track offset; mouse wheel,
+PageUp/PageDown, Home/End scroll (and child interactions work normally
+within the viewport). Draws a scrollbar using
+<code>scrollbar_track</code>/ <code>scrollbar_thumb</code> glyphs;
+scrollbar thumb dragging is supported. Positive child <code>flex</code>
+values act as explicit row heights, allowing row resizing and reordering
+when enabled.</li>
+<li><strong><code>panel_area</code></strong> — Container for direct
+panel children arranged in implicit rows. <code>tile_break</code> starts
+a new row; <code>tile_row_span</code> spans rows and aligns side
+columns; <code>tile_row_height</code> is used in scrollable mode while
+<code>tile_row_weight</code>/<code>flex</code>/<code>expand</code>
+distribute non-scrollable height. Supports
+<code>spacing</code>/<code>row_spacing</code>, <code>scrollable</code>,
+<code>resizable</code> panel-edge resizing (<code>axis</code> in resize
+events), <code>reorderable</code> panel moves (with min-width fit
+checks, wrap/new-row drops, cross-container reparenting), and floating
+children (<code>floating</code>, <code>float_*</code>,
+<code>dock_modifier</code>). Floats are drawn above tiled rows, clamp to
+content, raise on click, move by title drag, resize from edges/corners,
+detach when dragged outside, and redock onto tiled targets with the dock
+modifier. Move/resize events use
+<code>move_*</code>/<code>resize_*</code> and include
+rectangle/axis/docking fields; Escape cancels and restores the
+snapshot.</li>
+<li><strong><code>modal</code></strong> (alias <code>dialog</code>) —
+Panel-like opaque overlay using <code>modal</code> border role and title
+styling. While visible/enabled, focus is restricted to its descendants
+(plus the modal itself if focusable); showing/adding saves previous
+focus and moves focus inside; hiding/removing restores saved focus when
+eligible. It clears its rectangle even with default zero style so
+underlying widgets do not show through.</li>
+</ul>
+<h3 id="file-and-selection-widgets">File and selection widgets</h3>
+<ul>
+<li><strong><code>file_selector</code></strong> (alias
+<code>file_picker</code>) — Directory browser using <code>path</code>.
+On creation/path change it lists <code>..</code>, directories (with
+trailing <code>/</code>), and files. Up/Down/Home/End/PageUp/PageDown
+and clicking select rows; Enter or double-click on directory navigates
+(emits <code>navigate</code> with updated <code>path</code>), on file
+emits <code>activate</code> with full path; typed characters jump to
+matching entries. When <code>draggable: true</code>, rows expose full
+file path as drag payload. <code>scroll</code> maintains visible
+selection when list exceeds height.</li>
+<li><strong><code>fuzzy_selector</code></strong> (alias
+<code>fuzzy</code>) — Editable filter list: shows query line with
+<code>&gt;</code> prompt and filtered <code>items</code> below.
+Typing/Backspace/Ctrl-U/Escape edit the query and emit
+<code>change</code> with <code>query</code>/<code>count</code>;
+Up/Down/Page keys choose filtered item; Enter emits
+<code>activate</code> with selected value. <code>text</code> sets/gets
+query; <code>selected</code> is index within the filtered list; wheel
+scrolls selection.</li>
+<li><strong><code>command_palette</code></strong> (alias
+<code>palette</code>) — Same filtering/navigation as fuzzy_selector for
+item maps with <code>label</code> and
+<code>command</code>/<code>value</code> (or plain strings). Activation
+includes <code>command</code> and <code>label</code> when
+available.</li>
+</ul>
+<h3 id="date-time-color-and-art-widgets">Date, time, color, and art
+widgets</h3>
+<ul>
+<li><p><strong><code>calendar</code></strong> — Month grid date picker.
+Options: <code>date</code> (<code>YYYY-MM-DD</code>),
+<code>min_date</code>, <code>max_date</code>, <code>week_start</code> (0
+Sunday, 1 Monday default), <code>range_select</code>,
+<code>range_end</code>, <code>disabled_dates</code> (strings or
+<code>{date}</code> / <code>{start,end}</code> maps),
+<code>marked_dates</code> + <code>marked_role</code> (default
+<code>marked</code>), <code>month_names</code> (12),
+<code>weekday_names</code> (7 starting Sunday). Arrow keys move
+day/week, PageUp/PageDown change month, Home/End jump to month bounds,
+Enter/Space activate, clicking selects; disabled dates cannot be
+selected. With <code>range_select: true</code>, Shift+arrow/Shift+click
+extends from the range anchor; plain movement resets it.
+<code>change</code>/<code>activate</code> include <code>date</code>,
+<code>year</code>, <code>month</code>, <code>day</code>,
+<code>range_start</code>, <code>range_end</code>, <code>range</code>;
+timezone is included when configured on a datetime context.</p></li>
+<li><p><strong><code>time_picker</code></strong> — Segmented time
+editor. Options: <code>time</code> (<code>HH:MM</code> or
+<code>HH:MM:SS</code>), <code>show_seconds</code> (default true),
+<code>hour12</code>, <code>timezone</code> label,
+<code>timezone_offset</code> minutes (−840..840), <code>time_part</code>
+(active segment). Left/ Right choose segments;
+Up/Down/PageUp/PageDown/Home/End adjust; Enter/Space activate. Changes
+emit <code>change</code> with <code>time</code>, <code>hour</code>,
+<code>minute</code>, <code>second</code>, <code>part</code>;
+<code>hour12</code> adds <code>hour12</code>, <code>display_hour</code>,
+<code>period</code> (AM/PM); timezone adds <code>timezone</code>,
+<code>offset_minutes</code>, <code>utc_time</code>. Part len includes
+period when 12-hour mode is on.</p></li>
+<li><p><strong><code>datetime_picker</code></strong> — Calendar + time
+row composite. Uses calendar and time options together.
+<code>time_focused</code> selects whether keyboard input edits date or
+time; <code>t</code> toggles between them; clicking date vs time row
+selects the part. Events include all component fields plus
+<code>date</code>, <code>time</code>, and <code>datetime</code>
+(<code>YYYY-MM-DDTHH:MM:SS</code>).</p></li>
+<li><p><strong><code>color_picker</code></strong> — Palette/RGB color
+editor. Options: <code>color</code> (packed, named, or
+<code>#rgb</code>/<code>#rrggbb</code>), <code>items</code> (custom
+array of color values), <code>picker_mode</code> (<code>palette</code>
+default or <code>rgb</code>). Palette mode arranges swatches in
+8/12-column grid sized to widget width; Left/Right/Up/Down move
+selection and Enter/Space commits. RGB mode uses Left/Right to choose
+R/G/B, Up/Down/ Page/Home/End to edit the channel,
+<code>+</code>/<code>-</code> steps, Enter/Space activates;
+<code>m</code> toggles mode in either mode.
+<code>change</code>/<code>activate</code> events carry
+<code>color</code> (packed int), <code>hex</code>
+(<code>#rrggbb</code>), <code>value</code> (same hex), <code>r</code>,
+<code>g</code>, <code>b</code>, <code>channel</code>, <code>mode</code>.
+Swatches use <code>color_swatch</code>/<code>color_selected</code>
+glyphs. ### Chart and markdown</p></li>
+<li><p><strong><code>chart</code></strong> — All chart options are in
+H.3. Behavior: <code>chart: "bar"</code> draws vertical blocks per point
+(overlaying series); <code>"stacked"</code> accumulates series per x
+value; <code>"sparkline"</code> draws a one-row block ramp (highest
+series per column); <code>"line"</code> draws point markers connected
+conceptually by index; <code>"braille"</code> plots high-resolution 2×4
+dot history; <code>"blocks"</code> and <code>"area"</code> draw
+eighth-block columns (area is the same filled-column renderer);
+<code>"area"</code> uses blocks; <code>"scatter"</code> draws points
+using <code>points</code> x/y or <code>values</code> as implicit x
+indices; <code>"histogram"</code> bins values across plot width;
+<code>"pie"</code> and <code>"donut"</code> render circular slices from
+series sums (or values of a single series) with donut cutting a hole.
+<code>legend</code> draws series labels in a top row, <code>axes</code>
+draws y ticks/axis and optional x labels/captions (reserving rows as
+needed), <code>grid</code> draws guide rows, <code>thresholds</code>
+draw reference lines and labels,
+<code>direction: "down"</code>/<code>"ttb"</code> and
+<code>"up"</code>/<code>"btt"</code> flip vertical orientation.
+<code>min</code>/<code>max</code> fix y bounds; otherwise auto-scale
+includes data and thresholds. <code>resample</code> controls
+braille/blocks history mapping. <code>gradient</code> brightens rows
+toward series foreground; <code>graph_background</code> fills empty
+braille rows with <code>empty_role</code>.</p></li>
+<li><p><strong><code>markdown</code></strong> — Renders
+<code>text</code> using Markdown parsing shared with legacy
+<code>md2ansi</code>: headings, paragraphs, emphasis, inline
+code/links/images, lists, blockquotes, fenced code blocks, pipe tables,
+and horizontal rules. Word wrapping respects width; <code>scroll</code>
+controls vertical scrolling via keys (Up/Down/Page/Home/End) and wheel;
+focusable; <code>rt::from_md</code> creates one.</p></li>
+</ul>
+<h2 id="h.5-event-reference">H.5 Event reference</h2>
+<p>All events are maps with a <code>type</code> key. Widget events
+include the emitting widget handle in <code>widget</code>. Input events
+may carry modifiers <code>shift</code>, <code>alt</code>,
+<code>ctrl</code>; optional fields are omitted or nil.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Event</th>
+<th>Emitted by / meaning</th>
+<th>Important fields</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>key</code></td>
+<td>Keyboard input from <code>rt::poll</code></td>
+<td><code>key</code> name, <code>code</code>, <code>ch</code> for
+printable/char, modifiers</td>
+</tr>
+<tr>
+<td><code>mouse</code></td>
+<td>Mouse action from <code>rt::poll</code></td>
+<td><code>action</code>
+(<code>press</code>/<code>release</code>/<code>move</code>/<code>wheel_up</code>/<code>wheel_down</code>),
+<code>button</code>, one-based <code>row</code>/<code>col</code>,
+modifiers; <code>click_count</code> on press; <code>context: true</code>
+and <code>widget</code>/item metadata on right press</td>
+</tr>
+<tr>
+<td><code>paste</code></td>
+<td>Bracketed paste input</td>
+<td><code>text</code></td>
+</tr>
+<tr>
+<td><code>focus</code></td>
+<td>Focus changed</td>
+<td><code>widget</code>, <code>old_widget</code></td>
+</tr>
+<tr>
+<td><code>action</code></td>
+<td>Registered key binding</td>
+<td><code>binding</code>, <code>action</code></td>
+</tr>
+<tr>
+<td><code>change</code></td>
+<td>Widget state edits</td>
+<td><code>widget</code>; widget-specific fields (see H.4): input
+<code>value</code>/<code>text</code>/<code>cursor</code>; checkbox
+<code>checked</code>/<code>indeterminate</code>/<code>state</code>;
+group indices/states; calendar date/range; time fields; color
+<code>color</code>/<code>hex</code>/<code>r</code>/<code>g</code>/<code>b</code>/<code>mode</code>;
+slider <code>value</code>; fuzzy query/count</td>
+</tr>
+<tr>
+<td><code>select</code></td>
+<td>List/tree/tab/menu selection</td>
+<td><code>widget</code>, <code>index</code>, <code>selected</code>,
+<code>value</code>; tree adds <code>text</code>, <code>depth</code>;
+table adds <code>values</code>, <code>row</code>, optional
+<code>id</code>, <code>selected_rows</code>; menu adds path/indices</td>
+</tr>
+<tr>
+<td><code>activate</code></td>
+<td>Button/list/table/tree/calendar/menu activation</td>
+<td><code>widget</code> + selected item/date/value fields;
+<code>click_count</code> when mouse-originated</td>
+</tr>
+<tr>
+<td><code>submit</code></td>
+<td>Input Enter / text_area Ctrl-S</td>
+<td><code>widget</code>, <code>value</code>/<code>text</code>, cursor
+where applicable</td>
+</tr>
+<tr>
+<td><code>cancel</code></td>
+<td>Text_area Escape</td>
+<td><code>widget</code>, <code>value</code>/<code>text</code></td>
+</tr>
+<tr>
+<td><code>cursor</code></td>
+<td>Input/text_area cursor movement</td>
+<td><code>widget</code>, <code>cursor</code>, optional
+<code>selection_start</code>; text_area
+<code>row</code>/<code>col</code></td>
+</tr>
+<tr>
+<td><code>toggle</code></td>
+<td>Tree/table tree branch expand/collapse</td>
+<td><code>widget</code>, <code>index</code>/<code>selected</code>,
+<code>expanded</code>, <code>text</code>/<code>value</code>, optional
+<code>id</code></td>
+</tr>
+<tr>
+<td><code>sort</code></td>
+<td>Sortable table header click</td>
+<td><code>widget</code>, <code>column</code>, <code>descending</code>,
+<code>label</code></td>
+</tr>
+<tr>
+<td><code>open</code> / <code>close</code></td>
+<td>Dropdown/menubar popup state</td>
+<td><code>widget</code>, <code>open</code>; menubar adds
+<code>path</code>/<code>indices</code>, close adds
+<code>reason</code></td>
+</tr>
+<tr>
+<td><code>scroll</code></td>
+<td>Scrolling/scrollbar/wheel/keys</td>
+<td><code>widget</code>, <code>scroll</code> (offset), optional
+<code>follow</code> for log view, <code>dragging: true</code> for
+scrollbar drag; horizontal table scroll may include
+<code>scroll_x</code></td>
+</tr>
+<tr>
+<td><code>scroll_end</code></td>
+<td>Scrollbar thumb release/cancel</td>
+<td><code>widget</code>, <code>scroll</code>,
+<code>cancelled: true</code> on Escape</td>
+</tr>
+<tr>
+<td><code>copy</code></td>
+<td>Table Ctrl-C copy</td>
+<td><code>widget</code>, <code>text</code>, <code>rows</code></td>
+</tr>
+<tr>
+<td><code>navigate</code></td>
+<td>File selector directory change</td>
+<td><code>widget</code>, <code>path</code> (and current selector
+state)</td>
+</tr>
+<tr>
+<td><code>context</code></td>
+<td>Right-click secondary event</td>
+<td><code>widget</code>, <code>button</code>, one-based
+<code>x</code>/<code>y</code>/<code>row</code>/<code>col</code>,
+item/value/date metadata when hit</td>
+</tr>
+<tr>
+<td><code>hover_enter</code> / <code>hover_leave</code></td>
+<td>Hovered widget changed</td>
+<td><code>widget</code>, <code>x</code>, <code>y</code> (one-based)</td>
+</tr>
+<tr>
+<td><code>drag_start</code></td>
+<td>Drag threshold crossed</td>
+<td>Source payload fields
+(<code>source</code>/<code>source_widget</code>,
+<code>source_index</code>/<code>index</code>, <code>item</code>,
+<code>value</code>, <code>drag_type</code>, plus
+<code>values</code>/<code>text</code>/<code>path</code> for item
+sources; multi-item
+<code>items</code>/<code>values</code>/<code>indices</code>/<code>count</code>),
+<code>widget</code>, <code>x</code>, <code>y</code></td>
+</tr>
+<tr>
+<td><code>drag_enter</code> / <code>drag_leave</code></td>
+<td>Drag target changed</td>
+<td>Payload fields plus
+<code>target</code>/<code>target_widget</code>/<code>widget</code>,
+<code>target_index</code>, <code>target_item</code>, <code>zone</code>,
+<code>x</code>, <code>y</code></td>
+</tr>
+<tr>
+<td><code>drop</code></td>
+<td>Successful release over accepted target</td>
+<td>Same as <code>drag_enter</code> plus source payload and modifier
+booleans <code>ctrl</code>/<code>shift</code>/<code>alt</code></td>
+</tr>
+<tr>
+<td><code>drag_end</code></td>
+<td>Drag cancelled/outsides/no target</td>
+<td>Payload fields, <code>source</code>, <code>dropped</code>
+(<code>false</code>), <code>cancelled</code> (<code>true</code> for
+Escape)</td>
+</tr>
+<tr>
+<td><code>resize</code></td>
+<td>Terminal dimensions changed</td>
+<td><code>width</code>, <code>height</code> (plus resize drag events
+separately below)</td>
+</tr>
+<tr>
+<td><code>resize_start</code> / <code>resize</code> /
+<code>resize_end</code></td>
+<td>Splitter/panel-edge/floating/container resize drag</td>
+<td><code>widget</code> (area/panel/composite), <code>index</code>
+(boundary/row), <code>axis</code>
+(<code>horizontal</code>/<code>vertical</code> for panel_area),
+<code>ratios</code>/<code>sizes</code>; floating adds
+<code>floating</code>, <code>edge</code>, <code>x</code>,
+<code>y</code>, <code>width</code>, <code>height</code>; end may add
+<code>cancelled</code></td>
+</tr>
+<tr>
+<td><code>column_resize_start</code> / <code>column_resize</code> /
+<code>column_resize_end</code></td>
+<td>Table column separator drag</td>
+<td><code>widget</code>, <code>column</code>, <code>width</code>,
+<code>widths</code>; end adds <code>cancelled</code> on Escape</td>
+</tr>
+<tr>
+<td><code>move_start</code> / <code>move</code> /
+<code>move_end</code></td>
+<td>Panel move/reorder/floating/docking</td>
+<td><code>widget</code> (target container/area),
+<code>from_widget</code>, <code>child</code>,
+<code>from</code>/<code>index</code>/<code>to</code>,
+<code>floating</code>, optional
+<code>docking</code>/<code>undock</code>/<code>drop_edge</code>;
+floating adds
+<code>x</code>/<code>y</code>/<code>width</code>/<code>height</code>/<code>z</code>;
+end adds <code>moved</code>/<code>docked</code> and
+<code>cancelled</code> on Escape</td>
+</tr>
+<tr>
+<td><code>effect_end</code></td>
+<td>Reveal/clear effect completed</td>
+<td><code>widget</code>, <code>effect</code>, optional
+<code>clear: true</code>, <code>reduced_motion: true</code> when
+completed by reduced-motion mode</td>
+</tr>
+<tr>
+<td><code>update_error</code></td>
+<td>Queued <code>rt::submit</code> failed for live widget</td>
+<td><code>widget</code>, <code>error</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="h.6-theme-reference">H.6 Theme reference</h2>
+<p>Theme maps passed to <code>rt::theme_set()</code> or returned by
+<code>rt::theme_get()</code> accept these optional top-level
+sections:</p>
+<ul>
+<li><code>styles</code> (alias <code>colors</code>) — map of role name
+to style map.</li>
+<li><code>border_styles</code> — map of border style name to either a
+glyph map (<code>tl</code>, <code>tr</code>, <code>bl</code>,
+<code>br</code>, <code>tm</code>, <code>bm</code>, <code>lm</code>,
+<code>rm</code>, <code>iv</code>, <code>ih</code>) or an alias of an
+existing border style.</li>
+<li><code>borders</code> — map of border role name to an existing border
+style name.</li>
+<li><code>glyphs</code> — map of glyph names to strings, plus
+<code>progress_h</code>/<code>progress_v</code> maps.</li>
+<li><code>formats</code> — map of format names to validated template
+strings.</li>
+<li><code>color_mode</code> — <code>auto</code>, <code>truecolor</code>,
+<code>256</code>, <code>16</code>, or <code>mono</code>.</li>
+</ul>
+<h3 id="default-style-roles">Default style roles</h3>
+<p>Colors below are indexed defaults (<code>idx n</code>); roles may be
+overridden with any valid color/attribute map. Unspecified
+<code>fg</code>/<code>bg</code> inherit from <code>base</code>; explicit
+colors clear inherited <code>reverse</code> unless <code>reverse</code>
+is also specified.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Role</th>
+<th>Default</th>
+<th>Semantic use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>base</code></td>
+<td>no colors/attributes</td>
+<td>Default text/widget style; set <code>fg</code>/<code>bg</code> here
+to theme globally.</td>
+</tr>
+<tr>
+<td><code>muted</code></td>
+<td>fg idx 8</td>
+<td>Secondary text, metadata, axis/grid lines, tree prefixes,
+descriptions, background patterns.</td>
+</tr>
+<tr>
+<td><code>accent</code></td>
+<td>fg idx 6, bold</td>
+<td>Headings/calendar titles, today highlight, emphasis, selected header
+accents.</td>
+</tr>
+<tr>
+<td><code>success</code></td>
+<td>fg idx 2</td>
+<td>Positive status, chart series, log INFO.</td>
+</tr>
+<tr>
+<td><code>warning</code></td>
+<td>fg idx 3</td>
+<td>Warnings, default threshold style, chart/WARN series, marked dates
+(via <code>marked</code>).</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>fg idx 1</td>
+<td>Errors, destructive actions, ERROR chart series.</td>
+</tr>
+<tr>
+<td><code>marked</code></td>
+<td>fg idx 5, bold</td>
+<td>Calendar marked dates (<code>marked_role</code>).</td>
+</tr>
+<tr>
+<td><code>tooltip</code></td>
+<td>fg idx 15, bg idx 4</td>
+<td>Tooltip body fill/text.</td>
+</tr>
+<tr>
+<td><code>tooltip_border</code></td>
+<td>fg idx 6, bg idx 4</td>
+<td>Tooltip border glyphs.</td>
+</tr>
+<tr>
+<td><code>panel</code></td>
+<td>no colors/attributes</td>
+<td>Panel fill/base (zero style does not paint unless
+changed/modal).</td>
+</tr>
+<tr>
+<td><code>panel_border</code></td>
+<td>fg idx 8</td>
+<td>Border glyph color, scrollbar track/thumb default, splitter
+dividers.</td>
+</tr>
+<tr>
+<td><code>panel_title</code></td>
+<td>fg idx 6, bold</td>
+<td>Panel titles and table header text.</td>
+</tr>
+<tr>
+<td><code>focused</code></td>
+<td>fg idx 0, bg idx 6, bold</td>
+<td>Current keyboard cursor row/item and focused splitter/panel
+handles.</td>
+</tr>
+<tr>
+<td><code>selected</code></td>
+<td>fg idx 15, bg idx 4</td>
+<td>Persistent selection when unfocused, selected tabs, range calendar
+dates.</td>
+</tr>
+<tr>
+<td><code>input</code></td>
+<td>no colors/attributes</td>
+<td>Input/text_area base style.</td>
+</tr>
+<tr>
+<td><code>cursor</code></td>
+<td>fg idx 0, bg idx 3, bold</td>
+<td>Text insertion caret in inputs/text_area.</td>
+</tr>
+<tr>
+<td><code>button</code></td>
+<td>no colors/attributes</td>
+<td>Default button base style.</td>
+</tr>
+<tr>
+<td><code>hover</code></td>
+<td>underline</td>
+<td>Hovered button role.</td>
+</tr>
+<tr>
+<td><code>pressed</code></td>
+<td>reverse+bold</td>
+<td>Pressed button role.</td>
+</tr>
+<tr>
+<td><code>dragging</code></td>
+<td>fg idx 0, bg idx 5, bold</td>
+<td>Picked-up panel/drag source/ghost style.</td>
+</tr>
+<tr>
+<td><code>drop_target</code></td>
+<td>fg idx 0, bg idx 2, bold</td>
+<td>Drop target overlay/filled position.</td>
+</tr>
+<tr>
+<td><code>button_focus</code></td>
+<td>fg idx 0, bg idx 6, bold</td>
+<td>Focused button style.</td>
+</tr>
+<tr>
+<td><code>status</code></td>
+<td>reverse</td>
+<td>Status bar fill/text style.</td>
+</tr>
+<tr>
+<td><code>disabled</code></td>
+<td>fg idx 8, dim</td>
+<td>Disabled widgets/items and out-of-range dates.</td>
+</tr>
+<tr>
+<td><code>progress_fill</code></td>
+<td>fg idx 2</td>
+<td>Progress/slider fill and default chart series.</td>
+</tr>
+<tr>
+<td><code>progress_empty</code></td>
+<td>fg idx 8</td>
+<td>Progress/slider empty area and chart empty/baseline role.</td>
+</tr>
+<tr>
+<td><code>progress_label</code></td>
+<td>no colors/attributes</td>
+<td>Progress/slider label style.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="default-border-styles-and-roles">Default border styles and
+roles</h3>
+<p>Built-in border styles: <code>single</code> (<code>┌─┐│└┘┼</code>),
+<code>rounded</code> (<code>╭─╮│╰╯┼</code>), <code>double</code>
+(<code>╔═╗║╚╝╬</code>), <code>heavy</code> (<code>┏━┓┃┗┛╋</code>),
+<code>dashed</code> (<code>┌┄┐┆└┘┼</code>), <code>ascii</code>
+(<code>+-+|</code> style with <code>+</code> joins), and
+<code>none</code> (spaces). Custom <code>border_styles</code> entries
+can use maps with keys <code>tl</code>, <code>tr</code>,
+<code>bl</code>, <code>br</code>, <code>tm</code>, <code>bm</code>,
+<code>lm</code>, <code>rm</code>, <code>iv</code>, <code>ih</code>; each
+glyph must be one printable cell. Border role defaults:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Role</th>
+<th>Default style</th>
+<th>Used by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>default</code></td>
+<td>single</td>
+<td>Fallback when a widget requests <code>border: "default"</code>.</td>
+</tr>
+<tr>
+<td><code>panel</code></td>
+<td>rounded</td>
+<td>Panels/modal default role selection.</td>
+</tr>
+<tr>
+<td><code>modal</code></td>
+<td>double</td>
+<td>Modal overlays.</td>
+</tr>
+<tr>
+<td><code>focused</code></td>
+<td>heavy</td>
+<td>Move/resize/focus feedback on panels/splitters.</td>
+</tr>
+<tr>
+<td><code>dragging</code></td>
+<td>heavy</td>
+<td>Active panel drag border.</td>
+</tr>
+<tr>
+<td><code>drop_target</code></td>
+<td>double</td>
+<td>Drop target feedback border.</td>
+</tr>
+<tr>
+<td><code>tooltip</code></td>
+<td>rounded</td>
+<td>Tooltip overlay border.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="default-glyphs-and-progress-glyphs">Default glyphs and progress
+glyphs</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Glyph</th>
+<th>Default</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>selection</code></td>
+<td><code>›</code></td>
+<td>Current row/menu/list marker</td>
+</tr>
+<tr>
+<td><code>cursor</code></td>
+<td><code>│</code></td>
+<td>Text cursor glyph where applicable</td>
+</tr>
+<tr>
+<td><code>checkbox_checked</code></td>
+<td><code>[x]</code></td>
+<td>Checked checkbox</td>
+</tr>
+<tr>
+<td><code>checkbox_unchecked</code></td>
+<td><code>[ ]</code></td>
+<td>Unchecked checkbox</td>
+</tr>
+<tr>
+<td><code>checkbox_mixed</code></td>
+<td><code>[-]</code></td>
+<td>Mixed/tristate checkbox</td>
+</tr>
+<tr>
+<td><code>switch_on</code></td>
+<td><code>●</code></td>
+<td>Checked switch</td>
+</tr>
+<tr>
+<td><code>switch_off</code></td>
+<td><code>○</code></td>
+<td>Unchecked switch</td>
+</tr>
+<tr>
+<td><code>color_swatch</code></td>
+<td><code>██</code></td>
+<td>Color picker swatch (must be 2 cells wide)</td>
+</tr>
+<tr>
+<td><code>color_selected</code></td>
+<td><code>›</code></td>
+<td>Selected color swatch marker</td>
+</tr>
+<tr>
+<td><code>radio_on</code></td>
+<td><code>(o)</code></td>
+<td>Selected radio item</td>
+</tr>
+<tr>
+<td><code>radio_off</code></td>
+<td><code>( )</code></td>
+<td>Unselected radio item</td>
+</tr>
+<tr>
+<td><code>arrow_up</code> / <code>arrow_down</code> /
+<code>arrow_left</code> / <code>arrow_right</code></td>
+<td><code>↑</code>/<code>↓</code>/<code>←</code>/<code>→</code></td>
+<td>Direction indicators/dropdown arrow</td>
+</tr>
+<tr>
+<td><code>divider_h</code> / <code>divider_v</code></td>
+<td><code>─</code>/<code>│</code></td>
+<td>Splitter/tab/divider glyphs</td>
+</tr>
+<tr>
+<td><code>tree_branch</code> / <code>tree_last</code></td>
+<td><code>├─</code>/<code>└─</code></td>
+<td>Tree connectors</td>
+</tr>
+<tr>
+<td><code>scrollbar_track</code> / <code>scrollbar_thumb</code></td>
+<td><code>░</code>/<code>█</code></td>
+<td>Scrollbar rendering</td>
+</tr>
+<tr>
+<td><code>meter</code></td>
+<td><code>■</code></td>
+<td>Gradient progress meter cell</td>
+</tr>
+</tbody>
+</table>
+<p><code>progress_h</code> defaults: <code>filled: "█"</code>,
+<code>partial: "▌"</code>, <code>empty: "░"</code>; <code>head</code> is
+optional (empty by default). <code>progress_v</code> defaults:
+<code>filled: "█"</code>, <code>partial: "▁"</code>,
+<code>empty: "░"</code>; <code>head</code> optional. Progress glyph
+objects accept <code>filled</code>, <code>partial</code>,
+<code>empty</code>, and <code>head</code> keys;
+<code>partial</code>/<code>head</code> allow empty strings, while
+filled/empty must be one cell.</p>
+<h3 id="formats-and-color-modes">Formats and color modes</h3>
+<ul>
+<li>Default format templates:
+<code>progress_percent: "{percent}%"</code>,
+<code>progress_count: "{value}/{max}"</code>,
+<code>progress_both: "{percent}% ({value}/{max})"</code>,
+<code>progress_none: ""</code>.</li>
+<li>Valid placeholders: <code>{percent}</code>, <code>{value}</code>,
+<code>{max}</code>, <code>{remaining}</code>, <code>{width}</code>.</li>
+<li><code>color_mode</code>:
+<ul>
+<li><code>auto</code> / <code>truecolor</code>: keep full RGB
+colors.</li>
+<li><code>256</code>: map RGB to nearest xterm-256 palette color;
+indexed colors pass through.</li>
+<li><code>16</code>: map RGB to nearest 16-color palette index.</li>
+<li><code>mono</code>: drop colors, retaining text attributes
+(bold/dim/etc.).</li>
+</ul></li>
+<li><code>rt::theme_from_tui()</code> converts legacy TUI
+<code>bg</code>/<code>fg</code>/<code>hi_*</code>/<code>select_*</code>
+codes and border glyph maps; explicit colors clear inherited
+<code>reverse</code> so highlight bars behave as expected. It returns a
+theme map suitable for <code>rt::theme_set()</code>.</li>
+</ul>
+<h2 id="h.7-input-rendering-and-platform-behavior">H.7 Input, rendering,
+and platform behavior</h2>
+<ul>
+<li><strong>Session ownership:</strong> while open, RTUI owns raw input,
+alternate screen, cursor visibility, mouse reporting, and OSC
+clipboard/notification output. Calling
+<code>println</code>/<code>pf</code>/logging or blocking input/TUI
+functions can corrupt the screen; write to files or use widgets/events
+instead.</li>
+<li><strong>Polling:</strong> <code>rt::poll()</code> first drains
+pending <code>rt::submit()</code> updates, ticks effects and tooltip
+timers, renders dirty state, then returns queued events or input. Only
+one task may poll at once (concurrent calls return an error). Timeout
+<code>0</code> never blocks, positive waits up to N ms, negative blocks
+until event/close/cancel.</li>
+<li><strong>Input parsing:</strong> supports UTF-8 input, bracketed
+paste (<code>ESC[200~</code>), SGR mouse reports, legacy X10 mouse
+reports, arrow/navigation/function keys, Shift+Tab, Ctrl-letter keys,
+Alt encodings (ESC+key, xterm modifyOtherKeys, kitty keyboard), and F10.
+Escape detection uses a short partial-input grace window so standalone
+ESC works alongside sequences.</li>
+<li><strong>Text sanitization:</strong> NUL/control characters and
+terminal escape/OSC sequences in widget text are stripped/rejected; text
+is clipped to parent content. Grapheme clusters (combining marks,
+variation selectors, emoji modifiers, keycaps, ZWJ sequences,
+regional-indicator flags) stay attached. East Asian wide and
+emoji-presentation glyphs occupy two cells. Unsupported control
+characters do not become terminal commands.</li>
+<li><strong>Geometry:</strong> widgets are clipped to parent content
+rectangles; border and padding reduce content area; global root fills
+terminal; resizing terminal refreshes sizes and emits
+<code>resize</code>.</li>
+<li><strong>Platforms:</strong> Unix-like terminals and Windows consoles
+with virtual-terminal support. Outside a TTY or when raw/VT setup fails,
+<code>rt::open()</code> errors.
+<code>rt::suspend()</code>/<code>rt::resume()</code> restore/restart
+terminal modes for external interactive commands. Mouse reporting
+enables click, drag, and any-motion tracking
+(<code>?1000</code>/<code>?1002</code>/<code>?1003</code> plus SGR
+<code>?1006</code>) so hover states and tooltips work without pressing a
+button; teardown disables all tracking.</li>
+<li><strong>Out of scope:</strong> terminal images (Kitty/Sixel/iTerm2),
+CSS/HTML styling, terminal-level RTL shaping, and true alpha/compositing
+layers are not part of RTUI. Accessibility metadata
+(<code>accessible_*</code>, <code>dir</code>) is exposed for external
+tooling, not enforced by the terminal.</li>
+</ul>
+<h2 id="h.8-rtget-additional-fields">H.8 <code>rt::get()</code>
+additional fields</h2>
+<p><code>rt::get(handle)</code> returns all normalized options (see
+H.3/H.4), plus:</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>type</code></td>
+<td>Canonical widget kind string</td>
+</tr>
+<tr>
+<td><code>parent</code>, <code>children</code></td>
+<td>Parent handle (-1 for root) and ordered child handle array</td>
+</tr>
+<tr>
+<td><code>focused</code></td>
+<td>Boolean whether this widget currently has focus</td>
+</tr>
+<tr>
+<td><code>allocated_x</code>, <code>allocated_y</code></td>
+<td>1-based computed top-left position</td>
+</tr>
+<tr>
+<td><code>allocated_width</code>, <code>allocated_height</code></td>
+<td>Computed cell dimensions</td>
+</tr>
+<tr>
+<td><code>datetime</code>, <code>hex</code>, <code>time_part</code>,
+<code>color_channel</code>, <code>checked_indices</code>,
+<code>resolved_column_widths</code>, <code>selected_rows</code>,
+<code>effect_active</code>, <code>state</code>,
+<code>group_state</code>, <code>mixed</code>, etc.</td>
+<td>Read-only computed/derived state for the relevant widget types</td>
+</tr>
+<tr>
+<td><code>thresholds</code>, <code>drop_filter</code>,
+<code>series</code>, <code>items</code>, <code>rows</code>,
+<code>ratios</code></td>
+<td>Normalized copies of options (arrays/maps) safe to inspect</td>
+</tr>
+</tbody>
+</table>
+<p>Writes to read-only fields via <code>rt::set()</code> are ignored or
+rejected as unknown options; use the documented option names from
+H.3/H.4 to modify state.</p>
 </body>
 </html>

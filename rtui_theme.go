@@ -67,6 +67,9 @@ func defaultRTUITheme() *rtuiTheme {
 	t.styles["success"] = rtuiStyle{fg: rtuiColorIndexed(2)}
 	t.styles["warning"] = rtuiStyle{fg: rtuiColorIndexed(3)}
 	t.styles["error"] = rtuiStyle{fg: rtuiColorIndexed(1)}
+	t.styles["marked"] = rtuiStyle{fg: rtuiColorIndexed(5), attr: rtuiAttrBold}
+	t.styles["tooltip"] = rtuiStyle{fg: rtuiColorIndexed(15), bg: rtuiColorIndexed(4)}
+	t.styles["tooltip_border"] = rtuiStyle{fg: rtuiColorIndexed(6), bg: rtuiColorIndexed(4)}
 	t.styles["panel"] = rtuiStyle{}
 	t.styles["panel_border"] = rtuiStyle{fg: rtuiColorIndexed(8)}
 	t.styles["panel_title"] = rtuiStyle{fg: rtuiColorIndexed(6), attr: rtuiAttrBold}
@@ -106,10 +109,16 @@ func defaultRTUITheme() *rtuiTheme {
 	t.borderRoles["focused"] = "heavy"
 	t.borderRoles["dragging"] = "heavy"
 	t.borderRoles["drop_target"] = "double"
+	t.borderRoles["tooltip"] = "rounded"
 	t.glyphs["selection"] = "›"
 	t.glyphs["cursor"] = "│"
 	t.glyphs["checkbox_checked"] = "[x]"
 	t.glyphs["checkbox_unchecked"] = "[ ]"
+	t.glyphs["checkbox_mixed"] = "[-]"
+	t.glyphs["switch_on"] = "●"
+	t.glyphs["switch_off"] = "○"
+	t.glyphs["color_swatch"] = "██"
+	t.glyphs["color_selected"] = "›"
 	t.glyphs["radio_on"] = "(o)"
 	t.glyphs["radio_off"] = "( )"
 	t.glyphs["arrow_up"] = "↑"
@@ -200,8 +209,37 @@ func rtuiColorFromAny(v any) (uint32, error) {
 			return 0, errors.New("color value must be an integer")
 		}
 		n = int64(x)
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		if s == "" || s == "default" || s == "none" || s == "transparent" {
+			return 0, nil
+		}
+		named := map[string]uint32{
+			"black": rtuiColorIndexed(0), "red": rtuiColorIndexed(1), "green": rtuiColorIndexed(2),
+			"yellow": rtuiColorIndexed(3), "blue": rtuiColorIndexed(4), "magenta": rtuiColorIndexed(5),
+			"cyan": rtuiColorIndexed(6), "white": rtuiColorIndexed(7), "gray": rtuiColorIndexed(8),
+			"grey": rtuiColorIndexed(8), "bright_red": rtuiColorIndexed(9), "bright_green": rtuiColorIndexed(10),
+			"bright_yellow": rtuiColorIndexed(11), "bright_blue": rtuiColorIndexed(12),
+			"bright_magenta": rtuiColorIndexed(13), "bright_cyan": rtuiColorIndexed(14),
+			"bright_white": rtuiColorIndexed(15),
+		}
+		if c, ok := named[s]; ok {
+			return c, nil
+		}
+		hex := strings.TrimPrefix(s, "#")
+		if len(hex) == 3 {
+			hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+		}
+		if len(hex) != 6 {
+			return 0, fmt.Errorf("invalid color %q", x)
+		}
+		v, err := strconv.ParseUint(hex, 16, 24)
+		if err != nil {
+			return 0, fmt.Errorf("invalid color %q", x)
+		}
+		return rtuiColorRGB(uint8(v>>16), uint8(v>>8), uint8(v)), nil
 	default:
-		return 0, fmt.Errorf("color value must be an integer, got %T", v)
+		return 0, fmt.Errorf("color value must be an integer or color string, got %T", v)
 	}
 	if n < 0 || n > math.MaxUint32 {
 		return 0, errors.New("color value out of range")

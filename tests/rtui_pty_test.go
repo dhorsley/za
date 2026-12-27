@@ -283,7 +283,7 @@ func TestRTUIRealTerminalPTY(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normal PTY run failed: %v\n%s", err, out)
 	}
-	for _, want := range []string{"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "PTY界", "\x1b[?25l", "\x1b[?25h", "\x1b[?1000l", "\x1b[?1049l", "RESTORED"} {
+	for _, want := range []string{"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1003h", "\x1b[?1006h", "PTY界", "\x1b[?25l", "\x1b[?25h", "\x1b[?1003l", "\x1b[?1000l", "\x1b[?1049l", "RESTORED"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("normal PTY output missing %q\n%q", want, out)
 		}

@@ -1,0 +1,491 @@
+#!/usr/bin/env za
+# RTUI Log Explorer demo.
+
+def add(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+level_meta = map(
+    .INFO map(.role "success", .index 0),
+    .WARN map(.role "warning", .index 1),
+    .ERROR map(.role "error", .index 2)
+)
+month_nums = map(
+    .Jan 1, .Feb 2, .Mar 3, .Apr 4, .May 5, .Jun 6,
+    .Jul 7, .Aug 8, .Sep 9, .Oct 10, .Nov 11, .Dec 12
+)
+
+def infer_log_level(text)
+    low = $lc text
+    case low
+    contains "error|fail|fatal|panic|denied|critical|crit"
+        return "ERROR"
+    contains "warn|retry|slow|deprecat|almost|expire|timeout"
+        return "WARN"
+    endcase
+    return "INFO"
+end
+
+def read_log_records(path)
+    content = ""
+    try
+        content = $in path
+    catch err
+        return []
+    endtry
+    lines = content.split("\n")
+    start = lines.len - 1500
+    on start < 0 do start = 0
+    out = []
+    fallback_date = format_date()
+    last_date = fallback_date
+    last_time = format_time()
+    for li = start to lines.len - 1
+        raw = trim(lines[li], 0, "\r")
+        continue if $st raw == ""
+        s = $lt raw
+        s = s[1:] if s != "" and s[0] == "["
+        date = ""
+        tm = ""
+        rest = ""
+        if s.len >= 19 and s[4] == "-" and s[7] == "-" and (s[10] == "T" or s[10] == " ") and s[13] == ":" and s[16] == ":"
+            date = s[0:10]
+            tm = s[11:19]
+            rest = s[19:]
+            if rest != "" and rest[0] == "]"
+                rest = rest[1:]
+            else if rest != "" and (rest[0] == "+" or rest[0] == "-")
+                parts = rest.split("]")
+                rest = parts[1] if parts.len > 1
+            endif
+            rest = $lt rest
+        else if s.len >= 15 and key(ref month_nums, s[0:3]) and s[6] == " " and s[9] == ":" and s[12] == ":"
+            mon = month_nums[s[0:3]]
+            day = trim(s[4:6], 0, " \t").as_int
+            date = format("%04d-%02d-%02d", fallback_date[0:4].as_int, mon, day)
+            tm = s[7:15]
+            rest = $st s[15:]
+        endif
+        if date == ""
+            date = last_date
+            tm = last_time
+            rest = $st raw
+        else
+            last_date = date
+            last_time = tm
+        endif
+        hour = 0
+        try
+            hour = tm[0:2].as_int
+        catch terr
+        endtry
+        out = out.append(map(
+            .date date, .time tm, .level infer_log_level(raw),
+            .bucket hour / 3, .msg rest
+        ))
+    endfor
+    return out
+end
+
+def fetch_log_state(path)
+    return if path == "" or not is_file(path), nil
+    loaded = read_log_records(path)
+    return if loaded.len == 0, nil
+    min_d = loaded[0]["date"].as_string
+    max_d = min_d
+    foreach rec in loaded
+        d = rec["date"].as_string
+        min_d = d if d < min_d
+        max_d = d if d > max_d
+    endfor
+    return map(
+        .records loaded, .source_path path, .source_name $pb path,
+        .min_date min_d, .max_date max_d
+    )
+end
+
+def find_initial_log(requested)
+    state = nil
+    if requested != "" and is_file(requested)
+        state = fetch_log_state(requested)
+        return if state != nil, state
+    endif
+    candidates = [
+        "/var/log/syslog", "/var/log/messages", "/var/log/pacman.log",
+        "/var/log/boot.log", "/var/log/omarchy-install.log"
+    ]
+    foreach cand in candidates
+        state = fetch_log_state(cand)
+        return if state != nil, state
+    endfor
+    return nil
+end
+
+def fallback_log_state()
+    d = format_date()
+    return map(
+        .records [map(.date d, .time "00:00:00", .level "WARN", .bucket 0,
+            .msg "No readable log file found. Pass a log path as the first argument.")],
+        .source_path "(no readable log file)", .source_name "no-log",
+        .min_date d, .max_date d
+    )
+end
+
+def selected_levels_from_event(ev)
+    selected = []
+    return if not key(ref ev, "checked_indices"), selected
+    raw = ev["checked_indices"]
+    return if raw == nil, selected
+    for i = 0 to raw.len - 1
+        selected = selected.append(raw[i].as_int)
+    endfor
+    return selected
+end
+
+requested_path = argc() > 0 ? argv()[0] : ""
+initial = find_initial_log(requested_path)
+browser_dir = "/var/log"
+if initial != nil
+    browser_dir = $pp initial["source_path"].as_string
+else if requested_path != "" and is_dir(requested_path)
+    browser_dir = requested_path
+endif
+if not is_dir(browser_dir)
+    browser_dir = "."
+endif
+if initial == nil
+    initial = fallback_log_state()
+endif
+source_path = initial["source_path"].as_string
+records = initial["records"]
+min_date = initial["min_date"].as_string
+max_date = initial["max_date"].as_string
+filter_date = max_date
+filter_time = "00:00:00"
+archive_checked = false
+archive_mixed = false
+newest_first = true
+levels = [0, 1, 2]
+info_series = [0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f]
+warn_series = [0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f]
+error_series = [0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f]
+
+header = 0
+footer = 0
+area = 0
+controls = 0
+calendar = 0
+clock = 0
+live_switch = 0
+archive_check = 0
+level_group = 0
+picker = 0
+file_panel = 0
+file_path_label = 0
+file_list = 0
+log_panel = 0
+log_table = 0
+chart_panel = 0
+chart = 0
+pins_panel = 0
+pin_label = 0
+status_label = 0
+
+def layout_demo()
+    sz = rt::size()
+    w = sz[0].as_int - 2
+    on w < 60 do w = 60
+    h = sz[1].as_int - 3
+    on h < 16 do h = 16
+    rt::set(header, map(.x 2, .y 1, .width w, .height 1))
+    rt::set(area, map(.x 2, .y 2, .width w, .height h))
+    rt::set(footer, map(.x 2, .y sz[1].as_int, .width w, .height 1))
+end
+
+def update_log_title()
+    rt::set(header, map(.text "◆ Log Explorer [" + source_name + "] — Tab focus; Enter/double-click pin; drag row to Pinned"))
+    rt::set(footer, map(.text "q quit  Tab focus  Enter/double-click activate  drop file/row  file: " + source_name))
+    rt::set(log_panel, map(.title "Log Stream — " + source_name + " (filtered)"))
+end
+
+def refresh_demo()
+    iv = [0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f]
+    wv = [0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f]
+    evs = [0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f]
+    rows_out = []
+    recs = records
+    if newest_first
+        recs = []
+        for i = records.len - 1 to 0 step -1
+            recs = recs.append(records[i])
+        endfor
+    endif
+    foreach rec in recs
+        lv = rec["level"]
+        continue if not (level_meta[lv].index in levels)
+        date_ok = rec["date"] == filter_date
+        if archive_checked or archive_mixed
+            date_ok = true if archive_checked or lv != "INFO"
+        endif
+        continue if not date_ok
+        continue if rec["time"] < filter_time and not archive_checked
+        b = rec["bucket"].as_int
+        case lv
+        is "INFO"
+            iv[b] += 1f
+        is "WARN"
+            wv[b] += 1f
+        or
+            evs[b] += 1f
+        endcase
+        rows_out = rows_out.append(map(
+            .cells [rec["date"] + " " + rec["time"], lv, rec["msg"]],
+            .cell_styles ["muted", level_meta[lv].role, "base"]
+        ))
+    endfor
+    if rows_out.len == 0
+        rows_out = [map(
+            .cells ["—", "INFO", "No matching log entries for the current filters"],
+            .cell_styles ["muted", "muted", "muted"]
+        )]
+    endif
+    @info_series = iv
+    @warn_series = wv
+    @error_series = evs
+    rt::set(log_table, map(.rows rows_out))
+    rt::set(chart, map(.series [
+        map(.label "INFO", .values info_series, .style_role "success", .gradient true),
+        map(.label "WARN", .values warn_series, .style_role "warning", .gradient true),
+        map(.label "ERROR", .values error_series, .style_role "error", .gradient true)
+    ]))
+    arch_txt = archive_checked ? "all" : (archive_mixed ? "warn+error" : "no")
+    rt::set(status_label, map(.text source_name + " | date=" + filter_date + " time>=" + filter_time + " archive=" + arch_txt))
+end
+
+def apply_log_state(state, path)
+    @records = state["records"]
+    @source_path = path
+    @source_name = state["source_name"].as_string
+    @browser_dir = $pp path if is_file(path)
+    @min_date = state["min_date"].as_string
+    @max_date = state["max_date"].as_string
+    @filter_date = max_date
+    @filter_time = "00:00:00"
+    rt::set(calendar, map(.date filter_date, .min_date min_date, .max_date max_date))
+    rt::set(clock, map(.time filter_time))
+    rt::set(file_path_label, map(.text browser_dir))
+    rt::set(pin_label, map(.text "Loaded " + path + "\nDouble-click a log row or drag a file onto Log Stream."))
+    rt::set(pins_panel, map(.effect "wipe", .effect_ms 180))
+    update_log_title()
+    refresh_demo()
+end
+
+def open_log_file(path)
+    state = fetch_log_state(path)
+    if state == nil
+        rt::set(status_label, map(.text "Unable to read log: " + path))
+        rt::set(pin_label, map(.text "Unable to read log file:\n" + path))
+        return
+    endif
+    apply_log_state(state, path)
+end
+
+def pin_event(ev)
+    vals = ev["values"] if key(ref ev, "values") else ev["value"]
+    text = "Pinned via " + ev["type"].as_string + "\n"
+    if vals != nil
+        try
+            text += vals[0].as_string + " " + vals[1].as_string + " " + vals[2].as_string if vals.len >= 3
+        catch verr
+            text += ev.as_string
+        endtry
+    else
+        text += ev.as_string
+    endif
+    rt::set(pin_label, map(.text text))
+    rt::set(pins_panel, map(.effect "wipe", .effect_ms 180))
+    rt::set(status_label, map(.text "Pinned via " + ev["type"].as_string))
+end
+
+def handle_event(ev)
+    case ev["type"]
+    is "key"
+        case ev["key"]
+        is "ctrl_c"
+            return true
+        is "char"
+            case ev["ch"].as_string
+            is "q", "Q"
+                return true
+            is "r", "R"
+                open_log_file(source_path)
+                rt::render()
+            endcase
+        endcase
+    is "navigate"
+        if ev["widget"] == file_list
+            @browser_dir = ev["path"].as_string
+            rt::set(file_path_label, map(.text browser_dir))
+        endif
+    is "resize"
+        layout_demo()
+        rt::render()
+    is "change"
+        case ev["widget"]
+        is calendar
+            @filter_date = ev["date"].as_string
+            refresh_demo()
+        is clock
+            @filter_time = ev["time"].as_string
+            refresh_demo()
+        is live_switch
+            @newest_first = ev["checked"].as_bool
+            refresh_demo()
+        is archive_check
+            @archive_checked = ev["checked"].as_bool
+            @archive_mixed = ev["indeterminate"].as_bool
+            refresh_demo()
+        is level_group
+            @levels = selected_levels_from_event(ev)
+            refresh_demo()
+        is picker
+            rt::set(status_label, map(.text "Accent " + ev["hex"].as_string))
+        endcase
+    is "activate"
+        case ev["widget"]
+        is file_list
+            open_log_file(ev["value"].as_string)
+            rt::render()
+        is log_table
+            pin_event(ev)
+            rt::render()
+        endcase
+    is "drop"
+        case ev["target"]
+        is log_panel
+            open_log_file(ev["value"].as_string)
+            rt::render()
+        is pins_panel
+            pin_event(ev)
+            rt::render()
+        endcase
+    endcase
+    return false
+end
+
+rt::open()
+try
+    rt::set(0, map(.layout "absolute", .padding 0, .spacing 0))
+    header = add(0, "label", map(.x 2, .y 1, .width 78, .height 1, .text "◆ Log Explorer", .style_role "accent", .tooltip "RTUI log viewer demo: hover widgets for tips"))
+    footer = add(0, "label", map(.x 2, .y 23, .width 78, .height 1, .text "q quit  Tab focus  Enter/double-click activate", .style_role "muted"))
+    area = add(0, "panel_area", map(
+        .x 2, .y 2, .width 78, .height 20, .spacing 1, .row_spacing 1,
+        .scrollable false, .resizable true, .reorderable true, .focusable false
+    ))
+    controls = add(area, "panel", map(
+        .title "Filters", .layout "vertical", .spacing 0, .tile_break true,
+        .flex 25f, .min_width 22, .tile_row_weight 3.0f,
+        .background "· ", .background_role "muted",
+        .tooltip "Date/time and level filters"
+    ))
+    calendar = add(controls, "calendar", map(
+        .date filter_date, .min_date min_date, .max_date max_date,
+        .week_start 1, .height 8, .min_height 8, .min_width 22,
+        .tooltip "Filter logs by date"
+    ))
+    clock = add(controls, "time_picker", map(.time filter_time, .show_seconds true, .height 1, .tooltip "Show logs at or after this time"))
+    live_switch = add(controls, "switch", map(.text "Newest first", .checked true, .height 1, .tooltip "Toggle log ordering"))
+    archive_check = add(controls, "checkbox", map(.text "Archive overrides date", .tristate true, .height 1, .tooltip "Tri-state archive filter override"))
+    level_group = add(controls, "checkbox_group", map(
+        .items [
+            map(.label "INFO", .checked true, .description "informational"),
+            map(.label "WARN", .checked true, .description "warnings"),
+            map(.label "ERROR", .checked true, .description "errors")
+        ],
+        .height 3, .selected 0, .tooltip "Select visible log levels"
+    ))
+    picker = add(controls, "color_picker", map(
+        .color rt::color_rgb(255, 205, 90), .height 4, .min_width 22,
+        .tooltip "Accent swatch picker (palette / RGB)"
+    ))
+    file_panel = add(area, "panel", map(
+        .title "Log Files", .layout "vertical", .spacing 0, .tile_break false,
+        .flex 21f, .min_width 18, .tile_row_weight 2.0f,
+        .tooltip "Log directory browser"
+    ))
+    file_path_label = add(file_panel, "label", map(.text browser_dir, .height 1, .style_role "muted", .tooltip "Current log directory"))
+    file_list = add(file_panel, "file_selector", map(.path browser_dir, .draggable true, .drag_type "logfile", .expand true, .tooltip "Enter/double-click a file or drag it onto Log Stream"))
+    log_panel = add(area, "panel", map(
+        .title "Log Stream", .layout "vertical", .spacing 0, .tile_break false,
+        .flex 54f, .min_width 28, .tile_row_weight 2.0f,
+        .droppable true, .drop_types ["logfile", "log"],
+        .tooltip "Drop log files or log rows here to load"
+    ))
+    log_table = add(log_panel, "table", map(
+        .headers ["TIME", "LEVEL", "MESSAGE"], .rows [], .draggable true,
+        .drag_type "log", .ellipsis true, .resizable_columns true,
+        .sortable false, .expand true,
+        .tooltip "Double-click a row to pin it, or drag it to Pinned"
+    ))
+    chart_panel = add(area, "panel", map(
+        .title "Level Activity", .layout "vertical", .spacing 0, .tile_break true,
+        .flex 48f, .min_width 26, .tile_row_weight 1.0f,
+        .background "· ", .background_role "muted",
+        .tooltip "Filtered log activity by level"
+    ))
+    chart = add(chart_panel, "chart", map(
+        .chart "area", .height 7, .min_height 5, .expand true,
+        .axes true, .legend true, .grid true, .gradient true, .max 4f,
+        .thresholds [map(.value 3f, .label "peak", .style_role "warning")],
+        .tooltip "Area chart of INFO/WARN/ERROR buckets"
+    ))
+    pins_panel = add(area, "panel", map(
+        .title "Pinned / Inspector", .layout "vertical", .spacing 0, .tile_break false,
+        .flex 52f, .min_width 26, .tile_row_weight 1.0f, .droppable true,
+        .drop_types ["log"], .effect "wipe", .effect_ms 220, .effect_direction "left",
+        .tooltip "Pinned rows; drop log rows here"
+    ))
+    add(pins_panel, "canvas", map(
+        .height 2,
+        .items [
+            [
+                map(.glyph "◆", .style_role "accent"),
+                map(.glyph " ", .bg rt::color_rgb(24, 38, 54)),
+                "P I N",
+                map(.glyph " ", .bg rt::color_rgb(24, 38, 54))
+            ],
+            [
+                map(.glyph "▁", .style_role "success"),
+                map(.glyph "▃", .style_role "success"),
+                map(.glyph "▅", .style_role "warning"),
+                map(.glyph "▇", .style_role "error"),
+                map(.glyph "█", .style_role "accent")
+            ]
+        ]
+    ))
+    pin_label = add(pins_panel, "label", map(.wrap true, .expand true, .style_role "base", .text "Drop a file here or double-click a log row."))
+    status_label = add(pins_panel, "label", map(.text "Ready", .height 1, .style_role "muted"))
+
+    layout_demo()
+    apply_log_state(initial, source_path)
+    rt::focus(file_list)
+    rt::render()
+    quit = false
+    while not quit
+        ev = rt::poll(200)
+        continue if ev == nil
+        if handle_event(ev)
+            quit = true
+        endif
+    endwhile
+catch err
+    try
+        rt::close()
+    catch cerr
+    endtry
+    throw err
+endtry
+rt::close()

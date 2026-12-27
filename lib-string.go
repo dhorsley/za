@@ -177,6 +177,28 @@ func regexWillCompile(s string) bool {
     return true
 }
 
+func ansiRGBComponents(name string, args []any) (int, int, int, error) {
+    if len(args) == 1 {
+        raw, ok := args[0].(string)
+        if !ok {
+            return 0, 0, 0, fmt.Errorf("%s: expected colour string or r,g,b numbers", name)
+        }
+        c, err := rtuiColorFromAny(raw)
+        if err != nil {
+            return 0, 0, 0, fmt.Errorf("%s: %w", name, err)
+        }
+        r, g, b, ok := rtuiColorRGBParts(c)
+        if !ok {
+            return 0, 0, 0, fmt.Errorf("%s: colour %q has no RGB components", name, raw)
+        }
+        return r, g, b, nil
+    }
+    r, _ := GetAsInt(args[0])
+    g, _ := GetAsInt(args[1])
+    b, _ := GetAsInt(args[2])
+    return r, g, b, nil
+}
+
 func buildStringLib() {
 
     // string handling
@@ -443,28 +465,30 @@ func buildStringLib() {
         return "", nil
     }
 
-    slhelp["bgrgb"] = LibHelp{in: "int_r,int_g,int_b", out: "string", action: "Returns an ANSI code string for expressing an rgb background colour code."}
+    slhelp["bgrgb"] = LibHelp{in: "int_r,int_g,int_b | colour_string", out: "string", action: "Returns an ANSI code string for expressing an rgb background colour code. Accepts three numeric components or one colour string (#rgb, #rrggbb, or a named colour)."}
     stdlib["bgrgb"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("bgrgb", args, 1, "3", "number", "number", "number"); !ok {
+        if ok, err := expect_args("bgrgb", args, 2, "3", "number", "number", "number", "1", "string"); !ok {
             return nil, err
         }
-        r, _ := GetAsInt(args[0])
-        g, _ := GetAsInt(args[1])
-        b, _ := GetAsInt(args[2])
+        r, g, b, err := ansiRGBComponents("bgrgb", args)
+        if err != nil {
+            return nil, err
+        }
         if ansiMode {
             return sf("\033[48;2;%d;%d;%dm", r, g, b), nil
         }
         return "", nil
     }
 
-    slhelp["fgrgb"] = LibHelp{in: "int_r,int_g,int_b", out: "string", action: "Returns an ANSI code string for expressing an rgb foreground colour code."}
+    slhelp["fgrgb"] = LibHelp{in: "int_r,int_g,int_b | colour_string", out: "string", action: "Returns an ANSI code string for expressing an rgb foreground colour code. Accepts three numeric components or one colour string (#rgb, #rrggbb, or a named colour)."}
     stdlib["fgrgb"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("fgrgb", args, 1, "3", "number", "number", "number"); !ok {
+        if ok, err := expect_args("fgrgb", args, 2, "3", "number", "number", "number", "1", "string"); !ok {
             return nil, err
         }
-        r, _ := GetAsInt(args[0])
-        g, _ := GetAsInt(args[1])
-        b, _ := GetAsInt(args[2])
+        r, g, b, err := ansiRGBComponents("fgrgb", args)
+        if err != nil {
+            return nil, err
+        }
         if ansiMode {
             return sf("\033[38;2;%d;%d;%dm", r, g, b), nil
         }

@@ -157,7 +157,7 @@ func TestNamespaceFunctionMetadataAndFuncs(t *testing.T) {
 		"open", "close", "size", "clear", "put", "render", "invalidate",
 		"color_rgb", "color_index", "theme_default", "theme_set", "theme_get",
 		"create", "set", "get", "add", "remove", "poll", "focus", "focused",
-		"post", "submit", "append", "from_md", "theme_from_tui", "suspend", "resume",
+		"post", "submit", "append", "from_md", "ansi_art", "ansi_art_file", "theme_from_tui", "suspend", "resume",
 		"clipboard_set", "clipboard_get", "set_title", "notify", "synchronized_output",
 		"bind_key", "unbind_key",
 	}
@@ -339,7 +339,7 @@ func TestFuncCategoriesContainsBareNamespaceNames(t *testing.T) {
 	}
 
 	expected := []string{
-		"add", "append", "bind_key", "clear", "clipboard_get", "clipboard_set", "close",
+		"add", "ansi_art", "ansi_art_file", "append", "bind_key", "clear", "clipboard_get", "clipboard_set", "close",
 		"color_index", "color_rgb", "create", "focus", "focused", "from_md", "get",
 		"invalidate", "notify", "open", "poll", "post", "put", "remove", "render",
 		"resume", "set", "set_title", "size", "submit", "suspend",
