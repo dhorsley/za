@@ -1910,7 +1910,10 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		if err != nil {
 			return err
 		}
-		rows := rtuiParseANSIArt(s)
+		rows, err := rtuiParseANSIArtChecked(s)
+		if err != nil {
+			return err
+		}
 		if key == "ansi" {
 			w.items = rows
 		} else {
@@ -4119,45 +4122,83 @@ func rtuiDecodeANSIText(data []byte, encoding string) (string, error) {
 	return b.String(), nil
 }
 
-func rtuiParseSAUCEMetadata(data []byte) (int, int) {
+const (
+	rtuiMaxANSIArtWidth  = 4096
+	rtuiMaxANSIArtHeight = 4096
+	rtuiMaxANSIArtCells  = 1 << 18
+)
+
+func rtuiANSIDimensionsValid(width, height int) bool {
+	if width < 0 || height < 0 || width > rtuiMaxANSIArtWidth || height > rtuiMaxANSIArtHeight {
+		return false
+	}
+	if width > 0 && height > 0 && width*height > rtuiMaxANSIArtCells {
+		return false
+	}
+	return true
+}
+
+func rtuiParseSAUCEMetadataChecked(data []byte) (int, int, error) {
 	idx := bytes.LastIndex(data, []byte("SAUCE00"))
 	if idx < 0 || idx+128 > len(data) {
-		return 0, 0
+		return 0, 0, nil
 	}
 	rec := data[idx : idx+128]
 	width := int(binary.LittleEndian.Uint16(rec[96:98]))
 	height := int(binary.LittleEndian.Uint16(rec[98:100]))
-	if width < 1 || width > 4096 || height < 1 || height > 4096 {
-		return 0, 0
+	if width < 1 || height < 1 {
+		return 0, 0, fmt.Errorf("ANSI artwork SAUCE dimensions %dx%d are invalid", width, height)
 	}
+	if !rtuiANSIDimensionsValid(width, height) {
+		return 0, 0, fmt.Errorf("ANSI artwork SAUCE dimensions %dx%d exceed resource limits", width, height)
+	}
+	return width, height, nil
+}
+
+func rtuiParseSAUCEMetadata(data []byte) (int, int) {
+	width, height, _ := rtuiParseSAUCEMetadataChecked(data)
 	return width, height
 }
 
-func rtuiParseANSIArt(text string) []any {
-	width, height := rtuiParseSAUCEMetadata([]byte(text))
-	decoded, err := rtuiDecodeANSIText([]byte(text), "auto")
-	if err == nil {
+func rtuiParseANSIArtChecked(text string) ([]any, error) {
+	width, height, err := rtuiParseSAUCEMetadataChecked([]byte(text))
+	if err != nil {
+		return nil, err
+	}
+	raw := []byte(text)
+	if decoded, decErr := rtuiDecodeANSIText(raw, "auto"); decErr == nil {
 		text = decoded
 	}
-	return rtuiParseANSIArtDecoded(text, width, height)
+	return rtuiParseANSIArtDecodedChecked(text, width, height)
+}
+
+func rtuiParseANSIArt(text string) []any {
+	rows, _ := rtuiParseANSIArtChecked(text)
+	return rows
 }
 
 func rtuiParseANSIArtWithEncoding(text, encoding string) ([]any, error) {
-	width, height := rtuiParseSAUCEMetadata([]byte(text))
+	width, height, err := rtuiParseSAUCEMetadataChecked([]byte(text))
+	if err != nil {
+		return nil, err
+	}
 	decoded, err := rtuiDecodeANSIText([]byte(text), encoding)
 	if err != nil {
 		return nil, err
 	}
-	return rtuiParseANSIArtDecoded(decoded, width, height), nil
+	return rtuiParseANSIArtDecodedChecked(decoded, width, height)
 }
 
 func rtuiParseANSIArtBytes(data []byte, encoding string) ([]any, error) {
-	width, height := rtuiParseSAUCEMetadata(data)
+	width, height, err := rtuiParseSAUCEMetadataChecked(data)
+	if err != nil {
+		return nil, err
+	}
 	decoded, err := rtuiDecodeANSIText(data, encoding)
 	if err != nil {
 		return nil, err
 	}
-	return rtuiParseANSIArtDecoded(decoded, width, height), nil
+	return rtuiParseANSIArtDecodedChecked(decoded, width, height)
 }
 
 func rtuiANSIParams(body string) []int {
@@ -4195,54 +4236,167 @@ type rtuiANSIEmulator struct {
 	cx, cy         int
 	savedX, savedY int
 	autowrap       bool
+	cells          int
 	st             rtuiANSIState
+	err            error
 }
 
 func newRTUIANSIEmulator(width, height int) *rtuiANSIEmulator {
-	return &rtuiANSIEmulator{width: width, height: height, autowrap: true}
+	e := &rtuiANSIEmulator{width: width, height: height, autowrap: true}
+	if !rtuiANSIDimensionsValid(width, height) {
+		e.err = fmt.Errorf("ANSI artwork dimensions %dx%d exceed resource limits", width, height)
+	}
+	return e
+}
+
+func (e *rtuiANSIEmulator) setLimitError(detail string) {
+	if e.err == nil {
+		e.err = fmt.Errorf("ANSI artwork exceeds resource limits: %s", detail)
+	}
+}
+
+func (e *rtuiANSIEmulator) widthLimit() int {
+	if e.width > 0 {
+		return e.width
+	}
+	return rtuiMaxANSIArtWidth
+}
+
+func (e *rtuiANSIEmulator) heightLimit() int {
+	if e.height > 0 {
+		return e.height
+	}
+	return rtuiMaxANSIArtHeight
 }
 
 func (e *rtuiANSIEmulator) inYBounds(y int) bool {
-	if y < 0 {
+	if e.err != nil || y < 0 {
 		return false
 	}
-	if e.height > 0 && y >= e.height {
+	if e.height > 0 {
+		return y < e.height
+	}
+	if y >= rtuiMaxANSIArtHeight {
+		e.setLimitError("height")
 		return false
 	}
 	return true
 }
 
-func (e *rtuiANSIEmulator) ensureRow(y int) []any {
+func (e *rtuiANSIEmulator) ensureRow(y int) ([]any, bool) {
+	if !e.inYBounds(y) {
+		return nil, false
+	}
 	for len(e.rows) <= y {
 		e.rows = append(e.rows, nil)
 	}
-	return e.rows[y]
+	return e.rows[y], true
+}
+
+func (e *rtuiANSIEmulator) ensureRowLen(y, need int) ([]any, bool) {
+	if e.err != nil || need < 0 || need > e.widthLimit() {
+		if need > e.widthLimit() && e.width == 0 {
+			e.setLimitError("width")
+		}
+		return nil, false
+	}
+	row, ok := e.ensureRow(y)
+	if !ok {
+		return nil, false
+	}
+	if need <= len(row) {
+		return row, true
+	}
+	delta := need - len(row)
+	if e.cells+delta > rtuiMaxANSIArtCells {
+		e.setLimitError("cell count")
+		return nil, false
+	}
+	oldLen := len(row)
+	if need <= cap(row) {
+		row = row[:need]
+		for i := oldLen; i < need; i++ {
+			row[i] = nil
+		}
+	} else {
+		newRow := make([]any, need)
+		copy(newRow, row)
+		row = newRow
+	}
+	e.rows[y] = row
+	e.cells += delta
+	return row, true
+}
+
+func rtuiANSIBlankCell() map[string]any {
+	return map[string]any{"glyph": " "}
+}
+
+func rtuiANSICellIsContinuation(cell any) bool {
+	_, ok := cell.(rtuiANSIContinuation)
+	return ok
+}
+
+func rtuiANSICellWidth(cell any) int {
+	if rtuiANSICellIsContinuation(cell) {
+		return 0
+	}
+	if m, ok := cell.(map[string]any); ok {
+		return rtuiLineDisplayWidth(fmt.Sprint(m["glyph"]))
+	}
+	return 0
+}
+
+func rtuiANSIRepairWideRow(row []any) {
+	for x := 0; x < len(row); x++ {
+		cell := row[x]
+		if rtuiANSICellIsContinuation(cell) {
+			if x == 0 || rtuiANSICellWidth(row[x-1]) != 2 {
+				row[x] = rtuiANSIBlankCell()
+			}
+			continue
+		}
+		if rtuiANSICellWidth(cell) != 2 {
+			continue
+		}
+		if x+1 >= len(row) || !rtuiANSICellIsContinuation(row[x+1]) {
+			row[x] = rtuiANSIBlankCell()
+			continue
+		}
+		x++
+	}
 }
 
 func (e *rtuiANSIEmulator) setCellRaw(y, x int, cell any, width int) {
-	if !e.inYBounds(y) || y < 0 || x < 0 || width < 1 {
+	if e.err != nil || y < 0 || x < 0 || width < 1 {
 		return
 	}
-	if e.width > 0 && (x >= e.width || x+width > e.width) {
+	if !e.inYBounds(y) {
 		return
 	}
-	row := e.ensureRow(y)
+	if e.width > 0 {
+		if x >= e.width || x+width > e.width {
+			return
+		}
+	} else if x+width > rtuiMaxANSIArtWidth {
+		e.setLimitError("width")
+		return
+	}
+	need := x + width
+	row, ok := e.ensureRowLen(y, need)
+	if !ok {
+		return
+	}
 	if x < len(row) {
-		if _, ok := row[x].(rtuiANSIContinuation); ok {
+		if rtuiANSICellIsContinuation(row[x]) {
 			if x > 0 {
 				row[x-1] = nil
 			}
 			row[x] = nil
 		}
-		if x+1 < len(row) {
-			if _, ok := row[x+1].(rtuiANSIContinuation); ok {
-				row[x+1] = nil
-			}
+		if x+1 < len(row) && rtuiANSICellIsContinuation(row[x+1]) {
+			row[x+1] = nil
 		}
-	}
-	need := x + width
-	for len(row) < need {
-		row = append(row, nil)
 	}
 	row[x] = cell
 	for k := 1; k < width; k++ {
@@ -4265,7 +4419,7 @@ func (e *rtuiANSIEmulator) clearCell(y, x int) {
 }
 
 func (e *rtuiANSIEmulator) writePrintable(glyph string, width int) {
-	if width <= 0 {
+	if e.err != nil || width <= 0 {
 		return
 	}
 	if e.width > 0 {
@@ -4278,6 +4432,14 @@ func (e *rtuiANSIEmulator) writePrintable(glyph string, width int) {
 		}
 		if e.cx+width > e.width {
 			e.cx = e.width
+			return
+		}
+	} else {
+		if e.cx < 0 {
+			e.cx = 0
+		}
+		if e.cx+width > rtuiMaxANSIArtWidth {
+			e.setLimitError("width")
 			return
 		}
 	}
@@ -4359,33 +4521,24 @@ func (e *rtuiANSIEmulator) eraseDisplay(mode int) {
 		}
 		e.eraseRow(e.cy, 0, e.cx)
 	default:
-		if e.height > 0 {
-			for y := 0; y < e.height; y++ {
-				for len(e.rows) <= y {
-					e.rows = append(e.rows, nil)
+		limitH := e.height
+		if limitH <= 0 {
+			limitH = len(e.rows)
+		}
+		if e.width > 0 {
+			rows := make([][]any, limitH)
+			for y := 0; y < limitH; y++ {
+				row := make([]any, e.width)
+				for x := range row {
+					row[x] = e.st.cell(" ")
 				}
-				if e.width > 0 {
-					row := make([]any, e.width)
-					for x := range row {
-						row[x] = e.st.cell(" ")
-					}
-					e.rows[y] = row
-				} else {
-					e.rows[y] = nil
-				}
+				rows[y] = row
 			}
+			e.rows = rows
+			e.cells = limitH * e.width
 		} else {
-			for y := range e.rows {
-				if e.width > 0 {
-					row := make([]any, e.width)
-					for x := range row {
-						row[x] = e.st.cell(" ")
-					}
-					e.rows[y] = row
-				} else {
-					e.rows[y] = nil
-				}
-			}
+			e.rows = nil
+			e.cells = 0
 		}
 	}
 }
@@ -4409,60 +4562,184 @@ func (e *rtuiANSIEmulator) eraseLine(mode int) {
 }
 
 func (e *rtuiANSIEmulator) deleteChars(n int) {
-	if n < 1 || !e.inYBounds(e.cy) || e.cy >= len(e.rows) {
+	if e.err != nil || n < 1 || !e.inYBounds(e.cy) || e.cy >= len(e.rows) {
 		return
+	}
+	limit := e.widthLimit()
+	if n > limit {
+		n = limit
 	}
 	row := e.rows[e.cy]
 	if e.cx < 0 || e.cx >= len(row) {
 		return
 	}
-	if e.cx+n < len(row) {
-		copy(row[e.cx:], row[e.cx+n:])
-		for x := len(row) - n; x < len(row); x++ {
-			if x >= e.cx {
-				row[x] = map[string]any{"glyph": " "}
-			}
+	if rtuiANSICellIsContinuation(row[e.cx]) {
+		if e.cx > 0 {
+			row[e.cx-1] = rtuiANSIBlankCell()
+		}
+		row[e.cx] = rtuiANSIBlankCell()
+	}
+	end := e.cx + n
+	if end < e.cx {
+		end = e.cx
+	}
+	if end < len(row) && rtuiANSICellIsContinuation(row[end]) {
+		row[end] = rtuiANSIBlankCell()
+	}
+	if end < len(row) {
+		moved := copy(row[e.cx:], row[end:])
+		for x := e.cx + moved; x < len(row); x++ {
+			row[x] = rtuiANSIBlankCell()
 		}
 	} else {
 		for x := e.cx; x < len(row); x++ {
-			row[x] = map[string]any{"glyph": " "}
+			row[x] = rtuiANSIBlankCell()
 		}
 	}
 	if e.width > 0 {
-		for len(row) < e.width {
-			row = append(row, map[string]any{"glyph": " "})
+		if len(row) < e.width {
+			oldLen := len(row)
+			var ok bool
+			row, ok = e.ensureRowLen(e.cy, e.width)
+			if !ok {
+				return
+			}
+			for x := oldLen; x < e.width; x++ {
+				row[x] = rtuiANSIBlankCell()
+			}
 		}
 		if len(row) > e.width {
 			row = row[:e.width]
 		}
 		e.rows[e.cy] = row
 	}
+	rtuiANSIRepairWideRow(e.rows[e.cy])
 }
 
 func (e *rtuiANSIEmulator) insertChars(n int) {
-	if n < 1 || !e.inYBounds(e.cy) {
+	if e.err != nil || n < 1 || !e.inYBounds(e.cy) {
 		return
 	}
-	row := e.ensureRow(e.cy)
-	if e.cx > len(row) {
-		for len(row) < e.cx {
-			row = append(row, map[string]any{"glyph": " "})
+	row, ok := e.ensureRow(e.cy)
+	if !ok {
+		return
+	}
+	limit := e.widthLimit()
+	if e.cx < 0 {
+		e.cx = 0
+	}
+	if e.cx > limit {
+		if e.width == 0 {
+			e.setLimitError("column")
+		}
+		return
+	}
+	if len(row) < e.cx {
+		oldLen := len(row)
+		row, ok = e.ensureRowLen(e.cy, e.cx)
+		if !ok {
+			return
+		}
+		for x := oldLen; x < e.cx; x++ {
+			row[x] = rtuiANSIBlankCell()
 		}
 	}
-	bi := make([]any, n)
-	for i := range bi {
-		bi[i] = map[string]any{"glyph": " "}
+	if n > limit {
+		n = limit
 	}
-	newRow := append([]any(nil), row[:e.cx]...)
-	newRow = append(newRow, bi...)
-	newRow = append(newRow, row[e.cx:]...)
-	if e.width > 0 && len(newRow) > e.width {
-		newRow = newRow[:e.width]
+	if e.width > 0 {
+		maxInsert := e.width - e.cx
+		if maxInsert <= 0 {
+			return
+		}
+		if n > maxInsert {
+			n = maxInsert
+		}
+	} else {
+		if e.cx+n > limit {
+			n = limit - e.cx
+			if n <= 0 {
+				return
+			}
+		}
 	}
+	if n <= 0 {
+		return
+	}
+	if e.cx > 0 && e.cx < len(row) && rtuiANSICellIsContinuation(row[e.cx]) {
+		row[e.cx-1] = rtuiANSIBlankCell()
+		row[e.cx] = rtuiANSIBlankCell()
+	}
+	newLen := len(row) + n
+	if e.width > 0 && newLen > e.width {
+		newLen = e.width
+	}
+	delta := newLen - len(row)
+	if delta > 0 && e.cells+delta > rtuiMaxANSIArtCells {
+		e.setLimitError("cell count")
+		return
+	}
+	newRow := make([]any, 0, newLen)
+	newRow = append(newRow, row[:e.cx]...)
+	for k := 0; k < n && len(newRow) < newLen; k++ {
+		newRow = append(newRow, rtuiANSIBlankCell())
+	}
+	if e.cx < len(row) && len(newRow) < newLen {
+		rem := newLen - len(newRow)
+		end := e.cx + rem
+		if end > len(row) {
+			end = len(row)
+		}
+		newRow = append(newRow, row[e.cx:end]...)
+	}
+	for len(newRow) < newLen {
+		newRow = append(newRow, rtuiANSIBlankCell())
+	}
+	e.cells += delta
 	e.rows[e.cy] = newRow
+	rtuiANSIRepairWideRow(newRow)
+}
+
+func (e *rtuiANSIEmulator) moveForward(cur, n, limit int, dynamic bool) (int, bool) {
+	if n < 1 {
+		n = 1
+	}
+	if n > limit {
+		if dynamic {
+			e.setLimitError("cursor position")
+			return 0, false
+		}
+		n = limit
+	}
+	if cur+n > limit {
+		if dynamic {
+			e.setLimitError("cursor position")
+			return 0, false
+		}
+		return limit, true
+	}
+	return cur + n, true
+}
+
+func (e *rtuiANSIEmulator) absolutePosition(n, limit int, dynamic bool) (int, bool) {
+	if n < 1 {
+		n = 1
+	}
+	idx := n - 1
+	if idx > limit {
+		if dynamic {
+			e.setLimitError("cursor position")
+			return 0, false
+		}
+		return limit, true
+	}
+	return idx, true
 }
 
 func (e *rtuiANSIEmulator) handleCSI(body string, final rune) {
+	if e.err != nil {
+		return
+	}
 	private := strings.HasPrefix(body, "?")
 	if private {
 		body = body[1:]
@@ -4478,53 +4755,45 @@ func (e *rtuiANSIEmulator) handleCSI(body string, final rune) {
 		if n < 1 {
 			n = 1
 		}
+		if limit := e.heightLimit(); n > limit {
+			n = limit
+		}
 		e.cy -= n
 		if e.cy < 0 {
 			e.cy = 0
 		}
 	case 'B':
-		n := rtuiANSIParam(params, 0, 1)
-		if n < 1 {
-			n = 1
-		}
-		if e.height > 0 && e.cy+n >= e.height {
-			e.cy = e.height - 1
-		} else {
-			e.cy += n
+		if next, ok := e.moveForward(e.cy, rtuiANSIParam(params, 0, 1), e.heightLimit()-1, e.height == 0); ok {
+			e.cy = next
 		}
 	case 'C':
-		n := rtuiANSIParam(params, 0, 1)
-		if n < 1 {
-			n = 1
-		}
-		if e.width > 0 {
-			e.cx += n
-			if e.cx >= e.width {
-				e.cx = e.width - 1
-			}
-		} else {
-			e.cx += n
+		if next, ok := e.moveForward(e.cx, rtuiANSIParam(params, 0, 1), e.widthLimit()-1, e.width == 0); ok {
+			e.cx = next
 		}
 	case 'D':
 		n := rtuiANSIParam(params, 0, 1)
 		if n < 1 {
 			n = 1
 		}
+		if limit := e.widthLimit(); n > limit {
+			n = limit
+		}
 		e.cx -= n
 		if e.cx < 0 {
 			e.cx = 0
 		}
 	case 'E':
-		n := rtuiANSIParam(params, 0, 1)
-		if n < 1 {
-			n = 1
+		if next, ok := e.moveForward(e.cy, rtuiANSIParam(params, 0, 1), e.heightLimit()-1, e.height == 0); ok {
+			e.cy = next
+			e.cx = 0
 		}
-		e.cy += n
-		e.cx = 0
 	case 'F':
 		n := rtuiANSIParam(params, 0, 1)
 		if n < 1 {
 			n = 1
+		}
+		if limit := e.heightLimit(); n > limit {
+			n = limit
 		}
 		e.cy -= n
 		if e.cy < 0 {
@@ -4532,50 +4801,51 @@ func (e *rtuiANSIEmulator) handleCSI(body string, final rune) {
 		}
 		e.cx = 0
 	case 'G', '`':
-		n := rtuiANSIParam(params, 0, 1)
-		if n < 1 {
-			n = 1
-		}
-		e.cx = n - 1
-		if e.width > 0 && e.cx >= e.width {
-			e.cx = e.width - 1
+		if idx, ok := e.absolutePosition(rtuiANSIParam(params, 0, 1), e.widthLimit()-1, e.width == 0); ok {
+			e.cx = idx
 		}
 	case 'd':
-		n := rtuiANSIParam(params, 0, 1)
-		if n < 1 {
-			n = 1
-		}
-		e.cy = n - 1
-		if e.height > 0 && e.cy >= e.height {
-			e.cy = e.height - 1
+		if idx, ok := e.absolutePosition(rtuiANSIParam(params, 0, 1), e.heightLimit()-1, e.height == 0); ok {
+			e.cy = idx
 		}
 	case 'H', 'f':
-		row := rtuiANSIParam(params, 0, 1)
-		col := rtuiANSIParam(params, 1, 1)
-		if row < 1 {
-			row = 1
-		}
-		if col < 1 {
-			col = 1
-		}
-		e.cy = row - 1
-		e.cx = col - 1
-		if e.height > 0 && e.cy >= e.height {
-			e.cy = e.height - 1
-		}
-		if e.width > 0 && e.cx >= e.width {
-			e.cx = e.width - 1
+		row, okRow := e.absolutePosition(rtuiANSIParam(params, 0, 1), e.heightLimit()-1, e.height == 0)
+		col, okCol := e.absolutePosition(rtuiANSIParam(params, 1, 1), e.widthLimit()-1, e.width == 0)
+		if okRow && okCol {
+			e.cy = row
+			e.cx = col
 		}
 	case 'J':
 		e.eraseDisplay(rtuiANSIParam(params, 0, 0))
 	case 'K':
 		e.eraseLine(rtuiANSIParam(params, 0, 0))
 	case 'P':
-		e.deleteChars(rtuiANSIParam(params, 0, 1))
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		if limit := e.widthLimit(); n > limit {
+			n = limit
+		}
+		e.deleteChars(n)
 	case '@':
-		e.insertChars(rtuiANSIParam(params, 0, 1))
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		if limit := e.widthLimit(); n > limit {
+			n = limit
+		}
+		e.insertChars(n)
 	case 'X':
-		e.eraseRow(e.cy, e.cx, e.cx+rtuiANSIParam(params, 0, 1)-1)
+		n := rtuiANSIParam(params, 0, 1)
+		if n < 1 {
+			n = 1
+		}
+		if limit := e.widthLimit(); n > limit {
+			n = limit
+		}
+		e.eraseRow(e.cy, e.cx, e.cx+n-1)
 	case 's':
 		e.savedX, e.savedY = e.cx, e.cy
 	case 'u':
@@ -4592,15 +4862,18 @@ func (e *rtuiANSIEmulator) attachCluster(cluster string) {
 		return
 	}
 	row := e.rows[e.cy]
-	for px := e.cx - 1; px >= 0 && px < len(row); px-- {
-		if _, ok := row[px].(rtuiANSIContinuation); ok {
-			continue
-		}
-		if m, ok := row[px].(map[string]any); ok {
-			m["glyph"] = fmt.Sprint(m["glyph"]) + cluster
-			return
-		}
+	px := e.cx - 1
+	if px < 0 || px >= len(row) {
 		return
+	}
+	if rtuiANSICellIsContinuation(row[px]) {
+		px--
+	}
+	if px < 0 || px >= len(row) || rtuiANSICellIsContinuation(row[px]) {
+		return
+	}
+	if m, ok := row[px].(map[string]any); ok {
+		m["glyph"] = fmt.Sprint(m["glyph"]) + cluster
 	}
 }
 
@@ -4614,6 +4887,9 @@ func (e *rtuiANSIEmulator) export() []any {
 	for y := 0; y < height; y++ {
 		rowLen := 0
 		if y < len(e.rows) {
+			if e.rows[y] != nil {
+				rtuiANSIRepairWideRow(e.rows[y])
+			}
 			rowLen = len(e.rows[y])
 		}
 		if width > 0 {
@@ -4625,11 +4901,11 @@ func (e *rtuiANSIEmulator) export() []any {
 			if y < len(e.rows) && x < len(e.rows[y]) {
 				cell = e.rows[y][x]
 			}
-			if _, ok := cell.(rtuiANSIContinuation); ok {
+			if rtuiANSICellIsContinuation(cell) {
 				continue
 			}
 			if cell == nil {
-				cell = map[string]any{"glyph": " "}
+				cell = rtuiANSIBlankCell()
 			}
 			cells = append(cells, cell)
 		}
@@ -4655,10 +4931,16 @@ func (e *rtuiANSIEmulator) export() []any {
 	return out
 }
 
-func rtuiParseANSIArtDecoded(text string, width, height int) []any {
+func rtuiParseANSIArtDecodedChecked(text string, width, height int) ([]any, error) {
 	e := newRTUIANSIEmulator(width, height)
+	if e.err != nil {
+		return nil, e.err
+	}
 	runes := []rune(text)
 	for i := 0; i < len(runes); {
+		if e.err != nil {
+			break
+		}
 		r := runes[i]
 		if r == 0x1b {
 			if i+1 < len(runes) && runes[i+1] == '[' {
@@ -4744,8 +5026,10 @@ func rtuiParseANSIArtDecoded(text string, width, height int) []any {
 					next = e.width - 1
 				}
 				e.cx = next
+			} else if next := ((e.cx / 8) + 1) * 8; next < rtuiMaxANSIArtWidth {
+				e.cx = next
 			} else {
-				e.cx = ((e.cx / 8) + 1) * 8
+				e.setLimitError("cursor position")
 			}
 			i++
 			continue
@@ -4772,7 +5056,15 @@ func rtuiParseANSIArtDecoded(text string, width, height int) []any {
 		e.writePrintable(cluster, width)
 		i = next
 	}
-	return e.export()
+	if e.err != nil {
+		return nil, e.err
+	}
+	return e.export(), nil
+}
+
+func rtuiParseANSIArtDecoded(text string, width, height int) []any {
+	rows, _ := rtuiParseANSIArtDecodedChecked(text, width, height)
+	return rows
 }
 
 func rtuiParseArtRows(value any, key string) ([]any, error) {

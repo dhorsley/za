@@ -4066,6 +4066,116 @@ func TestRTUIANSIArtCanvasAndBackground(t *testing.T) {
 	if len(wr0) != 3 || len(wr1) != 3 || wr0[2].(map[string]any)["glyph"] != "C" || wr1[0].(map[string]any)["glyph"] != "D" || wr1[2].(map[string]any)["glyph"] != " " {
 		t.Fatalf("ANSI autowrap rows = %#v", wrappedArt)
 	}
+	for _, malformed := range []string{
+		"\x1b[999999;1HX",
+		"\x1b[999999CX",
+		"\x1b[1;999999HX",
+		"\x1b[999999dX",
+	} {
+		if got, err := rtuiParseANSIArtWithEncoding(malformed, "utf8"); err == nil || got != nil {
+			t.Fatalf("malformed ANSI %q = %#v, %v; want limit error", malformed, got, err)
+		}
+	}
+	insertRows, err := rtuiParseANSIArtWithEncoding("\x1b[999999@X", "utf8")
+	if err != nil {
+		t.Fatalf("clamped ANSI insert error = %v", err)
+	}
+	insertRow, _ := insertRows[0].([]any)
+	if len(insertRow) != rtuiMaxANSIArtWidth || insertRow[0].(map[string]any)["glyph"] != "X" {
+		t.Fatalf("clamped ANSI insert row len/glyph = %d/%#v", len(insertRow), insertRow[0])
+	}
+	badSauce := make([]byte, 128)
+	copy(badSauce, []byte("SAUCE00"))
+	badSauce[96], badSauce[97] = 0xe8, 0x03
+	badSauce[98], badSauce[99] = 0xe8, 0x03
+	badRaw := append([]byte("A\x1a"), badSauce...)
+	if got, err := rtuiParseANSIArtBytes(badRaw, "utf8"); err == nil || got != nil {
+		t.Fatalf("oversized SAUCE result = %#v, %v; want limit error", got, err)
+	}
+	if !rtuiANSIDimensionsValid(512, 512) || rtuiANSIDimensionsValid(512, 513) || rtuiANSIDimensionsValid(0, 5000) {
+		t.Fatal("ANSI dimension budget boundary mismatch")
+	}
+
+	assertWideRow := func(row []any) {
+		t.Helper()
+		for i, raw := range row {
+			if _, ok := raw.(rtuiANSIContinuation); ok {
+				if i == 0 || rtuiANSICellWidth(row[i-1]) != 2 {
+					t.Fatalf("orphan ANSI continuation at %d: %#v", i, row)
+				}
+				continue
+			}
+			if rtuiANSICellWidth(raw) == 2 {
+				if i+1 >= len(row) {
+					t.Fatalf("truncated wide ANSI cell at %d: %#v", i, row)
+				}
+				if _, ok := row[i+1].(rtuiANSIContinuation); !ok {
+					t.Fatalf("wide ANSI cell without continuation at %d: %#v", i, row)
+				}
+			}
+		}
+	}
+	wideEmu := newRTUIANSIEmulator(0, 0)
+	wideEmu.writePrintable("界", 2)
+	wideEmu.cx = 0
+	wideEmu.insertChars(1)
+	assertWideRow(wideEmu.rows[0])
+	if len(wideEmu.rows[0]) != 3 || rtuiANSICellWidth(wideEmu.rows[0][1]) != 2 {
+		t.Fatalf("wide insert at base = %#v", wideEmu.rows[0])
+	}
+	wideEmu = newRTUIANSIEmulator(0, 0)
+	wideEmu.writePrintable("界", 2)
+	wideEmu.cx = 1
+	wideEmu.insertChars(1)
+	assertWideRow(wideEmu.rows[0])
+	for i, raw := range wideEmu.rows[0] {
+		if _, ok := raw.(rtuiANSIContinuation); ok || rtuiANSICellWidth(raw) != 1 {
+			t.Fatalf("wide insert at continuation cell %d = %#v", i, wideEmu.rows[0])
+		}
+	}
+	wideEmu = newRTUIANSIEmulator(0, 0)
+	wideEmu.writePrintable("界", 2)
+	wideEmu.cx = 0
+	wideEmu.deleteChars(1)
+	assertWideRow(wideEmu.rows[0])
+	for i, raw := range wideEmu.rows[0] {
+		if _, ok := raw.(rtuiANSIContinuation); ok || rtuiANSICellWidth(raw) != 1 {
+			t.Fatalf("wide delete at base cell %d = %#v", i, wideEmu.rows[0])
+		}
+	}
+	wideEmu = newRTUIANSIEmulator(0, 0)
+	wideEmu.writePrintable("界", 2)
+	wideEmu.cx = 1
+	wideEmu.deleteChars(1)
+	assertWideRow(wideEmu.rows[0])
+	truncatedWide := rtuiParseANSIArtDecoded("a界\x1b[1G\x1b[1@", 3, 1)
+	truncRow, _ := truncatedWide[0].([]any)
+	if len(truncRow) != 3 || truncRow[0].(map[string]any)["glyph"] != " " || truncRow[1].(map[string]any)["glyph"] != "a" || truncRow[2].(map[string]any)["glyph"] != " " {
+		t.Fatalf("wide right-edge truncation = %#v", truncRow)
+	}
+	wideEmu = newRTUIANSIEmulator(0, 0)
+	wideEmu.writePrintable("界", 2)
+	wideEmu.cx = 1
+	wideEmu.writePrintable("X", 1)
+	assertWideRow(wideEmu.rows[0])
+	if rtuiANSICellWidth(wideEmu.rows[0][1]) != 1 || wideEmu.rows[0][1].(map[string]any)["glyph"] != "X" {
+		t.Fatalf("wide overwrite at continuation = %#v", wideEmu.rows[0])
+	}
+	wideEmu = newRTUIANSIEmulator(0, 0)
+	wideEmu.writePrintable("A", 1)
+	wideEmu.cx = 0
+	wideEmu.writePrintable("界", 2)
+	assertWideRow(wideEmu.rows[0])
+	combGap := rtuiParseANSIArtDecoded("A\x1b[3G\u0301", 0, 0)
+	combGapRow, _ := combGap[0].([]any)
+	if len(combGapRow) != 1 || combGapRow[0].(map[string]any)["glyph"] != "A" {
+		t.Fatalf("combining mark attached across gap = %#v", combGapRow)
+	}
+	combWide := rtuiParseANSIArtDecoded("界\u0301", 0, 0)
+	combWideRow, _ := combWide[0].([]any)
+	if len(combWideRow) != 1 || combWideRow[0].(map[string]any)["glyph"] != "界\u0301" {
+		t.Fatalf("combining mark on wide cell = %#v", combWideRow)
+	}
 
 	canvas, _ := rtuiSessionCreateWidget("canvas")
 	if err := rtuiSessionSetWidget(canvas, map[string]any{
