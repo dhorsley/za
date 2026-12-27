@@ -4671,8 +4671,8 @@ func (e *rtuiANSIEmulator) insertChars(n int) {
 		row[e.cx] = rtuiANSIBlankCell()
 	}
 	newLen := len(row) + n
-	if e.width > 0 && newLen > e.width {
-		newLen = e.width
+	if newLen > limit {
+		newLen = limit
 	}
 	delta := newLen - len(row)
 	if delta > 0 && e.cells+delta > rtuiMaxANSIArtCells {

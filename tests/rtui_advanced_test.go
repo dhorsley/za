@@ -4084,6 +4084,15 @@ func TestRTUIANSIArtCanvasAndBackground(t *testing.T) {
 	if len(insertRow) != rtuiMaxANSIArtWidth || insertRow[0].(map[string]any)["glyph"] != "X" {
 		t.Fatalf("clamped ANSI insert row len/glyph = %d/%#v", len(insertRow), insertRow[0])
 	}
+	fullWidthText := strings.Repeat("A", rtuiMaxANSIArtWidth) + "\x1b[1G\x1b[2@"
+	fullWidthRows, err := rtuiParseANSIArtWithEncoding(fullWidthText, "utf8")
+	if err != nil {
+		t.Fatalf("full-width dynamic insert error = %v", err)
+	}
+	fullWidthRow, _ := fullWidthRows[0].([]any)
+	if len(fullWidthRow) != rtuiMaxANSIArtWidth || fullWidthRow[0].(map[string]any)["glyph"] != " " || fullWidthRow[1].(map[string]any)["glyph"] != " " || fullWidthRow[rtuiMaxANSIArtWidth-1].(map[string]any)["glyph"] != "A" {
+		t.Fatalf("full-width dynamic insert row len/edge = %d/%#v/%#v", len(fullWidthRow), fullWidthRow[0], fullWidthRow[len(fullWidthRow)-1])
+	}
 	badSauce := make([]byte, 128)
 	copy(badSauce, []byte("SAUCE00"))
 	badSauce[96], badSauce[97] = 0xe8, 0x03
