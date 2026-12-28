@@ -5281,8 +5281,13 @@ func rtuiInputSubmitEvent(w *rtuiWidget) map[string]any {
 
 func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key, ch string, space bool) (map[string]any, bool) {
 	shift, _ := ev["shift"].(bool)
+	alt, _ := ev["alt"].(bool)
+	ctrl, _ := ev["ctrl"].(bool)
 	switch key {
 	case "char":
+		if alt || ctrl {
+			return ev, true
+		}
 		if rtuiInputInsertText(w, ch, false) {
 			s.renderDirty = true
 			return rtuiInputChangeEvent(w), true
@@ -5418,8 +5423,13 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 		target := rtuiTextAreaCursorLineCol(w.text, targetLine, targetCol)
 		return target, target != w.inputCursor
 	}
+	alt, _ := ev["alt"].(bool)
+	ctrl, _ := ev["ctrl"].(bool)
 	switch key {
 	case "char":
+		if alt || ctrl {
+			return ev, true
+		}
 		if rtuiInputInsertText(w, ch, false) {
 			s.renderDirty = true
 			return rtuiInputChangeEvent(w), true
@@ -6465,6 +6475,32 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 					hit.selected = next
 					s.renderDirty = true
 					return rtuiTableSelectEvent(hit), true
+				}
+				return ev, true
+			}
+		}
+		if hit.kind == "tree" {
+			nodes := rtuiTreeVisibleNodes(hit.items)
+			n := len(nodes)
+			if n > 0 {
+				idx := hit.selected
+				if idx < 0 {
+					idx = 0
+				}
+				if idx >= n {
+					idx = n - 1
+				}
+				next := idx + delta
+				if next < 0 {
+					next = 0
+				}
+				if next >= n {
+					next = n - 1
+				}
+				if next != idx {
+					hit.selected = next
+					s.renderDirty = true
+					return rtuiTreeSelectEvent(hit, next), true
 				}
 				return ev, true
 			}

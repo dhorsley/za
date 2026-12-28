@@ -62,6 +62,27 @@ func TestDbInitSqlite3(t *testing.T) {
 	}
 }
 
+func TestDbOpenMySQLOptionsValidation(t *testing.T) {
+	if stdlib["db_open"] == nil {
+		buildStandardLib()
+	}
+	if _, err := stdlib["db_open"]("", 0, nil, "mariadb", "", map[string]any{}); err == nil || !strings.Contains(err.Error(), "host is required") {
+		t.Fatalf("mariadb missing host error = %v", err)
+	}
+	if _, err := stdlib["db_open"]("", 0, nil, "mysql", "", map[string]any{"host": "127.0.0.1", "port": 0, "user": "u", "database": "d"}); err == nil || !strings.Contains(err.Error(), "port") {
+		t.Fatalf("mysql invalid port error = %v", err)
+	}
+	if _, err := stdlib["db_open"]("", 0, nil, "mysql", "", map[string]any{"host": "127.0.0.1", "user": "", "database": "d"}); err == nil || !strings.Contains(err.Error(), "user is required") {
+		t.Fatalf("mysql missing user error = %v", err)
+	}
+	if _, err := stdlib["db_open"]("", 0, nil, "mysql", "", map[string]any{"host": "127.0.0.1", "user": "u", "database": ""}); err == nil || !strings.Contains(err.Error(), "database is required") {
+		t.Fatalf("mysql missing database error = %v", err)
+	}
+	if _, err := stdlib["db_open"]("", 0, nil, "mysql", "u:p@tcp(127.0.0.1:3306)/d", map[string]any{"read_only": true}); err == nil || !strings.Contains(err.Error(), "read_only is not supported") {
+		t.Fatalf("mysql read_only error = %v", err)
+	}
+}
+
 func TestDbOpenExecGridAndReadOnly(t *testing.T) {
 	if stdlib["db_open"] == nil || stdlib["db_exec"] == nil {
 		buildStandardLib()

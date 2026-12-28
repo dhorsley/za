@@ -151,6 +151,14 @@ func TestRTUIInputTextAreaAndStatusBar(t *testing.T) {
 	if g, _ := rtuiSessionGetWidget(ta); g["selection_start"] != 0 || g["selection_text"] != taWant {
 		t.Fatalf("text_area selection introspection = %#v (want %q)", g, taWant)
 	}
+	fake.feedInput("\x1bq")
+	ev, _ = rtuiSessionPoll(100)
+	if ev == nil || ev["type"] != "key" || ev["key"] != "char" || ev["ch"] != "q" || ev["alt"] != true {
+		t.Fatalf("text_area alt-char passthrough = %#v", ev)
+	}
+	if g, _ := rtuiSessionGetWidget(ta); g["text"] != taWant {
+		t.Fatalf("text_area alt-char modified text = %#v", g["text"])
+	}
 	if err := rtuiSessionRender(); err != nil {
 		t.Fatal(err)
 	}
@@ -4548,4 +4556,59 @@ func TestRTUIMenuActivateOnSelect(t *testing.T) {
 	}
 	fake.feedInput("\x1b[<0;2;2m")
 	_, _ = rtuiSessionPoll(100)
+}
+
+func TestRTUITreeMouseWheel(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	items := make([]any, 0, 8)
+	for i := 0; i < 8; i++ {
+		items = append(items, fmt.Sprintf("node%d", i))
+	}
+	tree, _ := rtuiSessionCreateWidget("tree")
+	if err := rtuiSessionSetWidget(tree, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 3, "items": items,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, tree)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[<65;2;2M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["widget"] != tree || ev["index"] != 3 || ev["text"] != "node3" {
+		t.Fatalf("tree wheel down = %#v, %v", ev, err)
+	}
+	fake.writes = nil
+	if err := rtuiSessionInvalidate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(fake.writes, "")
+	if !strings.Contains(out, "node1") || !strings.Contains(out, "node3") || strings.Contains(out, "node0") {
+		t.Fatalf("tree wheel did not scroll viewport: %q", out)
+	}
+	fake.feedInput("\x1b[<64;2;2M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 0 || ev["text"] != "node0" {
+		t.Fatalf("tree wheel up = %#v, %v", ev, err)
+	}
+	for i := 0; i < 4; i++ {
+		fake.feedInput("\x1b[<65;2;2M")
+		if _, err := rtuiSessionPoll(100); err != nil {
+			t.Fatalf("tree wheel repeat %d: %v", i, err)
+		}
+	}
+	if got, _ := rtuiSessionGetWidget(tree); got["selected"] != 7 {
+		t.Fatalf("tree wheel clamped selection = %#v", got["selected"])
+	}
 }

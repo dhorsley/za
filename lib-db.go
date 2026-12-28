@@ -8,12 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	mysql "github.com/go-sql-driver/mysql"
 	"gopkg.in/yaml.v3"
 )
 
@@ -66,7 +67,7 @@ func buildDbLib() {
 
 	}
 
-	slhelp["db_open"] = LibHelp{in: "engine,dsn[,options]", out: "*sql.DB", action: "Opens a database connection explicitly. Supported engines: 'sqlite'/'sqlite3' and 'mysql'. Optional options map supports .read_only true for SQLite."}
+	slhelp["db_open"] = LibHelp{in: "engine,dsn[,options]", out: "*sql.DB", action: "Opens a database connection explicitly. Supported engines: 'sqlite'/'sqlite3', 'mysql', and 'mariadb' (MySQL-compatible). Optional options map supports .read_only true for SQLite; for MySQL/MariaDB an empty dsn may be used with .host, .port (default 3306), .user, .password, and .database options."}
 	stdlib["db_open"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("db_open", args, 2,
 			"3", "string", "string", "map",
@@ -75,12 +76,11 @@ func buildDbLib() {
 		}
 		engine := strings.ToLower(strings.TrimSpace(args[0].(string)))
 		dsn := args[1].(string)
-		if dsn == "" {
-			return nil, errors.New("db_open: dsn/path must not be empty")
-		}
 		readOnly := false
+		var opts map[string]any
 		if len(args) == 3 && args[2] != nil {
-			opts, err := dbOptionsMap(args[2])
+			var err error
+			opts, err = dbOptionsMap(args[2])
 			if err != nil {
 				return nil, err
 			}
@@ -92,21 +92,71 @@ func buildDbLib() {
 				readOnly = b
 			}
 		}
+		if engine == "mariadb" {
+			engine = "mysql"
+		}
 		var driver, target string
+		var dbh *sql.DB
 		switch engine {
 		case "sqlite", "sqlite3":
+			if dsn == "" {
+				return nil, errors.New("db_open: dsn/path must not be empty")
+			}
 			driver, target = "sqlite3", dsn
+			var err error
+			dbh, err = sql.Open(driver, target)
+			if err != nil {
+				return nil, err
+			}
 		case "mysql":
 			if readOnly {
-				return nil, errors.New("db_open: read_only is not supported for mysql yet")
+				return nil, errors.New("db_open: read_only is not supported for mysql/mariadb yet")
 			}
-			driver, target = "mysql", dsn
+			if dsn != "" {
+				driver, target = "mysql", dsn
+				var err error
+				dbh, err = sql.Open(driver, target)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				host, _ := dbOptionString(opts, "host")
+				port := 3306
+				if raw, ok := opts["port"]; ok && raw != nil {
+					p, ok := dbOptionInt(raw)
+					if !ok || p < 1 || p > 65535 {
+						return nil, errors.New("db_open: mysql port must be between 1 and 65535")
+					}
+					port = p
+				}
+				user, _ := dbOptionString(opts, "user")
+				pass, _ := dbOptionString(opts, "password")
+				database, _ := dbOptionString(opts, "database")
+				if host == "" {
+					return nil, errors.New("db_open: mysql host is required when dsn is empty")
+				}
+				if user == "" {
+					return nil, errors.New("db_open: mysql user is required when dsn is empty")
+				}
+				if database == "" {
+					return nil, errors.New("db_open: mysql database is required when dsn is empty")
+				}
+				cfg := mysql.NewConfig()
+				cfg.Net = "tcp"
+				cfg.Addr = net.JoinHostPort(host, strconv.Itoa(port))
+				cfg.User = user
+				cfg.Passwd = pass
+				cfg.DBName = database
+				cfg.ParseTime = true
+				connector, err := mysql.NewConnector(cfg)
+				if err != nil {
+					return nil, err
+				}
+				dbh = sql.OpenDB(connector)
+				driver = "mysql"
+			}
 		default:
-			return nil, fmt.Errorf("unsupported DB engine '%s' (supported: sqlite, sqlite3, mysql)", engine)
-		}
-		dbh, err := sql.Open(driver, target)
-		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("unsupported DB engine '%s' (supported: sqlite, sqlite3, mysql, mariadb)", engine)
 		}
 		if driver == "sqlite3" && readOnly {
 			dbh.SetMaxOpenConns(1)
@@ -449,6 +499,42 @@ func buildDbLib() {
 			out["last_insert_id"] = id
 		}
 		return out, nil
+	}
+}
+
+func dbOptionString(opts map[string]any, key string) (string, bool) {
+	if opts == nil {
+		return "", false
+	}
+	raw, ok := opts[key]
+	if !ok || raw == nil {
+		return "", false
+	}
+	if s, ok := raw.(string); ok {
+		return s, true
+	}
+	return fmt.Sprint(raw), true
+}
+
+func dbOptionInt(raw any) (int, bool) {
+	switch v := raw.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		if v != float64(int(v)) {
+			return 0, false
+		}
+		return int(v), true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
 	}
 }
 

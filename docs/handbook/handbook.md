@@ -2950,9 +2950,11 @@ endtry
 
 For explicit connections and modern result handling:
 
-- `db_open(engine, dsn[, options])` opens `sqlite`/`sqlite3` or `mysql` directly without relying on
-  `ZA_DB_*` environment variables. SQLite accepts `.read_only: true`, which pins one connection
-  and enables `PRAGMA query_only = ON`.
+- `db_open(engine, dsn[, options])` opens `sqlite`/`sqlite3`, `mysql`, or `mariadb` (MySQL
+  compatible) directly without relying on `ZA_DB_*` environment variables. SQLite accepts
+  `.read_only: true`, which pins one connection and enables `PRAGMA query_only = ON`.
+  MySQL/MariaDB may pass a normal driver DSN, or leave `dsn` empty and supply `.host`,
+  `.port` (default 3306), `.user`, `.password`, and `.database` options.
 - `db_query(handle, sql, map(.format "grid", .limit 100))` returns
   `map(.columns, .types, .rows, .row_count, .truncated)`; the `rows` arrays preserve `nil` for
   SQL NULL and use typed scalar values where the driver provides them.
@@ -9799,9 +9801,10 @@ The remaining options are documented with their widgets in H.4:
   double-click word selection.
   Enter emits `submit`; edits emit `change` (`value`/`text`/`cursor`);
   cursor moves emit `cursor` (with `selection_start`); paste input uses
-  bracketed paste when available. `rt::get()` exposes `selection_start` and
-  `selection_text` for selection-aware actions (masked inputs return `""` for
-  `selection_text`).
+  bracketed paste when available. Alt/Ctrl-modified character keys are not
+  inserted and pass through as key events for shortcuts. `rt::get()` exposes
+  `selection_start` and `selection_text` for selection-aware actions (masked
+  inputs return `""` for `selection_text`).
 - **`text_area`** (aliases `textarea`, `multiline`) — Multiline editor with
   the same grapheme/selection/undo/clipboard behavior, plus Enter inserts
   newline, Up/Down preserve display column across wrapped/wide text, Home/End
@@ -9830,8 +9833,10 @@ The remaining options are documented with their widgets in H.4:
   `selected` is the visible-row index. Up/Down/Home/End/Page keys navigate;
   Left/Right/Enter/Space or clicking a branch toggles expansion and emits
   `toggle` (`widget`, `index`, `expanded`, `text`/`value`); selection emits
-  `select` with `text`, `value`, `index`, `depth`. `tree_role` styles branch
-  connectors (`tree_branch`/`tree_last` glyphs). Wraps in a scroll viewport.
+  `select` with `text`, `value`, `index`, `depth`. The mouse wheel moves the
+  selected row by three and emits `select`, scrolling the viewport to keep it
+  visible. `tree_role` styles branch connectors (`tree_branch`/`tree_last`
+  glyphs). Wraps in a scroll viewport.
 - **`menu`** — Vertical menu of `items` (strings or maps with `label`,
   `value`/`command`, `enabled`, `checked`, `separator`). Focusable; arrow/
   Home/End/Page navigation changes `selected`, Enter/Space activates and emits

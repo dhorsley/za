@@ -2906,10 +2906,15 @@ endtry</code></pre>
 <p>For explicit connections and modern result handling:</p>
 <ul>
 <li><code>db_open(engine, dsn[, options])</code> opens
-<code>sqlite</code>/<code>sqlite3</code> or <code>mysql</code> directly
-without relying on <code>ZA_DB_*</code> environment variables. SQLite
-accepts <code>.read_only: true</code>, which pins one connection and
-enables <code>PRAGMA query_only = ON</code>.</li>
+<code>sqlite</code>/<code>sqlite3</code>, <code>mysql</code>, or
+<code>mariadb</code> (MySQL compatible) directly without relying on
+<code>ZA_DB_*</code> environment variables. SQLite accepts
+<code>.read_only: true</code>, which pins one connection and enables
+<code>PRAGMA query_only = ON</code>. MySQL/MariaDB may pass a normal
+driver DSN, or leave <code>dsn</code> empty and supply
+<code>.host</code>, <code>.port</code> (default 3306),
+<code>.user</code>, <code>.password</code>, and <code>.database</code>
+options.</li>
 <li><code>db_query(handle, sql, map(.format "grid", .limit 100))</code>
 returns
 <code>map(.columns, .types, .rows, .row_count, .truncated)</code>; the
@@ -11130,10 +11135,11 @@ word selection. Enter emits <code>submit</code>; edits emit
 <code>change</code>
 (<code>value</code>/<code>text</code>/<code>cursor</code>); cursor moves
 emit <code>cursor</code> (with <code>selection_start</code>); paste
-input uses bracketed paste when available. <code>rt::get()</code>
-exposes <code>selection_start</code> and <code>selection_text</code> for
-selection-aware actions (masked inputs return <code>""</code> for
-<code>selection_text</code>).</li>
+input uses bracketed paste when available. Alt/Ctrl-modified character
+keys are not inserted and pass through as key events for shortcuts.
+<code>rt::get()</code> exposes <code>selection_start</code> and
+<code>selection_text</code> for selection-aware actions (masked inputs
+return <code>""</code> for <code>selection_text</code>).</li>
 <li><strong><code>text_area</code></strong> (aliases
 <code>textarea</code>, <code>multiline</code>) — Multiline editor with
 the same grapheme/selection/undo/clipboard behavior, plus Enter inserts
@@ -11175,9 +11181,11 @@ a branch toggles expansion and emits <code>toggle</code>
 (<code>widget</code>, <code>index</code>, <code>expanded</code>,
 <code>text</code>/<code>value</code>); selection emits
 <code>select</code> with <code>text</code>, <code>value</code>,
-<code>index</code>, <code>depth</code>. <code>tree_role</code> styles
-branch connectors (<code>tree_branch</code>/<code>tree_last</code>
-glyphs). Wraps in a scroll viewport.</li>
+<code>index</code>, <code>depth</code>. The mouse wheel moves the
+selected row by three and emits <code>select</code>, scrolling the
+viewport to keep it visible. <code>tree_role</code> styles branch
+connectors (<code>tree_branch</code>/<code>tree_last</code> glyphs).
+Wraps in a scroll viewport.</li>
 <li><strong><code>menu</code></strong> — Vertical menu of
 <code>items</code> (strings or maps with <code>label</code>,
 <code>value</code>/<code>command</code>, <code>enabled</code>,
