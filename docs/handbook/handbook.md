@@ -2974,8 +2974,9 @@ For explicit connections and modern result handling:
 - `db_exec(handle, sql[, options])` runs DML/DDL on a `*sql.DB` or `*sql.Tx`, accepts
   `.params` and the usual timeout options, and returns `map(.rows_affected, .last_insert_id)`.
 - `db_export(handle, sql, path[, options])` streams a query result directly to a file as
-  `csv`, `json`, or `jsonl` (`.format`, `.params`, `.max_rows`, timeout options). It writes
-  a 0600 temporary file and atomically replaces the destination, returning
+  `csv`, `tsv`, `json`, `jsonl`, or `sql` (`.format`, `.params`, `.max_rows`, timeout
+  options; `sql` accepts `.table` and `.quote` for identifier quoting). It writes a 0600
+  temporary file and atomically replaces the destination, returning
   `map(.ok, .path, .format, .rows, .bytes, .truncated)`.
 - `auth::seal_text(plaintext, password[, iterations])` and `auth::open_text(envelope, password)`
   provide password-based PBKDF2-HMAC-SHA256 + AES-256-GCM authenticated text encryption for

@@ -595,7 +595,7 @@ func buildDbLib() {
 		}
 		return out, nil
 	}
-	slhelp["db_export"] = LibHelp{in: "handle,sql,path[,options]", out: "map", action: `Streams a query result directly to a file inside an async-safe context. Options: map(.format "csv|json|jsonl", .params [values], .max_rows 1000000, .timeout 30000). Writes a temporary file and atomically replaces path. Returns map(.ok, .path, .format, .rows, .bytes, .truncated).`}
+	slhelp["db_export"] = LibHelp{in: "handle,sql,path[,options]", out: "map", action: `Streams a query result directly to a file inside an async-safe context. Options: map(.format "csv|tsv|json|jsonl|sql", .params [values], .max_rows 1000000, .table "table_name", .quote (double-quote or backtick), .timeout 30000). Writes a temporary file and atomically replaces path. Returns map(.ok, .path, .format, .rows, .bytes, .truncated).`}
 	stdlib["db_export"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("db_export", args, 4,
 			"4", "*sql.DB", "string", "string", "map",
@@ -621,6 +621,8 @@ func buildDbLib() {
 		}
 		format := "csv"
 		maxRows := 1000000
+		outTable := "table_name"
+		identQuote := "\""
 		timeoutMs, _ := getTimeoutMs(timeoutDbQuery)
 		var params []any
 		if len(args) == 4 && args[3] != nil {
@@ -631,8 +633,22 @@ func buildDbLib() {
 			if f, _ := dbOptionString(opts, "format"); strings.TrimSpace(f) != "" {
 				format = strings.ToLower(strings.TrimSpace(f))
 			}
-			if format != "csv" && format != "json" && format != "jsonl" {
-				return nil, errors.New("db_export: format must be csv, json, or jsonl")
+			if format != "csv" && format != "json" && format != "jsonl" && format != "tsv" && format != "sql" {
+				return nil, errors.New("db_export: format must be csv, tsv, json, jsonl, or sql")
+			}
+			if raw, exists := opts["table"]; exists {
+				s, ok := raw.(string)
+				if !ok || strings.TrimSpace(s) == "" {
+					return nil, errors.New("db_export: table must be a non-empty string")
+				}
+				outTable = strings.TrimSpace(s)
+			}
+			if raw, exists := opts["quote"]; exists {
+				s, ok := raw.(string)
+				if !ok || (s != "\"" && s != "`") {
+					return nil, errors.New("db_export: quote must be \" or `")
+				}
+				identQuote = s
 			}
 			if p, exists := opts["params"]; exists {
 				pv, ok := p.([]any)
@@ -718,8 +734,11 @@ func buildDbLib() {
 		}
 		bw := bufio.NewWriterSize(tmp, 64*1024)
 		var csvw *csv.Writer
-		if format == "csv" {
+		if format == "csv" || format == "tsv" {
 			csvw = csv.NewWriter(bw)
+			if format == "tsv" {
+				csvw.Comma = '\t'
+			}
 			if err := csvw.Write(columns); err != nil {
 				return nil, fmt.Errorf("db_export: %v", err)
 			}
@@ -764,7 +783,7 @@ func buildDbLib() {
 					rowVals[i] = asserted
 				}
 			}
-			if format == "csv" {
+			if format == "csv" || format == "tsv" {
 				record := make([]string, len(columns))
 				for i, v := range rowVals {
 					switch x := v.(type) {
@@ -782,6 +801,36 @@ func buildDbLib() {
 				}
 				if err := csvw.Write(record); err != nil {
 					return nil, fmt.Errorf("db_export: %v", err)
+				}
+			} else if format == "sql" {
+				if _, err := bw.WriteString("INSERT INTO " + dbExportQuoteIdent(outTable, identQuote) + " ("); err != nil {
+					return nil, err
+				}
+				for i, col := range columns {
+					if i > 0 {
+						if _, err := bw.WriteString(", "); err != nil {
+							return nil, err
+						}
+					}
+					if _, err := bw.WriteString(dbExportQuoteIdent(col, identQuote)); err != nil {
+						return nil, err
+					}
+				}
+				if _, err := bw.WriteString(") VALUES ("); err != nil {
+					return nil, err
+				}
+				for i, v := range rowVals {
+					if i > 0 {
+						if _, err := bw.WriteString(", "); err != nil {
+							return nil, err
+						}
+					}
+					if _, err := bw.WriteString(dbExportSQLLiteral(v)); err != nil {
+						return nil, err
+					}
+				}
+				if _, err := bw.WriteString(");\n"); err != nil {
+					return nil, err
 				}
 			} else {
 				if format == "json" && count > 0 {
@@ -875,6 +924,33 @@ func buildDbLib() {
 		}, nil
 	}
 
+}
+
+func dbExportQuoteIdent(name, quote string) string {
+	if quote != "`" {
+		quote = "\""
+	}
+	return quote + strings.ReplaceAll(name, quote, quote+quote) + quote
+}
+
+func dbExportSQLLiteral(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "NULL"
+	case bool:
+		if x {
+			return "TRUE"
+		}
+		return "FALSE"
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return fmt.Sprint(x)
+	case []byte:
+		return "'" + strings.ReplaceAll(string(x), "'", "''") + "'"
+	case string:
+		return "'" + strings.ReplaceAll(x, "'", "''") + "'"
+	default:
+		return "'" + strings.ReplaceAll(fmt.Sprint(x), "'", "''") + "'"
+	}
 }
 
 func dbMySQLConfig(opts map[string]any) (*mysql.Config, error) {

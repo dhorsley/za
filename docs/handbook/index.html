@@ -2946,9 +2946,11 @@ timeout settings.</li>
 <code>.params</code> and the usual timeout options, and returns
 <code>map(.rows_affected, .last_insert_id)</code>.</li>
 <li><code>db_export(handle, sql, path[, options])</code> streams a query
-result directly to a file as <code>csv</code>, <code>json</code>, or
-<code>jsonl</code> (<code>.format</code>, <code>.params</code>,
-<code>.max_rows</code>, timeout options). It writes a 0600 temporary
+result directly to a file as <code>csv</code>, <code>tsv</code>,
+<code>json</code>, <code>jsonl</code>, or <code>sql</code>
+(<code>.format</code>, <code>.params</code>, <code>.max_rows</code>,
+timeout options; <code>sql</code> accepts <code>.table</code> and
+<code>.quote</code> for identifier quoting). It writes a 0600 temporary
 file and atomically replaces the destination, returning
 <code>map(.ok, .path, .format, .rows, .bytes, .truncated)</code>.</li>
 <li><code>auth::seal_text(plaintext, password[, iterations])</code> and

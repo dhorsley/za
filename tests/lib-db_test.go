@@ -432,3 +432,62 @@ func TestDbQueryPageServerSidePaging(t *testing.T) {
 		t.Fatal("db_query_page accepted empty query")
 	}
 }
+
+func TestDbExportTSVAndSQLFormats(t *testing.T) {
+	if stdlib["db_export"] == nil {
+		buildStandardLib()
+	}
+	dir := t.TempDir()
+	dbpath := filepath.Join(dir, "export2.db")
+	handle, err := stdlib["db_open"]("", 0, nil, "sqlite", dbpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbh := handle.(*sql.DB)
+	defer dbh.Close()
+	if _, err := stdlib["db_exec"]("", 0, nil, dbh, "create table items(id integer, name text, note text)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdlib["db_exec"]("", 0, nil, dbh, "insert into items values(1,'Ada','O''Brien'),(2,'Grace',NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	tsvPath := filepath.Join(dir, "out.tsv")
+	res, err := stdlib["db_export"]("", 0, nil, dbh, "select id,name,note from items order by id", tsvPath, map[string]any{"format": "tsv"})
+	if err != nil {
+		t.Fatalf("db_export tsv: %v", err)
+	}
+	if res.(map[string]any)["format"] != "tsv" || res.(map[string]any)["rows"] != int64(2) {
+		t.Fatalf("tsv result = %#v", res)
+	}
+	raw, err := os.ReadFile(tsvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "id\tname\tnote\n") || !strings.Contains(text, "1\tAda\tO'Brien\n") || !strings.Contains(text, "2\tGrace\tNULL\n") {
+		t.Fatalf("tsv content = %q", text)
+	}
+	sqlPath := filepath.Join(dir, "out.sql")
+	res, err = stdlib["db_export"]("", 0, nil, dbh, "select id,name,note from items order by id", sqlPath, map[string]any{"format": "sql", "table": "items", "quote": "`"})
+	if err != nil {
+		t.Fatalf("db_export sql: %v", err)
+	}
+	if res.(map[string]any)["format"] != "sql" || res.(map[string]any)["rows"] != int64(2) {
+		t.Fatalf("sql result = %#v", res)
+	}
+	raw, err = os.ReadFile(sqlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = string(raw)
+	if !strings.Contains(text, "INSERT INTO `items` (`id`, `name`, `note`) VALUES (1, 'Ada', 'O''Brien');") ||
+		!strings.Contains(text, "INSERT INTO `items` (`id`, `name`, `note`) VALUES (2, 'Grace', NULL);") {
+		t.Fatalf("sql content = %q", text)
+	}
+	if _, err := stdlib["db_export"]("", 0, nil, dbh, "select 1", sqlPath, map[string]any{"format": "sql", "quote": "'"}); err == nil {
+		t.Fatal("db_export accepted invalid quote")
+	}
+	if _, err := stdlib["db_export"]("", 0, nil, dbh, "select 1", sqlPath, map[string]any{"format": "sql", "table": " "}); err == nil {
+		t.Fatal("db_export accepted empty table")
+	}
+}

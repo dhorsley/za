@@ -791,6 +791,7 @@ def zs_ws_update_header()
     rt::set(workspace_header, map(.text connected_name + "  ·  " + connected_engine + "  ·  " + connected_path + "  ·  " + ro + txdesc))
     zs_update_tx_controls()
     zs_update_session_tabs_ui()
+    zs_refresh_pane2_pane()
 end
 
 def zs_connection_target(c)
@@ -857,6 +858,7 @@ def zs_hide_all_modals()
     rt::set(viewer_modal, map(.hidden true))
     rt::set(history_modal, map(.hidden true))
     rt::set(export_modal, map(.hidden true))
+    rt::set(row_modal, map(.hidden true))
     rt::set(columns_modal, map(.hidden true))
     rt::set(change_pw_modal, map(.hidden true))
     rt::set(context_modal, map(.hidden true))
@@ -895,6 +897,7 @@ def zs_menu_items()
                 map(.label "Complete SQL &Keyword", .command "complete_keyword", .shortcut "Alt+C", .enabled in_workspace),
                 map(.label "Jump to Matching &Bracket", .command "bracket_match", .shortcut "Alt+B", .enabled in_workspace),
                 map(.label (last_read_paged ? "&Next Page" : "&Load More Rows"), .command "load_more", .shortcut "F8", .enabled in_workspace and not query_running and result_truncated and last_read_sql != ""),
+                map(.label "Previous Page", .command "prev_page", .shortcut "Shift-F8", .enabled in_workspace and not query_running and last_read_paged and result_page_history.len > 0),
                 map(.label "&Preview Selected Table", .command "preview_table", .shortcut "Ctrl-P", .enabled in_workspace and not query_running and schema_selected_text != ""),
                 map(.label "Result &Limit", .items [
                     map(.label "100 rows", .command "limit_100", .checked query_limit == 100),
@@ -927,6 +930,7 @@ def zs_menu_items()
         map(
             .label "&View",
             .items [
+                map(.label "Toggle Secondary &Pane", .command "pane_toggle", .shortcut "Alt+P", .enabled in_workspace),
                 map(
                     .label "&Theme",
                     .items [
@@ -1144,6 +1148,8 @@ def zs_run_menu_command(cmd)
         on app_mode == "workspace" do zs_execute_statement_at_cursor()
     else if cmd == "load_more"
         on app_mode == "workspace" do zs_load_more_results()
+    else if cmd == "prev_page"
+        on app_mode == "workspace" do zs_prev_page_results()
     else if cmd == "limit_100"
         zs_set_query_limit(100)
     else if cmd == "limit_250"
@@ -1180,6 +1186,10 @@ def zs_run_menu_command(cmd)
         on app_mode == "workspace" do zs_new_query_tab()
     else if cmd == "close_tab"
         on app_mode == "workspace" do zs_close_query_tab()
+    else if cmd == "pane_toggle"
+        if app_mode == "workspace"
+            zs_toggle_secondary_pane()
+        endif
     else if cmd == "clear_editor"
         if app_mode == "workspace"
             zs_editor_set_text("", 0)
@@ -1241,8 +1251,12 @@ def zs_layout_ui()
     rt::set(history_modal, map(.x zs_clamp_int((cols - hw) / 2 + 1, 1, cols), .y zs_clamp_int((rows - hh) / 2 + 1, 1, rows), .width hw, .height hh))
 
     ew = zs_clamp_int(cols - 4, 40, 62)
-    eh = zs_clamp_int(rows - 2, 11, 14)
+    eh = zs_clamp_int(rows - 2, 12, 16)
     rt::set(export_modal, map(.x zs_clamp_int((cols - ew) / 2 + 1, 1, cols), .y zs_clamp_int((rows - eh) / 2 + 1, 1, rows), .width ew, .height eh))
+
+    rw = zs_clamp_int(cols - 4, 44, 82)
+    rh = zs_clamp_int(rows - 4, 12, rows - 2)
+    rt::set(row_modal, map(.x zs_clamp_int((cols - rw) / 2 + 1, 1, cols), .y zs_clamp_int((rows - rh) / 2 + 1, 1, rows), .width rw, .height rh))
 
     clw = zs_clamp_int(cols - 4, 40, 56)
     clh = zs_clamp_int(result_columns.len + 5, 9, rows - 2)
@@ -1842,6 +1856,10 @@ def zs_close_connection()
     @schema_selected_text = ""
     @pending_tpl_kind = ""
     @pending_tpl_table = ""
+    @pending_row_action = ""
+    @pending_row_table = ""
+    @pending_row_cols = []
+    @pending_row_vals = []
     @tx_busy = false
     @tx_launch_pending = false
     @tx_req_id = tx_req_id + 1
@@ -1887,6 +1905,7 @@ def zs_lock_app()
     @result_hidden_cols = []
     @result_display_indices = []
     @result_filter = ""
+    @result_page_history = []
     @result_sort_col = -1
     @result_sort_desc = false
     @result_summary_base = ""
@@ -2166,6 +2185,16 @@ def zs_handle_schema_cols_result(ev)
             zs_insert_editor_text(zs_template_sql(kind, name))
             zs_ws_status("Inserted " + $uc kind + " template. Edit and run explicitly.", zs_ws_detail())
         endif
+        if pending_row_action != "" and pending_row_table == name
+            pact = pending_row_action
+            pcols = pending_row_cols
+            pvals = pending_row_vals
+            @pending_row_action = ""
+            @pending_row_table = ""
+            @pending_row_cols = []
+            @pending_row_vals = []
+            zs_open_row_editor(pact, name, pcols, pvals)
+        endif
     else
         err = ev["error"].as_string
         zs_ws_status("Column load failed: " + err, zs_ws_detail())
@@ -2174,6 +2203,13 @@ def zs_handle_schema_cols_result(ev)
             @pending_tpl_kind = ""
             @pending_tpl_table = ""
             zs_ws_status("Template cancelled: could not load columns for " + name + ".", zs_ws_detail())
+        endif
+        if pending_row_action != "" and pending_row_table == name
+            @pending_row_action = ""
+            @pending_row_table = ""
+            @pending_row_cols = []
+            @pending_row_vals = []
+            zs_ws_status("Row editor cancelled: could not load columns for " + name + ".", zs_ws_detail())
         endif
     endif
     if completion_pending
@@ -2221,6 +2257,45 @@ def zs_update_result_more_control()
     show = result_truncated and last_read_sql != "" and not query_running
     lbl = last_read_paged ? "Next Page" : "Load More"
     rt::set(result_more_btn, map(.hidden not show, .enabled show, .text lbl))
+    if result_prev_btn != 0
+        show_prev = last_read_paged and result_page_history.len > 0 and last_read_sql != "" and not query_running
+        rt::set(result_prev_btn, map(.hidden not show_prev, .enabled show_prev))
+    endif
+end
+
+def zs_prev_page_results()
+    if query_running or tx_busy or tx_launch_pending or export_running or meta_running
+        zs_ws_status("Wait for the current operation to finish.", zs_ws_detail())
+        return
+    endif
+    if not last_read_paged or result_page_history.len == 0
+        zs_ws_status("No previous result page available.", zs_ws_detail())
+        return
+    endif
+    prev_hist = []
+    for i = 0 to result_page_history.len - 2
+        prev_hist = prev_hist.append(result_page_history[i])
+    endfor
+    start = result_page_history[result_page_history.len - 1]
+    @result_page_history = prev_hist
+    trimmed = []
+    limit = start < result_original_rows.len ? start : result_original_rows.len
+    for i = 0 to limit - 1
+        trimmed = trimmed.append(result_original_rows[i])
+    endfor
+    @result_original_rows = trimmed
+    @result_rows = trimmed
+    @result_truncated = true
+    if result_sort_col >= 0 and result_sort_col < result_columns.len
+        @result_rows = zs_sort_result_rows(result_original_rows, result_sort_col, result_sort_desc)
+    endif
+    if result_summary_base != "" or last_read_sql != ""
+        @result_summary_base = result_original_rows.len.as_string + " row(s)  ·  more available (F8 next page)"
+    endif
+    zs_refresh_result_table()
+    zs_update_result_more_control()
+    zs_ws_status("Returned to previous page (" + result_original_rows.len.as_string + " row(s) loaded).", zs_ws_detail())
+    zs_refresh_menu()
 end
 
 def zs_cancel_running_query(show_status)
@@ -2614,25 +2689,28 @@ def zs_help_lines()
         "  F6 / Shift-F5           execute selected SQL only (selection stays intact)",
         "  F7                      execute SQL statement at editor cursor",
         "  F8 / Next Page          fetch next server-side page (use ORDER BY for stable pages)",
+        "  Shift-F8 / Prev Page    return to previous loaded page (per-tab history)",
         "  Ctrl-P / Preview button preview selected table/view using current result limit",
         "  Ctrl-T / Ctrl-W         open new query tab / close active query tab (per-tab results)",
         "  Alt+M / session tabs    connection manager / switch open connection sessions",
+        "  Alt+P / View menu       toggle split secondary connection pane (Switch/Hide buttons)",
         "  Ctrl-D                  save current editor SQL as a favorite",
         "  Alt+C / Alt+B           context-aware keyword/table/column completion / matching bracket",
         "  Alt+S / Alt+E / Alt+R   focus Schema / Editor / Results (F9 cycles; Shift-F9 reverse)",
         "  Ctrl-F                  focus results filter box",
         "  Schema tree             navigation is query-free; columns load lazily on expand/use",
-        "  Schema right-click      Preview, INSERT SELECT, Columns, DDL, Indexes, FKs, Copy",
+        "  Schema right-click      Preview, Insert Row, SELECT/index/column/FK templates, metadata",
+        "  Result right-click      Columns, Edit/Delete Row, TSV/CSV/SQL copy",
         "  Editor right-click      Execute, complete, bracket jump, templates",
         "  Esc                     cancel running query / close menu or modal",
         "  F2                      favorites and query history (history persists in vault)",
-        "  F3                      export loaded rows or stream full query result to CSV/JSON",
+        "  F3                      export loaded rows or stream full query to CSV/JSON/TSV/SQL",
         "  F4                      refresh schema asynchronously",
         "  Ctrl-L                  lock vault (confirms uncommitted transaction rollback)",
         "  Ctrl-O / Disconnect     close active session (switch to next open session; confirms TX rollback)",
         "  Ctrl-Q / Quit           exit program",
         "  F1                      help",
-        "  Results table           Enter details; header sort; right-click Columns/CSV/TSV/SQL copies",
+        "  Results table           Enter details; header sort; filter supports name:value and -term",
         "  Query -> Result Limit   choose 100/250/500/1000/2000/5000 page/result limit (persisted)",
         "  Transaction menu        explicit Begin / Commit / Rollback (also toolbar buttons)",
         "",
@@ -2834,14 +2912,108 @@ def zs_result_visible_indices()
     return out
 end
 
+def zs_filter_parse_terms(needle)
+    terms = []
+    cur = ""
+    quote = ""
+    i = 0
+    n = needle.len
+    while i < n
+        ch = zs_safe_char(needle, i)
+        if quote != ""
+            if ch == quote
+                quote = ""
+            else
+                cur += ch
+            endif
+        else
+            if ch == "\"" or ch == "'"
+                quote = ch
+            else if ch == " " or ch == "\t"
+                if cur != ""
+                    terms = terms.append(cur)
+                    cur = ""
+                endif
+            else
+                cur += ch
+            endif
+        endif
+        i += 1
+    endwhile
+    if cur != ""
+        terms = terms.append(cur)
+    endif
+    return terms
+end
+
+def zs_filter_visible_col_index(name, vis)
+    needle = $lc zs_trim(name)
+    for i = 0 to vis.len - 1
+        idx = vis[i]
+        if idx >= 0 and idx < result_columns.len
+            if $lc result_columns[idx].as_string == needle
+                return idx
+            endif
+        endif
+    endfor
+    return -1
+end
+
 def zs_result_row_matches(vals, needle, vis)
     on needle == "" do return true
-    for j = 0 to vis.len - 1
-        idx = vis[j]
-        v = idx < vals.len ? vals[idx] : nil
-        on strpos($lc zs_cell_text(v), needle) >= 0 do return true
+    terms = zs_filter_parse_terms(needle)
+    for ti = 0 to terms.len - 1
+        term = terms[ti]
+        negate = false
+        if term.len > 1 and zs_safe_char(term, 0) == "-"
+            negate = true
+            term = zs_safe_slice(term, 1, term.len)
+        endif
+        if term == ""
+            continue
+        endif
+        col_idx = -1
+        value = term
+        sep = -1
+        for k = 0 to term.len - 1
+            ch = zs_safe_char(term, k)
+            if ch == ":" or ch == "="
+                sep = k
+                break
+            endif
+        endfor
+        if sep > 0
+            left = zs_safe_slice(term, 0, sep)
+            right = zs_safe_slice(term, sep + 1, term.len)
+            candidate = zs_filter_visible_col_index(left, vis)
+            if candidate >= 0
+                col_idx = candidate
+                value = right
+            endif
+        endif
+        needle_lc = $lc value
+        matched = false
+        if col_idx >= 0
+            v = col_idx < vals.len ? vals[col_idx] : nil
+            matched = strpos($lc zs_cell_text(v), needle_lc) >= 0
+        else
+            for j = 0 to vis.len - 1
+                idx = vis[j]
+                v = idx < vals.len ? vals[idx] : nil
+                if strpos($lc zs_cell_text(v), needle_lc) >= 0
+                    matched = true
+                    break
+                endif
+            endfor
+        endif
+        if negate
+            matched = not matched
+        endif
+        if not matched
+            return false
+        endif
     endfor
-    return false
+    return true
 end
 
 def zs_result_compare_rows(a, b, col)
@@ -3149,6 +3321,323 @@ def zs_copy_results(fmt, all_visible)
     endtry
 end
 
+def zs_row_result_value(res_cols, res_vals, col_name)
+    target = $lc col_name
+    for i = 0 to res_cols.len - 1
+        if $lc res_cols[i].as_string == target
+            val = i < res_vals.len ? res_vals[i] : nil
+            return map(.found true, .value val)
+        endif
+    endfor
+    return map(.found false, .value nil)
+end
+
+def zs_detect_source_table(sql)
+    words = zs_sql_words_range(sql, 0, sql.len)
+    skip_next = ["WHERE", "ORDER", "GROUP", "HAVING", "LIMIT", "OFFSET", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "ON", "SET", "VALUES"]
+    for i = 0 to words.len - 1
+        if words[i] == "FROM"
+            if i + 1 < words.len
+                t = zs_find_schema_table_ci(words[i + 1])
+                if t != nil
+                    return t["name"].as_string
+                endif
+                if i + 2 < words.len and not zs_list_has_word(skip_next, words[i + 2])
+                    t = zs_find_schema_table_ci(words[i + 2])
+                    if t != nil
+                        return t["name"].as_string
+                    endif
+                endif
+            endif
+        endif
+    endfor
+    return ""
+end
+
+def zs_row_clear_fields()
+    for i = 0 to row_form_fields.len - 1
+        rf = row_form_fields[i]
+        h = rf["row"].as_int
+        if h != 0
+            rt::add(row_form_stash, h)
+        endif
+    endfor
+    @row_form_fields = []
+end
+
+def zs_row_build_sql()
+    if row_form_table == ""
+        return map(.ok false, .sql "", .error "No table selected.")
+    endif
+    table_ident = zs_quote_ident(row_form_table)
+    fields = row_form_fields
+    if row_form_mode == "insert"
+        names = []
+        vals = []
+        for i = 0 to fields.len - 1
+            f = fields[i]
+            inp = f["input"].as_int
+            if inp != 0
+                txt = zs_trim(rt::get(inp)["text"].as_string)
+                if txt != ""
+                    names = names.append(zs_quote_ident(f["name"].as_string))
+                    vals = vals.append(txt)
+                endif
+            endif
+        endfor
+        if names.len == 0
+            if zs_is_mysql_engine(connected_engine)
+                return map(.ok true, .sql "INSERT INTO " + table_ident + " () VALUES ();", .error "")
+            endif
+            return map(.ok true, .sql "INSERT INTO " + table_ident + " DEFAULT VALUES;", .error "")
+        endif
+        return map(.ok true, .sql "INSERT INTO " + table_ident + " (" + names.join(", ") + ") VALUES (" + vals.join(", ") + ");", .error "")
+    else if row_form_mode == "edit"
+        sets = []
+        conds = []
+        for i = 0 to fields.len - 1
+            f = fields[i]
+            name = f["name"].as_string
+            if f["pk"] == true
+                if f["orig_literal"].as_string == ""
+                    return map(.ok false, .sql "", .error "Missing primary key value for " + name + ".")
+                endif
+                conds = conds.append(zs_quote_ident(name) + " = " + f["orig_literal"].as_string)
+            else
+                inp = f["input"].as_int
+                if inp != 0
+                    txt = zs_trim(rt::get(inp)["text"].as_string)
+                    orig = f["orig_literal"].as_string
+                    if txt != "" and txt != orig
+                        sets = sets.append(zs_quote_ident(name) + " = " + txt)
+                    endif
+                endif
+            endif
+        endfor
+        if conds.len == 0
+            return map(.ok false, .sql "", .error "Table has no primary key; safe UPDATE is disabled.")
+        endif
+        if sets.len == 0
+            return map(.ok false, .sql "", .error "No column values changed.")
+        endif
+        return map(.ok true, .sql "UPDATE " + table_ident + " SET " + sets.join(", ") + " WHERE " + conds.join(" AND ") + ";", .error "")
+    else if row_form_mode == "delete"
+        conds = []
+        for i = 0 to fields.len - 1
+            f = fields[i]
+            if f["pk"] == true
+                if f["orig_literal"].as_string == ""
+                    return map(.ok false, .sql "", .error "Missing primary key value for " + f["name"].as_string + ".")
+                endif
+                conds = conds.append(zs_quote_ident(f["name"].as_string) + " = " + f["orig_literal"].as_string)
+            endif
+        endfor
+        if conds.len == 0
+            return map(.ok false, .sql "", .error "Table has no primary key; safe DELETE is disabled.")
+        endif
+        return map(.ok true, .sql "DELETE FROM " + table_ident + " WHERE " + conds.join(" AND ") + ";", .error "")
+    endif
+    return map(.ok false, .sql "", .error "Unknown row editor mode.")
+end
+
+def zs_update_row_preview()
+    res = zs_row_build_sql()
+    if res["ok"] == true
+        rt::set(row_sql_preview, map(.items res["sql"].as_string.split("\n")))
+        rt::set(row_error, map(.text ""))
+    else
+        rt::set(row_sql_preview, map(.items ["-- " + res["error"].as_string]))
+    endif
+end
+
+def zs_open_row_editor(action, table_name, res_cols, res_vals)
+    t = zs_find_schema_table(table_name)
+    if t == nil or t["type"].as_string != "table"
+        zs_ws_status("Row editing is available for tables only.", zs_ws_detail())
+        return
+    endif
+    if t["columns_loaded"] != true
+        zs_ws_status("Columns are not loaded for " + table_name + ".", zs_ws_detail())
+        return
+    endif
+    cols = t["columns"]
+    if cols.len == 0
+        zs_ws_status("Table " + table_name + " has no columns.", zs_ws_detail())
+        return
+    endif
+    has_pk = false
+    for i = 0 to cols.len - 1
+        on cols[i]["pk"] == true do has_pk = true
+    endfor
+    if action != "insert" and not has_pk
+        zs_ws_status("Table " + table_name + " has no primary key; edit/delete is disabled.", zs_ws_detail())
+        return
+    endif
+    if action != "insert"
+        for i = 0 to cols.len - 1
+            c = cols[i]
+            if c["pk"] == true
+                rv = zs_row_result_value(res_cols, res_vals, c["name"].as_string)
+                if rv["found"] != true or type(rv["value"]) == "nil"
+                    zs_ws_status("Result must include non-NULL primary-key column " + c["name"].as_string + " to " + action + " this row.", zs_ws_detail())
+                    return
+                endif
+            endif
+        endfor
+    endif
+    zs_row_clear_fields()
+    @row_enter_to_execute = false
+    @pending_row_action = ""
+    @pending_row_table = ""
+    @pending_row_cols = []
+    @pending_row_vals = []
+    @row_form_mode = action
+    @row_form_table = table_name
+    first_focus = 0
+    fields = []
+    for i = 0 to cols.len - 1
+        c = cols[i]
+        cname = c["name"].as_string
+        ctype = key(ref c, "type") ? c["type"].as_string : ""
+        is_pk = c["pk"] == true
+        rv = zs_row_result_value(res_cols, res_vals, cname)
+        rfound = rv["found"] == true
+        rval = rv["value"]
+        orig_lit = ""
+        if rfound
+            orig_lit = zs_sql_literal(rval)
+        endif
+        row = zs_add(row_form_scroll, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+        ltxt = cname
+        if ctype != ""
+            ltxt += " : " + ctype
+        endif
+        if is_pk
+            ltxt += " [PK]"
+        endif
+        zs_add(row, "label", map(.text ltxt, .width 24, .height 1, .ellipsis true))
+        inp = 0
+        if action == "insert"
+            inp = zs_add(row, "input", map(.height 1, .expand true, .placeholder "SQL value; blank = default/NULL"))
+            if first_focus == 0
+                first_focus = inp
+            endif
+            zs_add(row, "label", map(.text "", .width 0, .height 1, .hidden true))
+        else if action == "edit" and not is_pk
+            inp = zs_add(row, "input", map(.height 1, .expand true, .text orig_lit, .placeholder "SQL value; blank = unchanged"))
+            if first_focus == 0
+                first_focus = inp
+            endif
+        else
+            valtxt = rfound ? orig_lit : "(not in result)"
+            zs_add(row, "label", map(.text "= " + valtxt, .height 1, .expand true, .ellipsis true, .style_role "muted"))
+        endif
+        fields = fields.append(map(
+            .name cname, .type ctype, .pk is_pk, .row row, .input inp,
+            .orig_literal orig_lit, .found rfound
+        ))
+    endfor
+    @row_form_fields = fields
+    title = "Insert Row — " + table_name
+    hint = "Enter SQL literals/expressions (e.g. 'Ada', 42, NULL). Blank fields are omitted."
+    if action == "edit"
+        title = "Edit Row — " + table_name
+        hint = "Primary-key columns are fixed. Blank leaves a column unchanged; enter NULL to set NULL."
+    else if action == "delete"
+        title = "Delete Row — " + table_name
+        hint = "Review primary-key values carefully. DELETE requires confirmation."
+    endif
+    rt::set(row_hint, map(.text hint))
+    rt::set(row_error, map(.text ""))
+    zs_hide_all_modals()
+    rt::set(row_modal, map(.hidden false, .title title))
+    @active_modal = "row_editor"
+    zs_update_row_preview()
+    zs_layout_ui()
+    if first_focus != 0
+        rt::focus(first_focus)
+    else
+        rt::focus(row_exec_btn)
+    endif
+end
+
+def zs_request_insert_row(table_name)
+    if app_mode != "workspace"
+        return
+    endif
+    t = table_name == "" ? nil : zs_find_schema_table(table_name)
+    if t == nil or t["type"].as_string != "table"
+        zs_ws_status("Select a table to insert a row.", zs_ws_detail())
+        return
+    endif
+    if t["columns_loaded"] != true
+        @pending_row_action = "insert"
+        @pending_row_table = table_name
+        @pending_row_cols = []
+        @pending_row_vals = []
+        zs_request_schema_columns(table_name, false)
+        zs_ws_status("Loading columns for " + table_name + " before opening row editor...", zs_ws_detail())
+        return
+    endif
+    zs_open_row_editor("insert", table_name, [], [])
+end
+
+def zs_request_result_row_action(action)
+    if app_mode != "workspace"
+        return
+    endif
+    idx = context_result_row
+    if idx < 0 or idx >= result_rows.len
+        zs_ws_status("Select a result row first.", zs_ws_detail())
+        return
+    endif
+    if last_read_sql == ""
+        zs_ws_status("No result query available for row editing.", zs_ws_detail())
+        return
+    endif
+    table_name = zs_detect_source_table(last_read_sql)
+    if table_name == ""
+        zs_ws_status("Could not determine a single source table from the result query.", zs_ws_detail())
+        return
+    endif
+    t = zs_find_schema_table(table_name)
+    if t == nil or t["type"].as_string != "table"
+        zs_ws_status("Row editing requires a known table.", zs_ws_detail())
+        return
+    endif
+    if t["columns_loaded"] != true
+        @pending_row_action = action
+        @pending_row_table = table_name
+        @pending_row_cols = result_columns
+        @pending_row_vals = result_rows[idx]
+        zs_request_schema_columns(table_name, false)
+        zs_ws_status("Loading columns for " + table_name + " before opening row editor...", zs_ws_detail())
+        return
+    endif
+    zs_open_row_editor(action, table_name, result_columns, result_rows[idx])
+end
+
+def zs_row_execute_requested()
+    res = zs_row_build_sql()
+    if res["ok"] != true
+        rt::set(row_error, map(.text res["error"].as_string))
+        return
+    endif
+    if workspace_read_only
+        rt::set(row_error, map(.text "Read-only connection: writes are disabled."))
+        return
+    endif
+    if query_running or meta_running or tx_busy or tx_launch_pending or export_running
+        rt::set(row_error, map(.text "Wait for the current operation to finish."))
+        return
+    endif
+    sql = res["sql"].as_string
+    @pending_write_sql = sql
+    txnote = tx_handle != nil ? " in the active transaction" : ""
+    mode = row_form_mode
+    zs_show_confirm("execute_write", 0, "Confirm generated " + $uc mode, "Execute this generated " + mode + " statement" + txnote + "?\n\n" + sql, "Execute")
+end
+
 def zs_columns_checklist_items()
     items = []
     for i = 0 to result_columns.len - 1
@@ -3243,9 +3732,9 @@ def zs_open_export_modal()
     rt::set(export_path_input, map(.text export_path))
     loaded_n = result_original_rows.len
     if result_truncated
-        rt::set(export_help, map(.text "Loaded " + loaded_n.as_string + " row(s); more available via F8.\nLoaded CSV/JSON: visible columns; All: full query"))
+        rt::set(export_help, map(.text "Loaded " + loaded_n.as_string + " row(s); more available via F8.\nLoaded: visible cols; All: full query (CSV/JSON/TSV/SQL)"))
     else
-        rt::set(export_help, map(.text "Loaded export has " + loaded_n.as_string + " row(s).\nLoaded CSV/JSON: visible columns; All: full query"))
+        rt::set(export_help, map(.text "Loaded export has " + loaded_n.as_string + " row(s).\nLoaded: visible cols; All: full query (CSV/JSON/TSV/SQL)"))
     endif
     rt::set(export_error, map(.text ""))
     rt::set(export_modal, map(.hidden false))
@@ -3283,9 +3772,14 @@ def zs_start_streaming_export(fmt)
     zs_refresh_menu()
 end
 
-def zs_run_export_task(req_id, handle, sql, path, fmt, max_rows)
+def zs_run_export_task(req_id, handle, sql, path, fmt, max_rows, out_table, out_quote)
     try
-        r = db::export(handle, sql, path, map(.format fmt, .max_rows max_rows))
+        opts = map(.format fmt, .max_rows max_rows)
+        if fmt == "sql"
+            opts["table"] = out_table
+            opts["quote"] = out_quote
+        endif
+        r = db::export(handle, sql, path, opts)
         try
             rt::post(map(.type "export_result", .request req_id, .ok true, .result r, .error ""))
         catch err
@@ -3441,7 +3935,7 @@ def zs_empty_result_state()
         .columns [], .rows [], .original_rows [], .hidden_cols [],
         .display_indices [], .filter "", .sort_col -1, .sort_desc false,
         .summary_base "", .truncated false, .last_read_sql "",
-        .last_read_limit 0, .last_read_paged false
+        .last_read_limit 0, .last_read_paged false, .page_history []
     )
 end
 
@@ -3459,7 +3953,8 @@ def zs_capture_result_state()
         .truncated result_truncated,
         .last_read_sql last_read_sql,
         .last_read_limit last_read_limit,
-        .last_read_paged last_read_paged
+        .last_read_paged last_read_paged,
+        .page_history result_page_history
     )
 end
 
@@ -3477,6 +3972,7 @@ def zs_apply_result_state(st)
     @last_read_sql = key(ref st, "last_read_sql") ? st["last_read_sql"].as_string : ""
     @last_read_limit = key(ref st, "last_read_limit") ? st["last_read_limit"].as_int : 0
     @last_read_paged = key(ref st, "last_read_paged") and st["last_read_paged"] == true
+    @result_page_history = key(ref st, "page_history") ? st["page_history"] : []
     rt::set(result_filter_input, map(.text result_filter))
     zs_refresh_result_table()
     if result_summary_base == ""
@@ -4588,6 +5084,38 @@ def zs_template_create()
     return "CREATE TABLE new_table (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL,\n    created_at TEXT DEFAULT CURRENT_TIMESTAMP\n);"
 end
 
+def zs_template_create_index(table_name)
+    t = table_name == "" ? nil : zs_find_schema_table(table_name)
+    if t != nil and key(ref t, "columns")
+        cols = t["columns"]
+        pick = ""
+        for i = 0 to cols.len - 1
+            if cols[i]["pk"] != true
+                pick = cols[i]["name"].as_string
+                break
+            endif
+        endfor
+        if pick == "" and cols.len > 0
+            pick = cols[0]["name"].as_string
+        endif
+        if pick != ""
+            idxname = zs_trim($lc t["name"].as_string.replace(" ", "_")) + "_" + $lc pick + "_idx"
+            return "-- Edit index name/columns before running.\nCREATE INDEX " + zs_quote_ident(idxname) + "\nON " + zs_quote_ident(t["name"].as_string) + " (" + zs_quote_ident(pick) + ");"
+        endif
+    endif
+    return "-- Edit before running.\nCREATE INDEX idx_table_column ON table_name (column_name);"
+end
+
+def zs_template_add_column(table_name)
+    target = table_name == "" ? "table_name" : table_name
+    return "-- Edit column definition before running.\nALTER TABLE " + zs_quote_ident(target) + " ADD COLUMN new_column TEXT;"
+end
+
+def zs_template_foreign_key(table_name)
+    target = table_name == "" ? "child_table" : table_name
+    return "-- Edit for target engine and run explicitly.\n-- SQLite needs table rebuild for FK changes; MySQL/MariaDB example below.\nALTER TABLE " + zs_quote_ident(target) + "\n  ADD CONSTRAINT fk_" + $lc target.replace(" ", "_") + "_ref\n  FOREIGN KEY (ref_id) REFERENCES referenced_table(id);"
+end
+
 def zs_template_sql(kind, table_name)
     on kind == "select" do return zs_template_select(table_name)
     on kind == "insert" do return zs_template_insert(table_name)
@@ -4651,6 +5179,8 @@ def zs_handle_context_event(ev)
         @context_result_row = orig
         items = [
             map(.label "Columns...", .command "columns_modal"),
+            map(.label "Edit Row...", .command "edit_row"),
+            map(.label "Delete Row...", .command "delete_row"),
             map(.label "Copy Row as TSV", .command "copy_row_tsv"),
             map(.label "Copy Row as CSV", .command "copy_row_csv"),
             map(.label "Copy Row as SQL", .command "copy_row_sql"),
@@ -4680,7 +5210,11 @@ def zs_handle_context_event(ev)
         endif
         items = [
             map(.label "Preview Rows (LIMIT " + query_limit.as_string + ")", .command "preview_table"),
+            map(.label "Insert Row...", .command "insert_row"),
             map(.label "Insert SELECT in Editor", .command "insert_select"),
+            map(.label "Create Index Template", .command "tpl_index"),
+            map(.label "Add Column Template", .command "tpl_add_column"),
+            map(.label "Foreign Key Template", .command "tpl_fk"),
             map(.label "View Columns", .command "view_columns"),
             map(.label "View DDL", .command "view_ddl"),
             map(.label "View Indexes", .command "view_indexes"),
@@ -4971,6 +5505,21 @@ def zs_context_command(cmd)
         endif
     else if cmd == "insert_select"
         zs_insert_template_or_load("select", context_table_name)
+    else if cmd == "insert_row"
+        on context_table_name != "" do zs_request_insert_row(context_table_name)
+    else if cmd == "tpl_index"
+        zs_insert_editor_text(zs_template_create_index(context_table_name))
+        zs_ws_status("Inserted CREATE INDEX template. Edit and run explicitly.", zs_ws_detail())
+    else if cmd == "tpl_add_column"
+        zs_insert_editor_text(zs_template_add_column(context_table_name))
+        zs_ws_status("Inserted ADD COLUMN template. Edit and run explicitly.", zs_ws_detail())
+    else if cmd == "tpl_fk"
+        zs_insert_editor_text(zs_template_foreign_key(context_table_name))
+        zs_ws_status("Inserted foreign-key template. Edit for target engine and run explicitly.", zs_ws_detail())
+    else if cmd == "edit_row"
+        zs_request_result_row_action("edit")
+    else if cmd == "delete_row"
+        zs_request_result_row_action("delete")
     else if cmd == "view_columns"
         on context_table_name != "" do zs_view_columns(context_table_name)
     else if cmd == "view_ddl"
@@ -5180,6 +5729,18 @@ def zs_handle_modal_event(ev)
         endif
         return
     endif
+    if active_modal == "row_editor"
+        if typ == "change"
+            zs_update_row_preview()
+        else if typ == "activate"
+            if ev["widget"] == row_exec_btn
+                zs_row_execute_requested()
+            else if ev["widget"] == row_cancel_btn
+                zs_close_modal()
+            endif
+        endif
+        return
+    endif
     if active_modal == "columns"
         if typ == "change" and ev["widget"] == columns_checklist
             zs_columns_toggle(ev["index"].as_int, ev["checked"] == true)
@@ -5211,6 +5772,10 @@ def zs_handle_modal_event(ev)
                 zs_start_streaming_export("csv")
             else if ev["widget"] == export_all_json_btn
                 zs_start_streaming_export("json")
+            else if ev["widget"] == export_all_tsv_btn
+                zs_start_streaming_export("tsv")
+            else if ev["widget"] == export_all_sql_btn
+                zs_start_streaming_export("sql")
             else if ev["widget"] == export_cancel_btn
                 zs_close_modal()
             endif
@@ -5242,6 +5807,158 @@ def zs_session_menu_items()
         out = out.append(map(.label "(no open sessions)", .command "noop", .enabled false))
     endif
     return out
+end
+
+def zs_pane2_session_choices()
+    out = []
+    for i = 0 to workspace_sessions.len - 1
+        if i != active_session_idx
+            out = out.append(i)
+        endif
+    endfor
+    return out
+end
+
+def zs_pane2_state_for_session(ses)
+    tabs = key(ref ses, "tabs") ? ses["tabs"] : []
+    active_tab_pos = key(ref ses, "active_tab") ? ses["active_tab"].as_int : 0
+    if active_tab_pos < 0 or active_tab_pos >= tabs.len
+        active_tab_pos = 0
+    endif
+    if tabs.len == 0
+        return map(.sql "", .result zs_empty_result_state())
+    endif
+    tab = tabs[active_tab_pos]
+    sql = key(ref tab, "text") ? tab["text"].as_string : ""
+    st = key(ref tab, "result") ? tab["result"] : zs_empty_result_state()
+    return map(.sql sql, .result st)
+end
+
+def zs_pane2_display_for_state(st)
+    cols = key(ref st, "columns") ? st["columns"] : []
+    rows = key(ref st, "rows") ? st["rows"] : []
+    hidden = key(ref st, "hidden_cols") ? st["hidden_cols"] : []
+    vis = []
+    headers = []
+    for i = 0 to cols.len - 1
+        hid = false
+        for h = 0 to hidden.len - 1
+            if hidden[h] == i
+                hid = true
+                break
+            endif
+        endfor
+        if not hid
+            vis = vis.append(i)
+            headers = headers.append(cols[i].as_string)
+        endif
+    endfor
+    return map(.headers headers, .rows zs_display_rows(rows, vis))
+end
+
+def zs_refresh_pane2_pane()
+    on secondary_pane == 0 do return
+    if not pane2_visible or app_mode != "workspace"
+        rt::set(secondary_pane, map(.hidden true))
+        return
+    endif
+    choices = zs_pane2_session_choices()
+    if choices.len == 0
+        @pane2_visible = false
+        @pane2_session_idx = -1
+        @pane2_choices = []
+        rt::set(secondary_pane, map(.hidden true))
+        return
+    endif
+    target = pane2_session_idx
+    found = false
+    for i = 0 to choices.len - 1
+        if choices[i] == target
+            found = true
+            break
+        endif
+    endfor
+    if not found
+        target = choices[0]
+        @pane2_session_idx = target
+    endif
+    @pane2_choices = choices
+    ses = workspace_sessions[target]
+    name = ses["name"].as_string
+    engine = ses["engine"].as_string
+    path = key(ref ses, "path") ? ses["path"].as_string : ""
+    rt::set(secondary_pane, map(.hidden false, .title "Pane 2 — " + name))
+    rt::set(pane2_header, map(.text name + "  ·  " + engine + "  ·  " + path))
+    ps = zs_pane2_state_for_session(ses)
+    sqltext = zs_trim(ps["sql"].as_string)
+    if sqltext == ""
+        sqltext = "(no saved query text)"
+    endif
+    sqlflat = sqltext.replace("\n", " ").replace("\r", " ")
+    if sqlflat.len > 180
+        sqlflat = zs_safe_slice(sqlflat, 0, 177) + "..."
+    endif
+    rt::set(pane2_sql_label, map(.text sqlflat))
+    disp = zs_pane2_display_for_state(ps["result"])
+    rt::set(pane2_table, map(
+        .headers disp["headers"],
+        .rows disp["rows"],
+        .selected 0, .scroll 0, .scroll_x 0, .column_widths []
+    ))
+end
+
+def zs_toggle_secondary_pane()
+    on app_mode != "workspace" do return
+    if pane2_visible
+        @pane2_visible = false
+        rt::set(secondary_pane, map(.hidden true))
+        zs_layout_ui()
+        zs_ws_status("Secondary pane hidden.", zs_ws_detail())
+        zs_refresh_menu()
+        return
+    endif
+    choices = zs_pane2_session_choices()
+    if choices.len == 0
+        zs_ws_status("Open another connection session to enable the split pane.", zs_ws_detail())
+        zs_refresh_menu()
+        return
+    endif
+    @pane2_visible = true
+    if pane2_session_idx < 0 or pane2_session_idx == active_session_idx
+        @pane2_session_idx = choices[0]
+    endif
+    zs_refresh_pane2_pane()
+    zs_layout_ui()
+    zs_ws_status("Split pane enabled. Use Switch/Hide or Alt+P to toggle.", zs_ws_detail())
+    zs_refresh_menu()
+end
+
+def zs_pane2_cycle()
+    if not pane2_visible
+        return
+    endif
+    choices = zs_pane2_session_choices()
+    if choices.len == 0
+        zs_refresh_pane2_pane()
+        return
+    endif
+    cur = 0
+    for i = 0 to choices.len - 1
+        if choices[i] == pane2_session_idx
+            cur = i
+        endif
+    endfor
+    @pane2_session_idx = choices[(cur + 1) % choices.len]
+    zs_refresh_pane2_pane()
+    zs_ws_status("Pane 2 switched to '" + workspace_sessions[pane2_session_idx]["name"].as_string + "'.", zs_ws_detail())
+end
+
+def zs_pane2_select_index(idx)
+    if idx < 0 or idx >= pane2_choices.len
+        return
+    endif
+    @pane2_session_idx = pane2_choices[idx]
+    zs_refresh_pane2_pane()
 end
 
 def zs_update_session_tabs_ui()
@@ -5678,11 +6395,15 @@ def zs_handle_sql_result(ev)
     endif
     if not load_more
         @result_filter = ""
+        @result_page_history = []
         @result_sort_col = -1
         @result_sort_desc = false
         @result_hidden_cols = []
         rt::set(result_filter_input, map(.text ""))
-    else if result_sort_col >= 0 and result_sort_col < result_columns.len
+    else if paged and page_offset > 0
+        @result_page_history = result_page_history.append(page_offset)
+    endif
+    if load_more and result_sort_col >= 0 and result_sort_col < result_columns.len
         @result_rows = zs_sort_result_rows(result_original_rows, result_sort_col, result_sort_desc)
     endif
     loaded_n = paged ? result_original_rows.len : rows.len
@@ -5755,12 +6476,20 @@ schema_cols_inflight = map()
 schema_cols_seq = 0
 pending_tpl_kind = ""
 pending_tpl_table = ""
+row_form_mode = ""
+row_form_table = ""
+row_form_fields = []
+pending_row_action = ""
+pending_row_table = ""
+pending_row_cols = []
+pending_row_vals = []
 result_columns = []
 result_rows = []
 result_original_rows = []
 result_hidden_cols = []
 result_display_indices = []
 result_filter = ""
+result_page_history = []
 result_sort_col = -1
 result_sort_desc = false
 result_summary_base = ""
@@ -5852,6 +6581,17 @@ manager_status = 0
 editor_tab_stash = 0
 workspace_panel = 0
 workspace_session_tabs = 0
+workspace_pane_splitter = 0
+primary_pane = 0
+secondary_pane = 0
+pane2_header = 0
+pane2_cycle_btn = 0
+pane2_close_btn = 0
+pane2_sql_label = 0
+pane2_table = 0
+pane2_visible = false
+pane2_session_idx = -1
+pane2_choices = []
 workspace_header = 0
 ws_run_btn = 0
 ws_run_sel_btn = 0
@@ -5878,6 +6618,7 @@ sql_editor = 0
 editor_cursor_label = 0
 results_panel = 0
 result_summary = 0
+result_prev_btn = 0
 result_more_btn = 0
 result_filter_input = 0
 result_table = 0
@@ -5933,7 +6674,18 @@ export_csv_btn = 0
 export_json_btn = 0
 export_all_csv_btn = 0
 export_all_json_btn = 0
+export_all_tsv_btn = 0
+export_all_sql_btn = 0
 export_cancel_btn = 0
+
+row_modal = 0
+row_hint = 0
+row_form_scroll = 0
+row_sql_preview = 0
+row_error = 0
+row_exec_btn = 0
+row_cancel_btn = 0
+row_form_stash = 0
 
 columns_modal = 0
 columns_checklist = 0
@@ -6062,7 +6814,13 @@ try
     ws_disconnect_btn = zs_add(workspace_toolbar, "button", map(.text "Disconnect", .width 10, .height 1))
     ws_lock_btn = zs_add(workspace_toolbar, "button", map(.text "Lock", .width 6, .height 1))
     ws_quit_btn = zs_add(workspace_toolbar, "button", map(.text "Quit", .width 6, .height 1))
-    ws_splitter = zs_add(workspace_panel, "splitter", map(
+    workspace_pane_splitter = zs_add(workspace_panel, "splitter", map(
+        .orientation "horizontal", .ratios [0.58, 0.42], .resizable true, .expand true
+    ))
+    primary_pane = zs_add(workspace_pane_splitter, "container", map(
+        .layout "vertical", .expand true, .spacing 0
+    ))
+    ws_splitter = zs_add(primary_pane, "splitter", map(
         .orientation "horizontal", .ratios [0.28, 0.72], .resizable true, .expand true
     ))
     schema_panel = zs_add(ws_splitter, "panel", map(.title "Schema", .layout "vertical", .padding 0, .spacing 0))
@@ -6080,11 +6838,23 @@ try
     results_panel = zs_add(right_splitter, "panel", map(.title "Results", .layout "vertical", .padding 0, .spacing 0))
     results_header = zs_add(results_panel, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
     result_summary = zs_add(results_header, "label", map(.text "Ready", .height 1, .style_role "muted", .ellipsis true, .expand true))
+    result_prev_btn = zs_add(results_header, "button", map(.text "Prev Page", .width 11, .height 1, .hidden true))
     result_more_btn = zs_add(results_header, "button", map(.text "Load More", .width 11, .height 1, .hidden true))
-    result_filter_input = zs_add(results_panel, "input", map(.height 1, .placeholder "Filter results (Ctrl-F)"))
+    result_filter_input = zs_add(results_panel, "input", map(.height 1, .placeholder "Filter results (Ctrl-F) — e.g. name:Ada -score:9"))
     result_table = zs_add(results_panel, "table", map(
         .headers [], .rows [], .expand true, .hscroll true, .resizable_columns true,
         .sortable true, .sort_column -1
+    ))
+    secondary_pane = zs_add(workspace_pane_splitter, "panel", map(
+        .title "Pane 2", .layout "vertical", .padding 0, .spacing 0, .hidden true
+    ))
+    pane2_header_row = zs_add(secondary_pane, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    pane2_header = zs_add(pane2_header_row, "label", map(.text "", .height 1, .style_role "accent", .ellipsis true, .expand true))
+    pane2_cycle_btn = zs_add(pane2_header_row, "button", map(.text "Switch", .width 8, .height 1))
+    pane2_close_btn = zs_add(pane2_header_row, "button", map(.text "Hide", .width 6, .height 1))
+    pane2_sql_label = zs_add(secondary_pane, "label", map(.text "", .height 2, .style_role "muted", .ellipsis true))
+    pane2_table = zs_add(secondary_pane, "table", map(
+        .headers [], .rows [], .expand true, .hscroll true, .resizable_columns true
     ))
     workspace_status = zs_add(workspace_panel, "status_bar", map(.height 1, .expand false, .text "", .detail ""))
 
@@ -6179,7 +6949,7 @@ try
 
     # Export modal
     export_modal = zs_add(0, "modal", map(
-        .x 20, .y 10, .width 62, .height 14,
+        .x 20, .y 10, .width 62, .height 16,
         .title "Export Results", .layout "vertical", .padding 1, .spacing 1,
         .hidden true
     ))
@@ -6187,12 +6957,32 @@ try
     export_path_input = zs_add(export_modal, "input", map(.height 1))
     export_help = zs_add(export_modal, "label", map(.text "", .height 2, .style_role "muted"))
     export_error = zs_add(export_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
-    export_buttons = zs_add(export_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    export_buttons_box = zs_add(export_modal, "container", map(.layout "vertical", .height 2, .expand false, .spacing 0))
+    export_buttons = zs_add(export_buttons_box, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
     export_csv_btn = zs_add(export_buttons, "button", map(.text "Loaded CSV", .width 11, .height 1))
     export_json_btn = zs_add(export_buttons, "button", map(.text "Loaded JSON", .width 12, .height 1))
     export_all_csv_btn = zs_add(export_buttons, "button", map(.text "All CSV", .width 9, .height 1))
     export_all_json_btn = zs_add(export_buttons, "button", map(.text "All JSON", .width 10, .height 1))
-    export_cancel_btn = zs_add(export_buttons, "button", map(.text "Cancel", .width 8, .height 1))
+    export_buttons2 = zs_add(export_buttons_box, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    export_all_tsv_btn = zs_add(export_buttons2, "button", map(.text "All TSV", .width 9, .height 1))
+    export_all_sql_btn = zs_add(export_buttons2, "button", map(.text "All SQL", .width 9, .height 1))
+    export_cancel_btn = zs_add(export_buttons2, "button", map(.text "Cancel", .width 8, .height 1))
+
+    row_form_stash = zs_add(0, "container", map(
+        .hidden true, .x 1, .y 1, .width 1, .height 1, .layout "vertical"
+    ))
+    row_modal = zs_add(0, "modal", map(
+        .x 12, .y 4, .width 78, .height 20,
+        .title "Row Editor", .layout "vertical", .padding 1, .spacing 0,
+        .hidden true
+    ))
+    row_hint = zs_add(row_modal, "label", map(.text "", .height 2, .style_role "muted"))
+    row_form_scroll = zs_add(row_modal, "scroll_view", map(.expand true))
+    row_sql_preview = zs_add(row_modal, "log_view", map(.items [], .follow false, .height 3))
+    row_error = zs_add(row_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
+    row_buttons = zs_add(row_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    row_exec_btn = zs_add(row_buttons, "button", map(.text "Preview & Execute", .width 17, .height 1))
+    row_cancel_btn = zs_add(row_buttons, "button", map(.text "Cancel", .width 8, .height 1))
 
     # Result column visibility modal
     columns_modal = zs_add(0, "modal", map(
@@ -6262,7 +7052,8 @@ try
             if app_mode == "workspace" and db_handle != nil
                 ehandle = tx_handle != nil ? tx_handle : db_handle
                 ekey = "export_" + ereq.as_string
-                async query_tasks zs_run_export_task(ereq, ehandle, esql, epath, efmt, emax) ekey
+                equote = zs_is_mysql_engine(connected_engine) ? "`" : "\""
+                async query_tasks zs_run_export_task(ereq, ehandle, esql, epath, efmt, emax, "table_name", equote) ekey
             else
                 @export_running = false
             endif
@@ -6531,6 +7322,12 @@ try
                 if ev["widget"] == result_table
                     idx = ev["index"].as_int
                     zs_open_row_details(idx)
+                else if ev["widget"] == pane2_cycle_btn
+                    zs_pane2_cycle()
+                else if ev["widget"] == pane2_close_btn
+                    zs_toggle_secondary_pane()
+                else if ev["widget"] == result_prev_btn
+                    zs_prev_page_results()
                 else if ev["widget"] == result_more_btn
                     zs_load_more_results()
                 else if ev["widget"] == ws_run_btn
@@ -6576,6 +7373,8 @@ try
                     else if ch == "m"
                         zs_cancel_running_query(false)
                         zs_workspace_to_manager()
+                    else if ch == "p"
+                        zs_toggle_secondary_pane()
                     endif
                 else if k == "f1"
                     zs_show_help()
@@ -6596,7 +7395,11 @@ try
                 else if k == "f7"
                     zs_execute_statement_at_cursor()
                 else if k == "f8"
-                    zs_load_more_results()
+                    if ev["shift"] == true
+                        zs_prev_page_results()
+                    else
+                        zs_load_more_results()
+                    endif
                 else if k == "f9"
                     zs_cycle_workspace_focus(ev["shift"] == true)
                 else if k == "ctrl_p"
