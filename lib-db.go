@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -408,7 +409,7 @@ func buildDbLib() {
 		}
 	}
 
-	slhelp["db_query_page"] = LibHelp{in: "handle,query,limit,offset[,options]", out: "map", action: `Executes a single SELECT/WITH/VALUES read query as a derived table with server-side LIMIT/OFFSET. Fetches limit+1 rows internally to report .truncated/.has_more. Options: map(.params [values], .timeout 30000). Returns grid map(.columns, .types, .rows, .row_count, .truncated, .has_more, .limit, .offset).`}
+	slhelp["db_query_page"] = LibHelp{in: "handle,query,limit,offset[,options]", out: "map", action: `Executes a single unbounded SELECT/WITH/VALUES read query with server-side LIMIT/OFFSET appended directly so top-level ORDER BY is preserved. Rejects multiple statements and queries already containing top-level LIMIT/OFFSET/FETCH. Fetches limit+1 rows internally to report .truncated/.has_more. Paging is stateless, not a snapshot: use an explicit transaction for consistent pages and ORDER BY for deterministic order. Options: map(.params [values], .timeout 30000). Returns grid map(.columns, .types, .rows, .row_count, .truncated, .has_more, .limit, .offset).`}
 	stdlib["db_query_page"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("db_query_page", args, 4,
 			"5", "*sql.DB", "string", "int", "int", "map",
@@ -481,15 +482,18 @@ func buildDbLib() {
 				return nil, fmt.Errorf("database connection failed: %v", err)
 			}
 		}
-		wrapped := "SELECT * FROM (" + query + ") AS _za_page LIMIT ? OFFSET ?"
+		if err := dbValidatePagedQuery(query); err != nil {
+			return nil, err
+		}
+		pagedQuery := query + "\nLIMIT ? OFFSET ?"
 		queryArgs := make([]any, 0, len(params)+2)
 		queryArgs = append(queryArgs, params...)
 		queryArgs = append(queryArgs, limit+1, offset)
 		var rows *sql.Rows
 		if txh != nil {
-			rows, err = txh.QueryContext(ctx, wrapped, queryArgs...)
+			rows, err = txh.QueryContext(ctx, pagedQuery, queryArgs...)
 		} else {
-			rows, err = dbh.QueryContext(ctx, wrapped, queryArgs...)
+			rows, err = dbh.QueryContext(ctx, pagedQuery, queryArgs...)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("db_query_page: failed to execute paged query: %v", err)
@@ -595,7 +599,7 @@ func buildDbLib() {
 		}
 		return out, nil
 	}
-	slhelp["db_export"] = LibHelp{in: "handle,sql,path[,options]", out: "map", action: `Streams a query result directly to a file inside an async-safe context. Options: map(.format "csv|tsv|json|jsonl|sql", .params [values], .max_rows 1000000, .table "table_name", .quote (double-quote or backtick), .timeout 30000). Writes a temporary file and atomically replaces path. Returns map(.ok, .path, .format, .rows, .bytes, .truncated).`}
+	slhelp["db_export"] = LibHelp{in: "handle,sql,path[,options]", out: "map", action: `Streams a query result directly to a file inside an async-safe context. Options: map(.format "csv|tsv|json|jsonl|sql", .params [values], .max_rows 1000000, .table "table_name", .quote (double-quote or backtick), .dialect "sqlite|mysql|mariadb", .timeout 30000). Writes a temporary file and atomically replaces path. Returns map(.ok, .path, .format, .rows, .bytes, .truncated).`}
 	stdlib["db_export"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("db_export", args, 4,
 			"4", "*sql.DB", "string", "string", "map",
@@ -623,6 +627,7 @@ func buildDbLib() {
 		maxRows := 1000000
 		outTable := "table_name"
 		identQuote := "\""
+		dialect := "sqlite"
 		timeoutMs, _ := getTimeoutMs(timeoutDbQuery)
 		var params []any
 		if len(args) == 4 && args[3] != nil {
@@ -649,6 +654,23 @@ func buildDbLib() {
 					return nil, errors.New("db_export: quote must be \" or `")
 				}
 				identQuote = s
+			}
+			if raw, exists := opts["dialect"]; exists {
+				s, ok := raw.(string)
+				if !ok {
+					return nil, errors.New("db_export: dialect must be a string")
+				}
+				s = strings.ToLower(strings.TrimSpace(s))
+				switch s {
+				case "sqlite", "sqlite3":
+					dialect = "sqlite"
+				case "mysql", "mariadb":
+					dialect = "mysql"
+				case "":
+					// keep default
+				default:
+					return nil, errors.New("db_export: dialect must be sqlite, mysql, or mariadb")
+				}
 			}
 			if p, exists := opts["params"]; exists {
 				pv, ok := p.([]any)
@@ -774,6 +796,10 @@ func buildDbLib() {
 			rowVals := make([]any, len(columns))
 			for i := range vals {
 				asserted := *(vals[i].(*any))
+				if format == "sql" {
+					rowVals[i] = asserted
+					continue
+				}
 				switch x := asserted.(type) {
 				case []byte:
 					rowVals[i] = string(x)
@@ -825,7 +851,7 @@ func buildDbLib() {
 							return nil, err
 						}
 					}
-					if _, err := bw.WriteString(dbExportSQLLiteral(v)); err != nil {
+					if _, err := bw.WriteString(dbExportSQLLiteral(v, dialect)); err != nil {
 						return nil, err
 					}
 				}
@@ -926,6 +952,104 @@ func buildDbLib() {
 
 }
 
+func dbValidatePagedQuery(query string) error {
+	// Reject multiple statements and queries with top-level LIMIT/OFFSET/FETCH
+	// or locking clauses, where appending pagination would be ambiguous or unstable.
+	upperWord := func(s string) string { return strings.ToUpper(s) }
+	i := 0
+	n := len(query)
+	depth := 0
+	for i < n {
+		ch := query[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			i++
+			continue
+		}
+		if ch == '-' && i+1 < n && query[i+1] == '-' {
+			i += 2
+			for i < n && query[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if ch == '#' {
+			i++
+			for i < n && query[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if ch == '/' && i+1 < n && query[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(query[i] == '*' && query[i+1] == '/') {
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' || ch == '`' {
+			quote := ch
+			i++
+			for i < n {
+				if query[i] == quote {
+					if i+1 < n && query[i+1] == quote {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_' {
+			start := i
+			i++
+			for i < n {
+				c := query[i]
+				if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$' {
+					i++
+				} else {
+					break
+				}
+			}
+			word := upperWord(query[start:i])
+			if depth == 0 {
+				switch word {
+				case "LIMIT", "OFFSET", "FETCH", "FOR":
+					return fmt.Errorf("db_query_page: query already contains top-level %s; paging requires an unbounded query without top-level LIMIT/OFFSET/FETCH/locking clauses", word)
+				}
+			}
+			continue
+		}
+		if ch == '(' {
+			depth++
+			i++
+			continue
+		}
+		if ch == ')' {
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if ch == ';' && depth == 0 {
+			rest := strings.TrimSpace(query[i+1:])
+			if rest != "" {
+				return errors.New("db_query_page: multiple statements are not supported")
+			}
+			i++
+			continue
+		}
+		i++
+	}
+	return nil
+}
+
 func dbExportQuoteIdent(name, quote string) string {
 	if quote != "`" {
 		quote = "\""
@@ -933,7 +1057,67 @@ func dbExportQuoteIdent(name, quote string) string {
 	return quote + strings.ReplaceAll(name, quote, quote+quote) + quote
 }
 
-func dbExportSQLLiteral(v any) string {
+func dbExportHexBytes(b []byte) string {
+	const digits = "0123456789ABCDEF"
+	var sb strings.Builder
+	sb.Grow(len(b) * 2)
+	for _, c := range b {
+		sb.WriteByte(digits[c>>4])
+		sb.WriteByte(digits[c&0x0f])
+	}
+	return sb.String()
+}
+
+func dbExportQuoteSQLiteString(s string) string {
+	if strings.IndexByte(s, 0) >= 0 {
+		return "CAST(X'" + dbExportHexBytes([]byte(s)) + "' AS TEXT)"
+	}
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func dbExportQuoteMySQLString(s string) string {
+	hasOtherControl := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 && c != 0 && c != '\b' && c != '\t' && c != '\n' && c != '\r' && c != 0x1a {
+			hasOtherControl = true
+			break
+		}
+	}
+	if hasOtherControl {
+		return "CONVERT(X'" + dbExportHexBytes([]byte(s)) + "' USING utf8mb4)"
+	}
+	var sb strings.Builder
+	sb.Grow(len(s) + 2)
+	sb.WriteByte('\'')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case 0:
+			sb.WriteString(`\0`)
+		case '\b':
+			sb.WriteString(`\b`)
+		case '\t':
+			sb.WriteString(`\t`)
+		case '\n':
+			sb.WriteString(`\n`)
+		case '\r':
+			sb.WriteString(`\r`)
+		case 0x1a:
+			sb.WriteString(`\Z`)
+		case '\\':
+			sb.WriteString(`\\`)
+		case '\'':
+			sb.WriteString(`''`)
+		default:
+			sb.WriteByte(c)
+		}
+	}
+	sb.WriteByte('\'')
+	return sb.String()
+}
+
+func dbExportSQLLiteral(v any, dialect string) string {
 	switch x := v.(type) {
 	case nil:
 		return "NULL"
@@ -942,14 +1126,25 @@ func dbExportSQLLiteral(v any) string {
 			return "TRUE"
 		}
 		return "FALSE"
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return fmt.Sprint(x)
+	case float32, float64:
+		f, _ := strconv.ParseFloat(fmt.Sprint(x), 64)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return "NULL"
+		}
 		return fmt.Sprint(x)
 	case []byte:
-		return "'" + strings.ReplaceAll(string(x), "'", "''") + "'"
+		return "X'" + dbExportHexBytes(x) + "'"
+	case time.Time:
+		return dbExportSQLLiteral(x.Format(time.RFC3339Nano), dialect)
 	case string:
-		return "'" + strings.ReplaceAll(x, "'", "''") + "'"
+		if dialect == "mysql" {
+			return dbExportQuoteMySQLString(x)
+		}
+		return dbExportQuoteSQLiteString(x)
 	default:
-		return "'" + strings.ReplaceAll(fmt.Sprint(x), "'", "''") + "'"
+		return dbExportSQLLiteral(fmt.Sprint(x), dialect)
 	}
 }
 

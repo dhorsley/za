@@ -2967,16 +2967,23 @@ For explicit connections and modern result handling:
 - `db_query(handle, sql, map(.format "grid", .limit 100))` returns
   `map(.columns, .types, .rows, .row_count, .truncated)`; the `rows` arrays preserve `nil` for
   SQL NULL and use typed scalar values where the driver provides them.
-- `db_query_page(handle, sql, limit, offset[, options])` runs a single `SELECT`/`WITH`
-  read query for server-side paging as `SELECT * FROM (<query>) AS _za_page LIMIT ? OFFSET ?`.
-  It fetches `limit + 1` rows internally and returns the `grid` map plus `.has_more`,
-  `.limit`, and `.offset`; options support `.params` and timeout settings.
+- `db_query_page(handle, sql, limit, offset[, options])` runs a single unbounded
+  `SELECT`/`WITH` read query with `LIMIT ? OFFSET ?` appended directly, preserving the
+  query's top-level `ORDER BY`. It rejects multiple statements and queries already
+  containing top-level `LIMIT`/`OFFSET`/`FETCH`/locking clauses. It fetches `limit + 1`
+  rows internally and returns the `grid` map plus `.has_more`, `.limit`, and `.offset`;
+  options support `.params` and timeout settings. Paging is stateless rather than a
+  snapshot: use an explicit transaction for consistent pages and a deterministic top-level
+  `ORDER BY` for stable ordering.
 - `db_exec(handle, sql[, options])` runs DML/DDL on a `*sql.DB` or `*sql.Tx`, accepts
   `.params` and the usual timeout options, and returns `map(.rows_affected, .last_insert_id)`.
 - `db_export(handle, sql, path[, options])` streams a query result directly to a file as
   `csv`, `tsv`, `json`, `jsonl`, or `sql` (`.format`, `.params`, `.max_rows`, timeout
-  options; `sql` accepts `.table` and `.quote` for identifier quoting). It writes a 0600
-  temporary file and atomically replaces the destination, returning
+  options; `sql` accepts `.table`, `.quote`, and `.dialect` (`sqlite`/`mysql`/`mariadb`)).
+  SQL literals are dialect-aware: binary/`[]byte` values use hex literals, SQLite handles
+  embedded NUL text via `CAST(X'…' AS TEXT)`, and MySQL/MariaDB escape backslashes and
+  control characters or fall back to hex conversion. It writes a 0600 temporary file and
+  atomically replaces the destination, returning
   `map(.ok, .path, .format, .rows, .bytes, .truncated)`.
 - `auth::seal_text(plaintext, password[, iterations])` and `auth::open_text(envelope, password)`
   provide password-based PBKDF2-HMAC-SHA256 + AES-256-GCM authenticated text encryption for
@@ -8905,8 +8912,10 @@ uses the theme's `focused` style, while unfocused selection uses `selected`.
 - `key`: keyboard input. `key` names non-printable keys (`left`, `enter`,
   `tab`, `esc`/`escape`, `ctrl_c`, `page_up`, function keys, etc.); printable
   input arrives with `key: "char"` and `ch`. Boolean `shift`, `alt`, and `ctrl`
-  report modifiers. Test `ev["key"] == "char"` before reading `ev["ch"]` when
-  you want literal letters.
+  report modifiers. ESC-prefixed printable ASCII bytes, including digits and
+  punctuation (for example `ESC 2` for Alt+2), are delivered as `char` with
+  `alt: true`. Test `ev["key"] == "char"` before reading `ev["ch"]` when you
+  want literal letters.
 - `mouse`: `action` is `press`, `release`, `move`, `wheel_up`, or `wheel_down`;
   `button` is 1 (left), 2 (middle), or 3 (right); `row`/`col` are 1-based.
   Press events carry `click_count` (`2` means double-click).

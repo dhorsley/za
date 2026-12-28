@@ -431,6 +431,24 @@ func TestDbQueryPageServerSidePaging(t *testing.T) {
 	if _, err := stdlib["db_query_page"]("", 0, nil, dbh, "   ;  ", 1, 0); err == nil {
 		t.Fatal("db_query_page accepted empty query")
 	}
+	// Stable ordered paging and rejection of ambiguous bounded/multi-statement queries.
+	ordered := page("select id,name from items order by id desc", 3, 0, nil)
+	if got := ordered["rows"].([]any)[0].([]any)[0]; got != 7 && fmt.Sprint(got) != "7" {
+		t.Fatalf("ordered first page first id = %#v, want 7", got)
+	}
+	if _, err := stdlib["db_query_page"]("", 0, nil, dbh, "select id from items limit 5", 2, 0); err == nil || !strings.Contains(err.Error(), "LIMIT") {
+		t.Fatalf("db_query_page existing LIMIT error = %v", err)
+	}
+	if _, err := stdlib["db_query_page"]("", 0, nil, dbh, "select 'limit' as x from items", 1, 0); err != nil {
+		t.Fatalf("db_query_page rejected string literal containing limit: %v", err)
+	}
+	if _, err := stdlib["db_query_page"]("", 0, nil, dbh, "select 1; select 2", 1, 0); err == nil {
+		t.Fatal("db_query_page accepted multiple statements")
+	}
+	commentPage := page("select id from items order by id -- trailing comment", 2, 0, nil)
+	if asNum(commentPage["row_count"]) != 2 || asNum(commentPage["rows"].([]any)[0].([]any)[0]) != 1 {
+		t.Fatalf("paged query with trailing comment = %#v", commentPage)
+	}
 }
 
 func TestDbExportTSVAndSQLFormats(t *testing.T) {
@@ -489,5 +507,78 @@ func TestDbExportTSVAndSQLFormats(t *testing.T) {
 	}
 	if _, err := stdlib["db_export"]("", 0, nil, dbh, "select 1", sqlPath, map[string]any{"format": "sql", "table": " "}); err == nil {
 		t.Fatal("db_export accepted empty table")
+	}
+}
+
+func TestDbExportSQLDialectLiteralsAndRoundTrip(t *testing.T) {
+	if stdlib["db_export"] == nil {
+		buildStandardLib()
+	}
+	dir := t.TempDir()
+	dbpath := filepath.Join(dir, "lit.db")
+	handle, err := stdlib["db_open"]("", 0, nil, "sqlite", dbpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbh := handle.(*sql.DB)
+	defer dbh.Close()
+	if _, err := stdlib["db_exec"]("", 0, nil, dbh, "create table vals(id integer primary key, txt text, bin blob)"); err != nil {
+		t.Fatal(err)
+	}
+	txt := "O'Brien \\ path\nline\x00end café"
+	bin := []byte{0x00, 0x27, 0xFF, 0x5C, 0x0A}
+	if _, err := stdlib["db_exec"]("", 0, nil, dbh, "insert into vals(id,txt,bin) values(?,?,?)", map[string]any{"params": []any{1, txt, bin}}); err != nil {
+		t.Fatal(err)
+	}
+	sqlPath := filepath.Join(dir, "out.sql")
+	if _, err := stdlib["db_export"]("", 0, nil, dbh, "select id,txt,bin from vals order by id", sqlPath, map[string]any{"format": "sql", "table": "vals", "quote": "\"", "dialect": "sqlite"}); err != nil {
+		t.Fatalf("export sqlite sql: %v", err)
+	}
+	script, err := os.ReadFile(sqlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "CAST(X'") || !strings.Contains(string(script), "X'0027FF5C0A'") {
+		t.Fatalf("sqlite sql literals = %q", string(script))
+	}
+	// Re-import exported statements into a fresh database.
+	freshPath := filepath.Join(dir, "fresh.db")
+	freshHandle, err := stdlib["db_open"]("", 0, nil, "sqlite", freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := freshHandle.(*sql.DB)
+	defer fresh.Close()
+	if _, err := stdlib["db_exec"]("", 0, nil, fresh, "create table vals(id integer primary key, txt text, bin blob)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdlib["db_exec"]("", 0, nil, fresh, string(script)); err != nil {
+		t.Fatalf("re-import sqlite sql: %v", err)
+	}
+	var origTxtHex, origBinHex, newTxtHex, newBinHex string
+	if err := dbh.QueryRow("select hex(txt), hex(bin) from vals where id=1").Scan(&origTxtHex, &origBinHex); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.QueryRow("select hex(txt), hex(bin) from vals where id=1").Scan(&newTxtHex, &newBinHex); err != nil {
+		t.Fatal(err)
+	}
+	if origTxtHex != newTxtHex || origBinHex != newBinHex {
+		t.Fatalf("roundtrip mismatch: orig=(%s,%s) new=(%s,%s)", origTxtHex, origBinHex, newTxtHex, newBinHex)
+	}
+	// Dialect-specific literal encoder tests.
+	if got := dbExportSQLLiteral("a\\b'c\nd\x00e", "mysql"); got != "'a\\\\b''c\\nd\\0e'" {
+		t.Fatalf("mysql string literal = %q", got)
+	}
+	if got := dbExportSQLLiteral("bad\x01ctl", "mysql"); got != "CONVERT(X'6261640163746C' USING utf8mb4)" {
+		t.Fatalf("mysql control literal = %q", got)
+	}
+	if got := dbExportSQLLiteral([]byte{0x00, 0xAB}, "mysql"); got != "X'00AB'" {
+		t.Fatalf("mysql binary literal = %q", got)
+	}
+	if got := dbExportSQLLiteral("a\x00b", "sqlite"); !strings.HasPrefix(got, "CAST(X'") {
+		t.Fatalf("sqlite nul literal = %q", got)
+	}
+	if _, err := stdlib["db_export"]("", 0, nil, dbh, "select 1", sqlPath, map[string]any{"format": "sql", "dialect": "oracle"}); err == nil {
+		t.Fatal("db_export accepted invalid dialect")
 	}
 }

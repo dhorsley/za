@@ -7604,8 +7604,15 @@ func rtuiCompleteEscEnd(b []byte) int {
 			i++
 		}
 	}
-	if i < len(b) && b[i] >= 0x40 && b[i] <= 0x7e {
-		return i + 1
+	if i < len(b) {
+		// Meta/Alt + printable ASCII, including digits and punctuation
+		// emitted as ESC followed by one byte (for example ESC 1).
+		if i == 1 && b[i] >= 0x20 && b[i] <= 0x7e {
+			return i + 1
+		}
+		if b[i] >= 0x40 && b[i] <= 0x7e {
+			return i + 1
+		}
 	}
 	return -1
 }

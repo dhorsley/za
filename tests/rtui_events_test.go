@@ -57,6 +57,13 @@ func TestRTUIInputParser(t *testing.T) {
 			}
 		}
 	}
+	// Alt/Meta combined with digits and punctuation arrives as ESC + byte.
+	for _, seq := range []string{"\x1b1", "\x1b2", "\x1b\x3f"} {
+		ev, consumed, needMore := rtuiParseOneInput([]byte(seq), false)
+		if needMore || consumed != len(seq) || ev == nil || ev["type"] != "key" || ev["key"] != "char" || ev["ch"] != seq[1:] || ev["alt"] != true {
+			t.Fatalf("alt sequence %q: ev=%#v consumed=%d needMore=%v", seq, ev, consumed, needMore)
+		}
+	}
 	// Fragmented escape waits, then flushes to escape on grace expiry.
 	if ev, consumed, needMore := rtuiParseOneInput([]byte{0x1b}, false); ev != nil || consumed != 0 || !needMore {
 		t.Fatalf("partial ESC = %#v %d %v", ev, consumed, needMore)
