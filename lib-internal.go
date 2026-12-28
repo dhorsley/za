@@ -248,7 +248,9 @@ type stdCategoryAliasSpec struct {
 
 var stdCategoryAliasSpecs = []stdCategoryAliasSpec{
 	{category: "db", alias: "connect", target: "db_init"},
+	{category: "db", alias: "open", target: "db_open"},
 	{category: "db", alias: "query", target: "db_query"},
+	{category: "db", alias: "execute", target: "db_exec"},
 	{category: "db", alias: "close", target: "db_close"},
 	{category: "db", alias: "begin", target: "db_begin"},
 	{category: "db", alias: "commit", target: "db_commit"},

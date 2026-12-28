@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"reflect"
@@ -321,6 +322,59 @@ func TestCompletionAndContextHelpNamespaceCandidates(t *testing.T) {
 	}
 	if got := suggestFunction("rt::opne"); !strings.Contains(got, "rt::open") {
 		t.Fatalf("suggestFunction(rt::opne) = %q, want rt::open", got)
+	}
+}
+
+func TestAuthSealAndOpenText(t *testing.T) {
+	if stdlib["seal_text"] == nil || stdlib["open_text"] == nil {
+		buildStandardLib()
+	}
+	sealedVal, err := stdlib["seal_text"]("", 0, nil, "secret payload", "correct horse", 1000)
+	if err != nil {
+		t.Fatalf("seal_text: %v", err)
+	}
+	sealed := sealedVal.(string)
+	if strings.Contains(sealed, "secret payload") || strings.Contains(sealed, "correct horse") {
+		t.Fatalf("sealed envelope leaked plaintext/password: %s", sealed)
+	}
+	opened, err := stdlib["open_text"]("", 0, nil, sealed, "correct horse")
+	if err != nil || opened != "secret payload" {
+		t.Fatalf("open_text = %#v, %v", opened, err)
+	}
+	if _, err := stdlib["open_text"]("", 0, nil, sealed, "wrong password"); err == nil {
+		t.Fatal("open_text accepted wrong password")
+	}
+	sealed2Val, err := stdlib["seal_text"]("", 0, nil, "secret payload", "correct horse", 1000)
+	if err != nil {
+		t.Fatalf("second seal_text: %v", err)
+	}
+	if sealed2Val.(string) == sealed {
+		t.Fatal("seal_text did not randomize salt/nonce")
+	}
+	var env authSealedEnvelope
+	if err := json.Unmarshal([]byte(sealed), &env); err != nil {
+		t.Fatalf("sealed envelope JSON: %v", err)
+	}
+	env.Cipher.Ciphertext = "A" + env.Cipher.Ciphertext[1:]
+	tampered, _ := json.Marshal(env)
+	if _, err := stdlib["open_text"]("", 0, nil, string(tampered), "correct horse"); err == nil {
+		t.Fatal("open_text accepted tampered ciphertext")
+	}
+	env = authSealedEnvelope{}
+	_ = json.Unmarshal([]byte(sealed), &env)
+	env.KDF.Iterations++
+	tamperedHeader, _ := json.Marshal(env)
+	if _, err := stdlib["open_text"]("", 0, nil, string(tamperedHeader), "correct horse"); err == nil {
+		t.Fatal("open_text accepted tampered KDF header")
+	}
+	if _, err := stdlib["seal_text"]("", 0, nil, "x", "", 1000); err == nil {
+		t.Fatal("seal_text accepted empty password")
+	}
+	if _, err := stdlib["seal_text"]("", 0, nil, "x", "pw", -1); err == nil {
+		t.Fatal("seal_text accepted negative iterations")
+	}
+	if _, err := stdlib["open_text"]("", 0, nil, "not json", "pw"); err == nil {
+		t.Fatal("open_text accepted invalid envelope")
 	}
 }
 

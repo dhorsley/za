@@ -144,6 +144,13 @@ func TestRTUIInputTextAreaAndStatusBar(t *testing.T) {
 	if ev == nil || ev["type"] != "change" || !strings.Contains(ev["value"].(string), "P\nQ") {
 		t.Fatalf("text_area paste = %#v", ev)
 	}
+	taState, _ := rtuiSessionGetWidget(ta)
+	taWant, _ := taState["text"].(string)
+	fake.feedInput("\x01")
+	_, _ = rtuiSessionPoll(100)
+	if g, _ := rtuiSessionGetWidget(ta); g["selection_start"] != 0 || g["selection_text"] != taWant {
+		t.Fatalf("text_area selection introspection = %#v (want %q)", g, taWant)
+	}
 	if err := rtuiSessionRender(); err != nil {
 		t.Fatal(err)
 	}
@@ -1632,6 +1639,9 @@ func TestRTUIInputUndoClipboardMaskAndDrag(t *testing.T) {
 	}
 	fake.feedInput("\x01")
 	_, _ = rtuiSessionPoll(100)
+	if g, _ := rtuiSessionGetWidget(in); g["selection_start"] != 0 || g["selection_text"] != "abcd" {
+		t.Fatalf("input selection introspection = %#v", g)
+	}
 	fake.feedInput("\x03")
 	_, _ = rtuiSessionPoll(100)
 	if clip, err := rtuiSessionClipboardGet(); err != nil || clip != "abcd" {
@@ -1659,6 +1669,21 @@ func TestRTUIInputUndoClipboardMaskAndDrag(t *testing.T) {
 	out := strings.Join(fake.writes, "")
 	if strings.Contains(out, "secret") || !strings.Contains(out, "•") {
 		t.Fatalf("masked input rendered = %q", out)
+	}
+	fake.feedInput("\x01")
+	_, _ = rtuiSessionPoll(100)
+	if g, _ := rtuiSessionGetWidget(in); g["selection_text"] != "" {
+		t.Fatalf("masked input exposed selection_text: %#v", g["selection_text"])
+	}
+	fake.feedInput("\x03")
+	_, _ = rtuiSessionPoll(100)
+	if clip, _ := rtuiSessionClipboardGet(); clip == "secret" {
+		t.Fatalf("masked input leaked plaintext to clipboard: %q", clip)
+	}
+	fake.feedInput("\x18")
+	_, _ = rtuiSessionPoll(100)
+	if g, _ := rtuiSessionGetWidget(in); fmt.Sprint(g["text"]) != "secret" {
+		t.Fatalf("masked input cut changed text: %#v", g["text"])
 	}
 
 	if err := rtuiSessionSetWidget(in, map[string]any{"text": "hello", "masked": false}); err != nil {
@@ -1732,6 +1757,108 @@ func TestRTUITableScrollColumnsMultiSelectAndCopy(t *testing.T) {
 	}
 	if clip, _ := rtuiSessionClipboardGet(); !strings.Contains(clip, "one\ttwo\tthree") {
 		t.Fatalf("table clipboard = %q", clip)
+	}
+}
+
+func TestRTUIFileSelectorMouseWheel(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(32, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	dir := t.TempDir()
+	for _, name := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, _ := rtuiSessionCreateWidget("file_selector")
+	if err := rtuiSessionSetWidget(fs, map[string]any{
+		"x": 2, "y": 2, "width": 16, "height": 4, "path": dir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, fs)
+	if ok, err := rtuiSessionFocus(fs); err != nil || !ok {
+		t.Fatalf("focus file selector: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[<65;3;3M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["widget"] != fs || ev["index"] != 3 {
+		t.Fatalf("file selector wheel down = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<64;3;3M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["widget"] != fs || ev["index"] != 0 {
+		t.Fatalf("file selector wheel up = %#v, %v", ev, err)
+	}
+	for i := 0; i < 4; i++ {
+		fake.feedInput("\x1b[<65;3;3M")
+		_, err = rtuiSessionPoll(100)
+		if err != nil {
+			t.Fatalf("file selector wheel repeat %d: %v", i, err)
+		}
+	}
+	if g, _ := rtuiSessionGetWidget(fs); g["selected"] != 8 {
+		t.Fatalf("file selector wheel clamped selection = %#v", g["selected"])
+	}
+}
+
+func TestRTUITableHScrollClipAndEllipsis(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	left, _ := rtuiSessionCreateWidget("label")
+	if err := rtuiSessionSetWidget(left, map[string]any{
+		"x": 1, "y": 2, "width": 8, "height": 1, "text": "LEFTROW2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, left)
+	table, _ := rtuiSessionCreateWidget("table")
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 10, "y": 1, "width": 6, "height": 4,
+		"headers": []any{"H"}, "rows": []any{[]any{"ABCDEFGHIJKLMNOP"}},
+		"column_widths": []any{16}, "hscroll": true, "scroll_x": 8,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, table)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	lg, _ := rtuiSessionGetWidget(left)
+	lx, _ := lg["allocated_x"].(int)
+	ly, _ := lg["allocated_y"].(int)
+	expectedLeft := []rune("LEFTROW2")
+	for i, want := range expectedLeft {
+		cell := rtuiDesiredTestCell(lx-1+i, ly-1)
+		if cell.glyph != string(want) {
+			t.Fatalf("left panel cell %d after hscroll = %q, want %q", i, cell.glyph, string(want))
+		}
+	}
+	tg, _ := rtuiSessionGetWidget(table)
+	tx, _ := tg["allocated_x"].(int)
+	ty, _ := tg["allocated_y"].(int)
+	if sx, _ := tg["scroll_x"].(int); sx != 8 {
+		t.Fatalf("table scroll_x = %d, want 8", sx)
+	}
+	expectedVisible := []rune("IJKLMN")
+	for i, want := range expectedVisible {
+		cell := rtuiDesiredTestCell(tx-1+i, ty)
+		if cell.glyph != string(want) {
+			t.Fatalf("scrolled hscroll cell %d = %q, want %q", i, cell.glyph, string(want))
+		}
 	}
 }
 
@@ -4363,4 +4490,62 @@ func TestRTUIANSIArtHelperFunctions(t *testing.T) {
 	if len(cpRow) != 1 || cpRow[0].(map[string]any)["glyph"] != "█" || cpRow[0].(map[string]any)["fg"] != int(rtuiColorIndexed(1)) {
 		t.Fatalf("rt::ansi_art_file CP437 result = %#v", ret)
 	}
+}
+
+func TestRTUIMenuActivateOnSelect(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 8)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	menu, _ := rtuiSessionCreateWidget("menu")
+	if err := rtuiSessionSetWidget(menu, map[string]any{
+		"x": 1, "y": 1, "width": 18, "height": 3, "activate_on_select": true,
+		"items": []any{
+			map[string]any{"label": "Alpha", "command": "alpha"},
+			map[string]any{"label": "Beta", "command": "beta"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, menu)
+	if ok, err := rtuiSessionFocus(menu); err != nil || !ok {
+		t.Fatalf("focus menu: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(fake.writes, "")
+	if !strings.Contains(out, "Alpha") || strings.Contains(out, "map[") {
+		t.Fatalf("menu map item labels rendered = %q", out)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.writes = nil
+	fake.feedInput("\x1b[<35;2;2M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "mouse" {
+		t.Fatalf("menu hover move = %#v, %v", ev, err)
+	}
+	if got, _ := rtuiSessionGetWidget(menu); got["selected"] != 1 {
+		t.Fatalf("menu hover selected = %#v, want 1", got["selected"])
+	}
+	if !strings.Contains(strings.Join(fake.writes, ""), "› Beta") {
+		t.Fatalf("menu hover did not render selection on Beta: %q", strings.Join(fake.writes, ""))
+	}
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "hover_enter" || ev["widget"] != menu {
+		t.Fatalf("menu hover_enter = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;2;2M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "activate" || ev["widget"] != menu {
+		t.Fatalf("menu activate_on_select click = %#v, %v", ev, err)
+	}
+	if val, ok := ev["value"].(map[string]any); !ok || val["command"] != "beta" {
+		t.Fatalf("menu activate_on_select value = %#v", ev["value"])
+	}
+	fake.feedInput("\x1b[<0;2;2m")
+	_, _ = rtuiSessionPoll(100)
 }

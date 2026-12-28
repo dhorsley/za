@@ -208,6 +208,7 @@ type rtuiWidget struct {
 	scrollX            int
 	scrollMax          int
 	open               bool
+	activateOnSelect   bool
 	menuPath           []int
 	follow             bool
 	followSet          bool
@@ -1103,7 +1104,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		}
 		w.expand = b
 		w.expandSet = true
-	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating", "indeterminate", "tristate", "axes", "legend", "grid", "effect_loop", "show_seconds", "hour12", "range_select", "time_focused", "draggable", "droppable", "drag_ghost", "reduced_motion":
+	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating", "indeterminate", "tristate", "axes", "legend", "grid", "effect_loop", "show_seconds", "hour12", "range_select", "time_focused", "draggable", "droppable", "drag_ghost", "reduced_motion", "activate_on_select":
 		b, err := needBool()
 		if err != nil {
 			return err
@@ -1148,6 +1149,8 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.tileBreak = b
 		case "floating":
 			w.floating = b
+		case "activate_on_select":
+			w.activateOnSelect = b
 		case "indeterminate":
 			w.indeterminate = b
 			if b {
@@ -2420,7 +2423,7 @@ func rtuiPreferredWidth(w *rtuiWidget) int {
 	case "menu", "dropdown":
 		max := 0
 		for _, item := range w.items {
-			if width := rtuiLineDisplayWidth(fmt.Sprint(item)); width > max {
+			if width := rtuiLineDisplayWidth(rtuiMenuItemLabel(item)); width > max {
 				max = width
 			}
 		}
@@ -5738,7 +5741,14 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 		"detail":              w.detail,
 		"max_length":          w.maxLength,
 		"cursor":              w.inputCursor,
-		"scroll":              w.scroll,
+		"selection_start":     w.inputSelect,
+		"selection_text": func() string {
+			if w.masked || (w.kind != "input" && w.kind != "text_area") {
+				return ""
+			}
+			return rtuiInputSelectedText(w)
+		}(),
+		"scroll": w.scroll,
 		"scroll_x":            w.scrollX,
 		"open":                w.open,
 		"follow":              w.follow,
@@ -9353,11 +9363,7 @@ func (r *rtuiRenderer) drawTableRowWidget(w *rtuiWidget, theme *rtuiTheme, conte
 			break
 		}
 		cellWidth := width
-		if w.hscroll {
-			if x+cellWidth > right {
-				cellWidth = right - x
-			}
-		} else if x+cellWidth > right {
+		if !w.hscroll && x+cellWidth > right {
 			cellWidth = right - x
 		}
 		if cellWidth <= 0 {
@@ -9372,7 +9378,11 @@ func (r *rtuiRenderer) drawTableRowWidget(w *rtuiWidget, theme *rtuiTheme, conte
 			cellText = fmt.Sprint(tr.cells[i])
 		}
 		if w.ellipsis && cellWidth > 0 {
-			cellText = rtuiEllipsisText(cellText, cellWidth)
+			if !w.hscroll {
+				cellText = rtuiEllipsisText(cellText, cellWidth)
+			} else if rtuiLineDisplayWidth(cellText) > cellWidth {
+				cellText = rtuiEllipsisText(cellText, cellWidth)
+			}
 		}
 		cellStyle := rowStyle
 		if !selected && i < len(cellStyles) {
@@ -9380,19 +9390,41 @@ func (r *rtuiRenderer) drawTableRowWidget(w *rtuiWidget, theme *rtuiTheme, conte
 				cellStyle = theme.widgetStyle(w, role)
 			}
 		}
-		if w.tree && i == w.treeColumn {
-			prefix := tr.prefix
-			prefixStyle := cellStyle
-			if !selected && w.treeRole != "" && theme.hasStyleRole(w.treeRole) {
-				prefixStyle = theme.widgetStyle(w, w.treeRole)
+		clipLeft := x
+		if clipLeft < content.x {
+			clipLeft = content.x
+		}
+		clipRight := x + cellWidth
+		if clipRight > right {
+			clipRight = right
+		}
+		if clipRight > clipLeft {
+			clipW := clipRight - clipLeft
+			if w.tree && i == w.treeColumn {
+				prefix := tr.prefix
+				prefixStyle := cellStyle
+				if !selected && w.treeRole != "" && theme.hasStyleRole(w.treeRole) {
+					prefixStyle = theme.widgetStyle(w, w.treeRole)
+				}
+				r.putStyledTextClip(y, x, prefix, prefixStyle, clipLeft, y, clipW, 1)
+				prefixW := rtuiLineDisplayWidth(prefix)
+				if prefixW < cellWidth {
+					textCol := x + prefixW
+					textLeft := textCol
+					if textLeft < content.x {
+						textLeft = content.x
+					}
+					textRight := x + cellWidth
+					if textRight > right {
+						textRight = right
+					}
+					if textRight > textLeft {
+						r.putStyledTextClip(y, textCol, cellText, cellStyle, textLeft, y, textRight-textLeft, 1)
+					}
+				}
+			} else {
+				r.putStyledTextClip(y, x, cellText, cellStyle, clipLeft, y, clipW, 1)
 			}
-			r.putStyledTextClip(y, x, prefix, prefixStyle, x, y, cellWidth, 1)
-			prefixW := rtuiLineDisplayWidth(prefix)
-			if prefixW < cellWidth {
-				r.putStyledTextClip(y, x+prefixW, cellText, cellStyle, x+prefixW, y, cellWidth-prefixW, 1)
-			}
-		} else {
-			r.putStyledTextClip(y, x, cellText, cellStyle, x, y, cellWidth, 1)
 		}
 		x += width
 		if i < len(widths)-1 {

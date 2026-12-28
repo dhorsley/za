@@ -1239,6 +1239,9 @@ func (r *rtuiRenderer) drawListChoiceWidget(w *rtuiWidget, theme *rtuiTheme, cli
 	for row := 0; row < content.h && offset+row < len(w.items); row++ {
 		idx := offset + row
 		itemText := fmt.Sprint(w.items[idx])
+		if w.kind == "menu" || w.kind == "dropdown" {
+			itemText = rtuiMenuItemLabel(w.items[idx])
+		}
 		prefix := ""
 		selected := idx == w.selected
 		if w.kind == "radio_group" {
@@ -4479,6 +4482,14 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 			newHover := 0
 			if hit := s.widgetAtLocked(x, y); hit != nil && hit != s.root && hit.enabled && !hit.hidden {
 				newHover = hit.id
+				if hit.kind == "menu" {
+					if idx := rtuiMenuItemAt(s, hit, x, y); idx >= 0 && idx < len(hit.items) && rtuiMenuItemSelectable(hit.items[idx]) {
+						if idx != hit.selected {
+							hit.selected = idx
+							s.renderDirty = true
+						}
+					}
+				}
 			}
 			s.updateHoverLocked(newHover, x, y, true)
 		}
@@ -5346,12 +5357,18 @@ func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key
 		}
 		return ev, true
 	case "ctrl_c":
+		if w.masked {
+			return ev, true
+		}
 		if txt := rtuiInputSelectedText(w); txt != "" {
 			s.setClipboardLocked(txt)
 			return rtuiInputCursorEvent(w), true
 		}
 		return ev, true
 	case "ctrl_x":
+		if w.masked {
+			return ev, true
+		}
 		if txt := rtuiInputSelectedText(w); txt != "" {
 			s.setClipboardLocked(txt)
 			rtuiInputDeleteSelection(w)
@@ -5519,12 +5536,18 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 		}
 		return ev, true
 	case "ctrl_c":
+		if w.masked {
+			return ev, true
+		}
 		if txt := rtuiInputSelectedText(w); txt != "" {
 			s.setClipboardLocked(txt)
 			return rtuiInputCursorEvent(w), true
 		}
 		return ev, true
 	case "ctrl_x":
+		if w.masked {
+			return ev, true
+		}
 		if txt := rtuiInputSelectedText(w); txt != "" {
 			s.setClipboardLocked(txt)
 			rtuiInputDeleteSelection(w)
@@ -6354,6 +6377,67 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if action == "wheel_down" {
 			delta = 3
 		}
+		if hit.kind == "file_selector" {
+			if len(hit.items) == 0 {
+				rtuiFileSelectorRefresh(hit)
+			}
+			if len(hit.items) == 0 {
+				return ev, true
+			}
+			n := len(hit.items)
+			idx := hit.selected
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= n {
+				idx = n - 1
+			}
+			next := idx + delta
+			if next < 0 {
+				next = 0
+			}
+			if next >= n {
+				next = n - 1
+			}
+			if next != idx {
+				hit.selected = next
+				s.renderDirty = true
+				return map[string]any{
+					"type": "select", "widget": hit.id, "index": next, "selected": next,
+					"value": hit.items[next],
+				}, true
+			}
+			return ev, true
+		}
+		if hit.kind == "fuzzy_selector" || hit.kind == "command_palette" {
+			filtered := rtuiFuzzyFiltered(hit)
+			if len(filtered) == 0 {
+				return ev, true
+			}
+			idx := hit.selected
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= len(filtered) {
+				idx = len(filtered) - 1
+			}
+			next := idx + delta
+			if next < 0 {
+				next = 0
+			}
+			if next >= len(filtered) {
+				next = len(filtered) - 1
+			}
+			if next != idx {
+				hit.selected = next
+				s.renderDirty = true
+				return map[string]any{
+					"type": "select", "widget": hit.id, "index": next, "selected": next,
+					"value": filtered[next],
+				}, true
+			}
+			return ev, true
+		}
 		if hit.kind == "log_view" {
 			return s.handleLogScrollLocked(hit, delta, false)
 		}
@@ -6665,7 +6749,7 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if idx := rtuiMenuItemAt(s, hit, x, y); idx >= 0 {
 			hit.selected = idx
 			s.renderDirty = true
-			if rtuiMouseClickCount(ev) >= 2 {
+			if hit.activateOnSelect || rtuiMouseClickCount(ev) >= 2 {
 				return rtuiActivateEvent(hit), true
 			}
 			return rtuiSelectEvent(hit), true

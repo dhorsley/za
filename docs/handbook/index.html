@@ -2903,6 +2903,29 @@ try
         )
     )
 endtry</code></pre>
+<p>For explicit connections and modern result handling:</p>
+<ul>
+<li><code>db_open(engine, dsn[, options])</code> opens
+<code>sqlite</code>/<code>sqlite3</code> or <code>mysql</code> directly
+without relying on <code>ZA_DB_*</code> environment variables. SQLite
+accepts <code>.read_only: true</code>, which pins one connection and
+enables <code>PRAGMA query_only = ON</code>.</li>
+<li><code>db_query(handle, sql, map(.format "grid", .limit 100))</code>
+returns
+<code>map(.columns, .types, .rows, .row_count, .truncated)</code>; the
+<code>rows</code> arrays preserve <code>nil</code> for SQL NULL and use
+typed scalar values where the driver provides them.</li>
+<li><code>db_exec(handle, sql[, options])</code> runs DML/DDL on a
+<code>*sql.DB</code> or <code>*sql.Tx</code>, accepts
+<code>.params</code> and the usual timeout options, and returns
+<code>map(.rows_affected, .last_insert_id)</code>.</li>
+<li><code>auth::seal_text(plaintext, password[, iterations])</code> and
+<code>auth::open_text(envelope, password)</code> provide password-based
+PBKDF2-HMAC-SHA256 + AES-256-GCM authenticated text encryption for
+per-user encrypted configuration or credential stores. The default
+iteration count is 600000; <code>seal_text</code> generates a fresh salt
+and nonce on every call.</li>
+</ul>
 <h3 id="yaml-and-configuration-operations">38.9 YAML and Configuration
 Operations</h3>
 <p>YAML operations are essential for managing configuration files in
@@ -4552,8 +4575,9 @@ library</a></p>
 inverse, inverse_big, mean, median, ones, rank, reshape, squeeze, stack,
 std, trace, variance, where, zeros</p>
 <h2 id="auth">auth</h2>
-<p><strong>Functions (4):</strong></p>
-<p>password_hash, password_verify, random_token, secure_compare</p>
+<p><strong>Functions (6):</strong></p>
+<p>open_text, password_hash, password_verify, random_token, seal_text,
+secure_compare</p>
 <h2 id="conversion">conversion</h2>
 <p><strong>Functions (49):</strong></p>
 <p>as_bigf, as_bigi, as_bool, as_float, as_float32, as_int, as_int16,
@@ -4573,8 +4597,9 @@ format_time, now, time_diff, time_dom, time_dow, time_hours,
 time_minutes, time_month, time_nanos, time_seconds, time_year,
 time_zone, time_zone_offset</p>
 <h2 id="db">db</h2>
-<p><strong>Functions (6):</strong></p>
-<p>db_begin, db_close, db_commit, db_init, db_query, db_rollback</p>
+<p><strong>Functions (8):</strong></p>
+<p>db_begin, db_close, db_commit, db_exec, db_init, db_open, db_query,
+db_rollback</p>
 <h2 id="error">error</h2>
 <p><strong>Functions (13):</strong></p>
 <p>error_call_chain, error_call_stack, error_default_handler,
@@ -9068,8 +9093,8 @@ Enter emits <code>submit</code> with
 <code>value</code>/<code>text</code>, while every edit emits
 <code>change</code> with <code>value</code>, <code>text</code>, and
 <code>cursor</code>. <code>max_length</code> limits length;
-<code>masked: true</code> hides display without hiding event
-values.</li>
+<code>masked: true</code> hides display without hiding event values, and
+disables clipboard copy/cut for the masked input.</li>
 <li><code>checkbox</code> toggles on Enter, Space, or click. With
 <code>tristate: true</code>, it cycles unchecked → checked → mixed
 (<code>indeterminate: true</code>); <code>change</code> events include
@@ -9136,7 +9161,10 @@ with <code>column</code>, <code>width</code>, and <code>widths</code>;
 Escape restores the prior widths and sets <code>cancelled: true</code>.
 Non-<code>hscroll</code> tables grow into unused width first, while
 <code>hscroll: true</code> enables horizontal scrolling and independent
-column resizing.</li>
+column resizing. Horizontal scrolling clips cells to the table content
+rectangle; cells in a scrollable table are ellipsized only when they
+exceed their column width, not merely because the column extends past
+the current viewport edge.</li>
 <li><code>.tree: true</code> treats rows with <code>children</code> as
 expandable nodes. Branch prefixes use <code>tree_column</code> and
 <code>tree_role</code>; Left/Right/Enter/Space or clicking a prefix
@@ -9156,8 +9184,9 @@ single-column choices with <code>items</code> and <code>selected</code>
 <code>path</code>; Enter on a directory updates <code>path</code> and
 emits <code>navigate</code>, while Enter on a file emits
 <code>activate</code> with its full path. Typed characters jump to
-matching names. With <code>draggable: true</code>, file rows carry their
-full path in drag payloads.</li>
+matching names, and the mouse wheel moves the selection through the
+list. With <code>draggable: true</code>, file rows carry their full path
+in drag payloads.</li>
 <li><code>fuzzy_selector</code> is an editable type-to-filter list:
 <code>text</code> is the query, Up/Down chooses a filtered item, and
 Enter emits <code>activate</code> with the chosen value.
@@ -10492,6 +10521,13 @@ length and clears selection.</td>
 text/events.</td>
 </tr>
 <tr>
+<td><code>activate_on_select</code></td>
+<td>bool / <code>false</code></td>
+<td>For <code>menu</code>: a single mouse click on an item emits
+<code>activate</code> immediately instead of waiting for a double-click.
+Keyboard activation is unchanged.</td>
+</tr>
+<tr>
 <td><code>open</code></td>
 <td>bool / <code>false</code></td>
 <td>Whether dropdown/menubar popup is open.</td>
@@ -11088,12 +11124,16 @@ events.</li>
 <code>max_length</code>, <code>cursor</code>,
 <code>masked</code>/<code>password</code>. Grapheme-aware
 Left/Right/Home/End, Shift+arrow selection, Ctrl-A select all,
-Backspace/Delete, Undo/Redo (Ctrl-Z/Ctrl-Y), copy/cut/paste
-(Ctrl-C/X/V), mouse click/drag selection, double-click word selection.
-Enter emits <code>submit</code>; edits emit <code>change</code>
+Backspace/Delete, Undo/Redo (Ctrl-Z/Ctrl-Y), copy/cut/paste (Ctrl-C/X/V;
+copy/cut disabled when masked), mouse click/drag selection, double-click
+word selection. Enter emits <code>submit</code>; edits emit
+<code>change</code>
 (<code>value</code>/<code>text</code>/<code>cursor</code>); cursor moves
 emit <code>cursor</code> (with <code>selection_start</code>); paste
-input uses bracketed paste when available.</li>
+input uses bracketed paste when available. <code>rt::get()</code>
+exposes <code>selection_start</code> and <code>selection_text</code> for
+selection-aware actions (masked inputs return <code>""</code> for
+<code>selection_text</code>).</li>
 <li><strong><code>text_area</code></strong> (aliases
 <code>textarea</code>, <code>multiline</code>) — Multiline editor with
 the same grapheme/selection/undo/clipboard behavior, plus Enter inserts
@@ -11143,7 +11183,9 @@ glyphs). Wraps in a scroll viewport.</li>
 <code>value</code>/<code>command</code>, <code>enabled</code>,
 <code>checked</code>, <code>separator</code>). Focusable; arrow/
 Home/End/Page navigation changes <code>selected</code>, Enter/Space
-activates and emits <code>activate</code>, clicking selects/activates.
+activates and emits <code>activate</code>; pointer hover moves
+<code>selected</code> to enabled items, and clicking selects/activates
+(single-click activation with <code>activate_on_select: true</code>).
 Draws selection glyph and optional checkmarks/shortcuts.</li>
 <li><strong><code>dropdown</code></strong> — One-line collapsed selector
 showing selected item and <code>arrow_down</code> glyph;
@@ -11245,13 +11287,14 @@ underlying widgets do not show through.</li>
 <li><strong><code>file_selector</code></strong> (alias
 <code>file_picker</code>) — Directory browser using <code>path</code>.
 On creation/path change it lists <code>..</code>, directories (with
-trailing <code>/</code>), and files. Up/Down/Home/End/PageUp/PageDown
-and clicking select rows; Enter or double-click on directory navigates
-(emits <code>navigate</code> with updated <code>path</code>), on file
-emits <code>activate</code> with full path; typed characters jump to
-matching entries. When <code>draggable: true</code>, rows expose full
-file path as drag payload. <code>scroll</code> maintains visible
-selection when list exceeds height.</li>
+trailing <code>/</code>), and files. Up/Down/Home/End/PageUp/PageDown,
+mouse wheel, and clicking select rows; Enter or double-click on
+directory navigates (emits <code>navigate</code> with updated
+<code>path</code>), on file emits <code>activate</code> with full path;
+typed characters jump to matching entries. When
+<code>draggable: true</code>, rows expose full file path as drag
+payload. <code>scroll</code> maintains visible selection when list
+exceeds height.</li>
 <li><strong><code>fuzzy_selector</code></strong> (alias
 <code>fuzzy</code>) — Editable filter list: shows query line with
 <code>&gt;</code> prompt and filtered <code>items</code> below.
@@ -12054,6 +12097,14 @@ H.3/H.4), plus:</p>
 <tr>
 <td><code>allocated_width</code>, <code>allocated_height</code></td>
 <td>Computed cell dimensions</td>
+</tr>
+<tr>
+<td><code>selection_start</code>, <code>selection_text</code></td>
+<td>For <code>input</code>/<code>text_area</code>: selection anchor rune
+index (<code>-1</code> when none) and currently selected substring.
+Masked inputs always return <code>""</code> for
+<code>selection_text</code> while <code>selection_start</code> remains
+available.</td>
 </tr>
 <tr>
 <td><code>datetime</code>, <code>hex</code>, <code>time_part</code>,

@@ -1,0 +1,2689 @@
+#!/usr/bin/env za
+# RTUI example: zasql — encrypted per-user SQLite connection manager and query client.
+#
+# Run:
+#   ./za eg/rt/zasql/zasql
+#
+# Connections are configured inside the application and stored in an encrypted
+# per-user vault at ~/.zasql/vault.json (or %APPDATA%\za\zasql\vault.json on
+# Windows). XDG_CONFIG_HOME is intentionally not used.
+
+def zs_add(parent, kind, opts)
+    handle = rt::create(kind)
+    rt::set(handle, opts)
+    rt::add(parent, handle)
+    return handle
+end
+
+def zs_trim(s)
+    return trim(s, 0, " \t\r\n")
+end
+
+def zs_clamp_int(v, lo, hi)
+    on v < lo do return lo
+    on v > hi do return hi
+    return v
+end
+
+def zs_vault_dir_path()
+    if os() == "windows"
+        base = get_env("APPDATA")
+        if base == ""
+            home = get_env("USERPROFILE")
+            on home == "" do return ""
+            base = home + "\\AppData\\Roaming"
+        endif
+        return base + "\\za\\zasql"
+    endif
+    home = get_env("HOME")
+    on home == "" do return ""
+    on home.has_end("/") do return home + ".zasql"
+    return home + "/.zasql"
+end
+
+def zs_vault_file_path()
+    d = zs_vault_dir_path()
+    on d == "" do return ""
+    on os() == "windows" do return d + "\\vault.json"
+    return d + "/vault.json"
+end
+
+def zs_read_text(path)
+    return $in path
+end
+
+def zs_write_vault_text(sealed)
+    on vault_file == "" do return map(.ok false, .error "vault path unavailable")
+    dir = vault_dir
+    tmp = vault_file + ".tmp"
+    try
+        if not is_dir(dir)
+            mkdir_p(dir, "700")
+        endif
+        try chmod(dir, "700") catch err endtry
+        ok = file::write(tmp, sealed, "600")
+        if not ok
+            return map(.ok false, .error "could not write temporary vault")
+        endif
+        try chmod(tmp, "600") catch err endtry
+        renamed = false
+        try
+            renamed = rename(tmp, vault_file)
+        catch err
+            renamed = false
+        endtry
+        if not renamed
+            try
+                on is_file(vault_file) do delete(vault_file)
+            catch err
+            endtry
+            try
+                renamed = rename(tmp, vault_file)
+            catch err
+                renamed = false
+            endtry
+        endif
+        if not renamed
+            try delete(tmp) catch err endtry
+            return map(.ok false, .error "could not replace vault file")
+        endif
+        return map(.ok true, .error "")
+    catch err
+        write_err = err.as_string
+        try delete(tmp) catch e2 endtry
+    endtry
+    return map(.ok false, .error write_err)
+end
+
+def zs_parse_connections_plain(text)
+    t = zs_trim(text)
+    if t.len < 2 or t[0] != "{" or t[t.len - 1] != "}"
+        throw "invalid vault payload"
+    endif
+    data = json_decode(t)
+    on not (data is map) do throw "invalid vault payload"
+    on not key(ref data, "connections") do throw "vault missing connections"
+    raw = data["connections"]
+    on not (raw is array) do throw "vault connections must be an array"
+    out = []
+    for i = 0 to raw.len - 1
+        c = raw[i]
+        on not (c is map) do throw "invalid connection entry"
+        if not key(ref c, "name") or not key(ref c, "engine") or not key(ref c, "options")
+            throw "invalid connection entry"
+        endif
+        if not (c["options"] is map) or not key(c["options"], "path")
+            throw "invalid sqlite connection entry"
+        endif
+        c["read_only"] = key(ref c, "read_only") ? c["read_only"] : false
+        out = out.append(c)
+    endfor
+    return out
+end
+
+def zs_save_connections(new_conns)
+    try
+        payload = json_encode(map(.version 1, .connections new_conns))
+        sealed = auth::seal_text(payload, master_password)
+        return zs_write_vault_text(sealed)
+    catch err
+        return map(.ok false, .error err.as_string)
+    endtry
+end
+
+def zs_normalize_path(raw)
+    p = zs_trim(raw)
+    on p == "" do return ""
+    if os() != "windows" and p.has_start("~/")
+        home = get_env("HOME")
+        on home != "" do p = home + p[1:]
+    endif
+    return $pa p
+end
+
+def zs_quote_ident(name)
+    return "\"" + name.replace("\"", "\"\"") + "\""
+end
+
+def zs_cell_text(v)
+    t = type(v)
+    on t == "nil" do return "NULL"
+    on t == "bool" do return v ? "true" : "false"
+    return v.as_string
+end
+
+def zs_detail_value(v)
+    on type(v) == "nil" do return "NULL"
+    on type(v) == "bool" do return v ? "true" : "false"
+    s = v.as_string
+    st = zs_trim(s)
+    if st.len >= 2
+        if (st[0] == "{" and st[st.len - 1] == "}") or (st[0] == "[" and st[st.len - 1] == "]")
+            try
+                f = json_format(st)
+                on f != "" do return f
+            catch err
+            endtry
+        endif
+    endif
+    return s
+end
+
+def zs_display_rows(rows)
+    out = []
+    for i = 0 to rows.len - 1
+        vals = rows[i]
+        cells = []
+        styles = []
+        for j = 0 to vals.len - 1
+            v = vals[j]
+            if type(v) == "nil"
+                cells = cells.append("NULL")
+                styles = styles.append("muted")
+            else
+                cells = cells.append(zs_cell_text(v))
+                styles = styles.append("")
+            endif
+        endfor
+        out = out.append(map(.cells cells, .cell_styles styles))
+    endfor
+    return out
+end
+
+def zs_ws_detail()
+    return connected_name + " • sqlite • " + (workspace_read_only ? "RO" : "RW")
+end
+
+def zs_ws_status(text, detail)
+    rt::set(workspace_status, map(.text text, .detail detail))
+end
+
+def zs_ws_update_header()
+    ro = workspace_read_only ? "Read-only" : "Read/write"
+    rt::set(workspace_panel, map(.title "zasql — " + connected_name + " [" + (workspace_read_only ? "RO" : "RW") + "]"))
+    rt::set(workspace_header, map(.text connected_name + "  ·  sqlite  ·  " + connected_path + "  ·  " + ro))
+end
+
+def zs_connection_rows()
+    rows = []
+    for i = 0 to connections.len - 1
+        c = connections[i]
+        path = ""
+        if c["options"] is map and key(c["options"], "path")
+            path = c["options"]["path"].as_string
+        endif
+        ro = c["read_only"] == true
+        rows = rows.append([c["name"].as_string, c["engine"].as_string, path, ro ? "Read-only" : "Read/write"])
+    endfor
+    return rows
+end
+
+def zs_refresh_manager()
+    rows = zs_connection_rows()
+    if rows.len == 0
+        @manager_selected = -1
+    else
+        on manager_selected < 0 do @manager_selected = 0
+        on manager_selected >= rows.len do @manager_selected = rows.len - 1
+    endif
+    sel = manager_selected >= 0 ? manager_selected : 0
+    rt::set(conn_table, map(
+        .headers ["Name", "Engine", "Target", "Mode"],
+        .rows rows,
+        .selected sel,
+        .scroll 0,
+        .scroll_x 0
+    ))
+    rt::set(manager_header, map(.text "Encrypted connection vault  ·  " + rows.len.as_string + " saved connection(s)  ·  " + vault_file))
+    rt::set(manager_status, map(.text "Enter connect  ·  n new  ·  e edit  ·  d delete  ·  Ctrl-L lock  ·  F1 help  ·  Ctrl-Q quit"))
+    zs_refresh_menu()
+end
+
+def zs_manager_status(msg)
+    rt::set(manager_status, map(.text msg))
+end
+
+def zs_hide_all_modals()
+    rt::set(conn_editor_modal, map(.hidden true))
+    rt::set(file_picker_modal, map(.hidden true))
+    rt::set(confirm_modal, map(.hidden true))
+    rt::set(viewer_modal, map(.hidden true))
+    rt::set(history_modal, map(.hidden true))
+    rt::set(export_modal, map(.hidden true))
+    rt::set(change_pw_modal, map(.hidden true))
+    rt::set(context_modal, map(.hidden true))
+    rt::set(context_backdrop, map(.hidden true))
+end
+
+def zs_menu_items()
+    in_manager = app_mode == "manager"
+    in_workspace = app_mode == "workspace"
+    has_conn = connections.len > 0 and manager_selected >= 0 and manager_selected < connections.len
+    return [
+        map(
+            .label "&File",
+            .items [
+                map(.label "&New Connection", .command "new", .shortcut "n", .enabled in_manager),
+                map(.label "&Connect", .command "connect", .shortcut "Enter", .enabled in_manager and has_conn),
+                map(.label "&Edit Connection", .command "edit", .shortcut "e", .enabled in_manager and has_conn),
+                map(.label "&Delete Connection", .command "delete", .enabled in_manager and has_conn),
+                map(.separator true),
+                map(.label "&Disconnect", .command "disconnect", .shortcut "Ctrl-O", .enabled in_workspace),
+                map(.label "&Lock Vault", .command "lock", .shortcut "Ctrl-L", .enabled in_manager or in_workspace),
+                map(.label "Change Vault &Password", .command "change_password", .enabled in_manager or in_workspace),
+                map(.separator true),
+                map(.label "&Quit", .command "quit", .shortcut "Ctrl-Q")
+            ]
+        ),
+        map(
+            .label "&Query",
+            .items [
+                map(.label "Execute &All", .command "run", .shortcut "Ctrl-S/F5", .enabled in_workspace and not query_running),
+                map(.label "Execute &Selected", .command "run_selection", .shortcut "F6", .enabled in_workspace and not query_running),
+                map(.label "&Preview Selected Table", .command "preview_table", .shortcut "Ctrl-P", .enabled in_workspace and not query_running and schema_selected_text != ""),
+                map(.label "&Cancel", .command "cancel", .shortcut "Esc", .enabled in_workspace and query_running),
+                map(.label "&History", .command "history", .shortcut "F2", .enabled in_workspace),
+                map(.label "&Export Results", .command "export", .shortcut "F3", .enabled in_workspace and result_columns.len > 0),
+                map(.label "Re&fresh Schema", .command "refresh_schema", .shortcut "F4", .enabled in_workspace),
+                map(.label "&Clear Editor", .command "clear_editor", .enabled in_workspace)
+            ]
+        ),
+        map(
+            .label "&Help",
+            .items [
+                map(.label "&Keyboard Help", .command "help", .shortcut "F1"),
+                map(.label "&About / Vault Info", .command "about")
+            ]
+        )
+    ]
+end
+
+def zs_refresh_menu()
+    on menubar == 0 do return
+    try
+        state = rt::get(menubar)
+        on state["open"] == true do return
+    catch err
+    endtry
+    rt::set(menubar, map(.items zs_menu_items()))
+end
+
+def zs_show_about()
+    lines = [
+        "zasql — encrypted per-user SQLite client",
+        "",
+        "Vault: " + vault_file,
+        "Engine: sqlite (connections are configured in-app)",
+        "",
+        "Encryption:",
+        "  PBKDF2-HMAC-SHA256 (600,000 iterations)",
+        "  AES-256-GCM with fresh salt and nonce per save",
+        "  Vault file mode 0600, directory mode 0700",
+        "  Master password is never written to disk",
+        "",
+        "No recovery is possible if the master password is lost.",
+        "Use File -> Change Vault Password or --change-password to rotate it."
+    ]
+    text = ""
+    for i = 0 to lines.len - 1
+        text += lines[i] + "\n"
+    endfor
+    zs_open_viewer("About zasql", lines, text)
+end
+
+def zs_show_change_password(cli_mode)
+    if not is_file(vault_file)
+        if cli_mode
+            return
+        endif
+        zs_open_viewer("Change Vault Password", ["No vault exists. Run zasql to create one first."], "")
+        return
+    endif
+    zs_hide_all_modals()
+    @change_cli_mode = cli_mode
+    rt::set(change_pw_modal, map(.hidden false))
+    rt::set(cp_current_input, map(.text ""))
+    rt::set(cp_new_input, map(.text ""))
+    rt::set(cp_confirm_input, map(.text ""))
+    rt::set(cp_error, map(.text ""))
+    @active_modal = "change_password"
+    zs_layout_ui()
+    rt::focus(cp_current_input)
+end
+
+def zs_clear_change_password_inputs()
+    rt::set(cp_current_input, map(.text ""))
+    rt::set(cp_new_input, map(.text ""))
+    rt::set(cp_confirm_input, map(.text ""))
+end
+
+def zs_submit_change_password()
+    current = rt::get(cp_current_input)["text"].as_string
+    newpw = rt::get(cp_new_input)["text"].as_string
+    confirmpw = rt::get(cp_confirm_input)["text"].as_string
+    if current == ""
+        rt::set(cp_error, map(.text "Current password is required."))
+        rt::focus(cp_current_input)
+        return
+    endif
+    if newpw.len < 6
+        rt::set(cp_error, map(.text "New password must be at least 6 characters."))
+        rt::focus(cp_new_input)
+        return
+    endif
+    if newpw != confirmpw
+        rt::set(cp_error, map(.text "New passwords do not match."))
+        rt::set(cp_confirm_input, map(.text ""))
+        rt::focus(cp_confirm_input)
+        return
+    endif
+    read_ok = true
+    content = ""
+    try
+        content = zs_read_text(vault_file)
+    catch err
+        read_ok = false
+    endtry
+    if not read_ok
+        rt::set(cp_error, map(.text "Could not read vault."))
+        return
+    endif
+    open_ok = true
+    plain = ""
+    try
+        plain = auth::open_text(content, current)
+    catch err
+        open_ok = false
+    endtry
+    if not open_ok
+        rt::set(cp_error, map(.text "Current password is incorrect."))
+        rt::set(cp_current_input, map(.text ""))
+        rt::focus(cp_current_input)
+        return
+    endif
+    # Validate payload before changing password.
+    parsed_ok = true
+    try
+        parsed = zs_parse_connections_plain(plain)
+    catch err
+        parsed_ok = false
+    endtry
+    if not parsed_ok
+        rt::set(cp_error, map(.text "Vault payload is invalid; refusing to re-encrypt."))
+        return
+    endif
+    seal_ok = true
+    sealed = ""
+    try
+        sealed = auth::seal_text(plain, newpw)
+    catch err
+        seal_ok = false
+    endtry
+    if not seal_ok
+        rt::set(cp_error, map(.text "Re-encryption failed."))
+        return
+    endif
+    verify_ok = true
+    try
+        check = auth::open_text(sealed, newpw)
+        on check != plain do verify_ok = false
+    catch err
+        verify_ok = false
+    endtry
+    if not verify_ok
+        rt::set(cp_error, map(.text "Encrypted vault verification failed; vault unchanged."))
+        return
+    endif
+    res = zs_write_vault_text(sealed)
+    if not res["ok"]
+        rt::set(cp_error, map(.text "Could not save vault: " + res["error"].as_string))
+        return
+    endif
+    zs_clear_change_password_inputs()
+    zs_hide_all_modals()
+    @active_modal = ""
+    if change_cli_mode
+        @cli_change_done = true
+        return
+    endif
+    @master_password = newpw
+    if app_mode == "manager"
+        zs_manager_status("Vault password changed.")
+        rt::focus(conn_table)
+    else if app_mode == "workspace"
+        zs_ws_status("Vault password changed.", zs_ws_detail())
+        rt::focus(sql_editor)
+    else
+        rt::focus(master_input)
+    endif
+    zs_refresh_menu()
+end
+
+def zs_run_menu_command(cmd)
+    if cmd == "new"
+        on app_mode == "manager" do zs_open_connection_editor(-1)
+    else if cmd == "connect"
+        on app_mode == "manager" do zs_connect_selected()
+    else if cmd == "edit"
+        on app_mode == "manager" do zs_open_connection_editor(manager_selected)
+    else if cmd == "delete"
+        on app_mode == "manager" do zs_request_delete_connection()
+    else if cmd == "change_password"
+        on app_mode == "manager" or app_mode == "workspace" do zs_show_change_password(false)
+    else if cmd == "run"
+        on app_mode == "workspace" do zs_execute_current_query()
+    else if cmd == "run_selection"
+        on app_mode == "workspace" do zs_execute_selection()
+    else if cmd == "preview_table"
+        on app_mode == "workspace" do zs_preview_selected_table()
+    else if cmd == "history"
+        on app_mode == "workspace" do zs_open_history()
+    else if cmd == "export"
+        on app_mode == "workspace" do zs_open_export_modal()
+    else if cmd == "refresh_schema"
+        on app_mode == "workspace" do zs_load_schema()
+    else if cmd == "clear_editor"
+        if app_mode == "workspace"
+            rt::set(sql_editor, map(.text ""))
+            rt::focus(sql_editor)
+            zs_ws_status("Editor cleared.", zs_ws_detail())
+        endif
+    else if cmd == "help"
+        zs_show_help()
+    else if cmd == "about"
+        zs_show_about()
+    endif
+    zs_refresh_menu()
+end
+
+def zs_layout_ui()
+    sz = rt::size()
+    cols = sz[0].as_int
+    rows = sz[1].as_int
+    fw = cols - 2
+    on fw < 50 do fw = 50
+    fh = rows - 2
+    on fh < 18 do fh = 18
+    rt::set(menubar, map(.x 2, .y 1, .width fw, .height 1))
+    rt::set(manager_panel, map(.x 2, .y 2, .width fw, .height fh))
+    rt::set(workspace_panel, map(.x 2, .y 2, .width fw, .height fh))
+
+    uw = 58
+    on cols - 4 < uw do uw = cols - 4
+    on uw < 40 do uw = 40
+    uh = app_mode == "setup" ? 14 : 11
+    ux = (cols - uw) / 2 + 1
+    uy = (rows - uh) / 2 + 1
+    on ux < 1 do ux = 1
+    on uy < 1 do uy = 1
+    rt::set(unlock_panel, map(.x ux, .y uy, .width uw, .height uh))
+
+    mw = zs_clamp_int(cols - 4, 40, 58)
+    mh = zs_clamp_int(rows - 2, 8, 14)
+    mx = zs_clamp_int((cols - mw) / 2 + 1, 1, cols)
+    my = zs_clamp_int((rows - mh) / 2 + 1, 1, rows)
+    rt::set(conn_editor_modal, map(.x mx, .y my, .width mw, .height mh))
+
+    fw2 = zs_clamp_int(cols - 4, 40, 64)
+    fh2 = zs_clamp_int(rows - 2, 10, 22)
+    rt::set(file_picker_modal, map(.x zs_clamp_int((cols - fw2) / 2 + 1, 1, cols), .y zs_clamp_int((rows - fh2) / 2 + 1, 1, rows), .width fw2, .height fh2))
+
+    cw = zs_clamp_int(cols - 4, 40, 60)
+    ch = zs_clamp_int(rows - 2, 8, 9)
+    rt::set(confirm_modal, map(.x zs_clamp_int((cols - cw) / 2 + 1, 1, cols), .y zs_clamp_int((rows - ch) / 2 + 1, 1, rows), .width cw, .height ch))
+
+    vw = zs_clamp_int(cols - 4, 40, 78)
+    vh = zs_clamp_int(rows - 2, 10, 22)
+    rt::set(viewer_modal, map(.x zs_clamp_int((cols - vw) / 2 + 1, 1, cols), .y zs_clamp_int((rows - vh) / 2 + 1, 1, rows), .width vw, .height vh))
+
+    hw = zs_clamp_int(cols - 4, 40, 76)
+    hh = zs_clamp_int(rows - 2, 10, 20)
+    rt::set(history_modal, map(.x zs_clamp_int((cols - hw) / 2 + 1, 1, cols), .y zs_clamp_int((rows - hh) / 2 + 1, 1, rows), .width hw, .height hh))
+
+    ew = zs_clamp_int(cols - 4, 40, 62)
+    eh = zs_clamp_int(rows - 2, 8, 11)
+    rt::set(export_modal, map(.x zs_clamp_int((cols - ew) / 2 + 1, 1, cols), .y zs_clamp_int((rows - eh) / 2 + 1, 1, rows), .width ew, .height eh))
+
+    pw = zs_clamp_int(cols - 4, 40, 60)
+    ph = zs_clamp_int(rows - 2, 10, 14)
+    rt::set(change_pw_modal, map(.x zs_clamp_int((cols - pw) / 2 + 1, 1, cols), .y zs_clamp_int((rows - ph) / 2 + 1, 1, rows), .width pw, .height ph))
+end
+
+def zs_set_unlock_error(msg)
+    rt::set(unlock_error, map(.text msg))
+end
+
+def zs_show_vault_screen(is_setup)
+    zs_hide_all_modals()
+    @active_modal = ""
+    @app_mode = is_setup ? "setup" : "unlock"
+    rt::set(manager_panel, map(.hidden true))
+    rt::set(workspace_panel, map(.hidden true))
+    rt::set(unlock_panel, map(
+        .hidden false,
+        .title is_setup ? "zasql — Create master password" : "zasql — Unlock"
+    ))
+    rt::set(unlock_help, map(.text is_setup ? "Encrypt saved connections with a master password.\nNo recovery is possible if this password is lost." : "Enter the master password to unlock the encrypted connection vault."))
+    rt::set(vault_confirm_label, map(.hidden not is_setup))
+    rt::set(vault_confirm_input, map(.hidden not is_setup, .text ""))
+    rt::set(master_input, map(.text ""))
+    rt::set(reset_btn, map(.hidden is_setup))
+    rt::set(unlock_btn, map(.text is_setup ? "Create Vault" : "Unlock"))
+    zs_set_unlock_error("")
+    zs_layout_ui()
+    zs_refresh_menu()
+    rt::focus(master_input)
+end
+
+def zs_enter_manager()
+    zs_hide_all_modals()
+    @active_modal = ""
+    @app_mode = "manager"
+    rt::set(unlock_panel, map(.hidden true))
+    rt::set(workspace_panel, map(.hidden true))
+    rt::set(manager_panel, map(.hidden false))
+    zs_refresh_manager()
+    zs_layout_ui()
+    zs_refresh_menu()
+    rt::focus(conn_table)
+end
+
+def zs_attempt_vault_action()
+    pass = rt::get(master_input)["text"].as_string
+    if app_mode == "setup"
+        if pass.len < 6
+            zs_set_unlock_error("Master password must be at least 6 characters.")
+            rt::focus(master_input)
+            return
+        endif
+        cf = rt::get(vault_confirm_input)["text"].as_string
+        if pass != cf
+            zs_set_unlock_error("Passwords do not match.")
+            rt::set(vault_confirm_input, map(.text ""))
+            rt::focus(vault_confirm_input)
+            return
+        endif
+        payload = json_encode(map(.version 1, .connections []))
+        seal_ok = true
+        seal_err = ""
+        sealed = ""
+        try
+            sealed = auth::seal_text(payload, pass)
+        catch err
+            seal_ok = false
+            seal_err = err.as_string
+        endtry
+        if not seal_ok
+            zs_set_unlock_error("Encryption failed: " + seal_err)
+            return
+        endif
+        res = zs_write_vault_text(sealed)
+        if not res["ok"]
+            zs_set_unlock_error("Could not write vault: " + res["error"].as_string)
+            return
+        endif
+        @master_password = pass
+        @connections = []
+        @manager_selected = -1
+        zs_enter_manager()
+        zs_manager_status("Encrypted vault created at " + vault_file)
+        return
+    endif
+    if not is_file(vault_file)
+        zs_show_vault_screen(true)
+        return
+    endif
+    read_ok = true
+    read_err = ""
+    content = ""
+    try
+        content = zs_read_text(vault_file)
+    catch err
+        read_ok = false
+        read_err = err.as_string
+    endtry
+    if not read_ok
+        zs_set_unlock_error("Cannot read vault: " + read_err)
+        return
+    endif
+    unlock_ok = true
+    parsed = []
+    try
+        plain = auth::open_text(content, pass)
+        parsed = zs_parse_connections_plain(plain)
+    catch err
+        unlock_ok = false
+    endtry
+    if not unlock_ok
+        zs_set_unlock_error("Incorrect password or unreadable vault.")
+        rt::set(master_input, map(.text ""))
+        rt::focus(master_input)
+        return
+    endif
+    @master_password = pass
+    @connections = parsed
+    @manager_selected = parsed.len > 0 ? 0 : -1
+    zs_enter_manager()
+end
+
+def zs_request_reset_vault()
+    zs_show_confirm("reset_vault", 0, "Reset encrypted vault", "Delete the encrypted vault and all saved connections?\nThis cannot be undone.", "Reset Vault")
+end
+
+def zs_open_connection_editor(idx)
+    @editing_index = idx
+    name = ""
+    path = ""
+    ro = false
+    engine_idx = 0
+    title = "New Connection"
+    if idx >= 0 and idx < connections.len
+        c = connections[idx]
+        name = c["name"].as_string
+        path = c["options"]["path"].as_string
+        ro = c["read_only"] == true
+        title = "Edit Connection"
+    endif
+    zs_hide_all_modals()
+    rt::set(conn_editor_modal, map(.title title, .hidden false))
+    rt::set(conn_name_input, map(.text name))
+    rt::set(engine_dropdown, map(.items ["sqlite"], .selected engine_idx))
+    rt::set(conn_path_input, map(.text path))
+    rt::set(conn_readonly, map(.checked ro))
+    rt::set(conn_error, map(.text ""))
+    @active_modal = "conn_editor"
+    zs_layout_ui()
+    rt::focus(conn_name_input)
+end
+
+def zs_show_connection_editor_only()
+    rt::set(file_picker_modal, map(.hidden true))
+    rt::set(conn_editor_modal, map(.hidden false))
+    @active_modal = "conn_editor"
+    zs_layout_ui()
+    rt::focus(conn_path_input)
+end
+
+def zs_open_file_picker()
+    zs_hide_all_modals()
+    cur = zs_trim(rt::get(conn_path_input)["text"].as_string)
+    start = ""
+    if cur != ""
+        start = $pp cur
+    endif
+    if start == "" or not is_dir(start)
+        start = get_env("HOME")
+    endif
+    on start == "" or not is_dir(start) do start = "."
+    rt::set(file_selector, map(.path start))
+    rt::set(file_picker_hint, map(.text "Select SQLite database file  ·  " + start))
+    rt::set(file_picker_modal, map(.hidden false))
+    @active_modal = "file_picker"
+    zs_layout_ui()
+    rt::focus(file_selector)
+end
+
+def zs_save_connection_from_editor()
+    name = zs_trim(rt::get(conn_name_input)["text"].as_string)
+    raw_path = zs_trim(rt::get(conn_path_input)["text"].as_string)
+    ro = rt::get(conn_readonly)["checked"] == true
+    if name == ""
+        rt::set(conn_error, map(.text "Name is required."))
+        rt::focus(conn_name_input)
+        return
+    endif
+    for i = 0 to connections.len - 1
+        if i != editing_index and connections[i]["name"].as_string == name
+            rt::set(conn_error, map(.text "A connection with this name already exists."))
+            rt::focus(conn_name_input)
+            return
+        endif
+    endfor
+    if raw_path == ""
+        rt::set(conn_error, map(.text "SQLite database file path is required."))
+        rt::focus(conn_path_input)
+        return
+    endif
+    path = zs_normalize_path(raw_path)
+    if not is_file(path)
+        rt::set(conn_error, map(.text "SQLite file not found: " + path))
+        rt::focus(conn_path_input)
+        return
+    endif
+    engines = ["sqlite"]
+    sel = rt::get(engine_dropdown)["selected"].as_int
+    on sel < 0 or sel >= engines.len do sel = 0
+    engine = engines[sel]
+    cid = ""
+    if editing_index >= 0 and editing_index < connections.len
+        cid = connections[editing_index]["id"].as_string
+    endif
+    if cid == ""
+        cid = "conn_" + now().as_string + "_" + auth::random_token(6)
+    endif
+    entry = map(
+        .id cid,
+        .name name,
+        .engine engine,
+        .read_only ro,
+        .options map(.path path)
+    )
+    new_conns = []
+    placed = false
+    for i = 0 to connections.len - 1
+        if i == editing_index
+            new_conns = new_conns.append(entry)
+            placed = true
+        else
+            new_conns = new_conns.append(connections[i])
+        endif
+    endfor
+    on not placed do new_conns = new_conns.append(entry)
+    res = zs_save_connections(new_conns)
+    if not res["ok"]
+        rt::set(conn_error, map(.text "Could not save connection: " + res["error"].as_string))
+        return
+    endif
+    @connections = new_conns
+    @manager_selected = placed and editing_index >= 0 ? editing_index : new_conns.len - 1
+    zs_hide_all_modals()
+    @active_modal = ""
+    zs_refresh_manager()
+    zs_manager_status("Saved connection '" + name + "'.")
+    rt::focus(conn_table)
+end
+
+def zs_request_delete_connection()
+    if connections.len == 0 or manager_selected < 0 or manager_selected >= connections.len
+        zs_manager_status("Select a connection to delete.")
+        return
+    endif
+    c = connections[manager_selected]
+    zs_show_confirm("delete_connection", manager_selected, "Delete connection", "Delete saved connection '" + c["name"].as_string + "'?\nThe SQLite database file is not deleted.", "Delete")
+end
+
+def zs_show_confirm(action, arg, title, message, yes_text)
+    zs_hide_all_modals()
+    @confirm_action = action
+    @confirm_arg = arg
+    rt::set(confirm_modal, map(.title title, .hidden false))
+    rt::set(confirm_label, map(.text message))
+    rt::set(confirm_yes_btn, map(.text yes_text))
+    @active_modal = "confirm"
+    zs_layout_ui()
+    rt::focus(confirm_cancel_btn)
+end
+
+def zs_handle_confirm_yes()
+    action = confirm_action
+    arg = confirm_arg
+    zs_hide_all_modals()
+    @active_modal = ""
+    if action == "reset_vault"
+        try
+            on is_file(vault_file) do delete(vault_file)
+        catch err
+        endtry
+        try
+            on is_file(vault_file + ".tmp") do delete(vault_file + ".tmp")
+        catch err
+        endtry
+        @connections = []
+        @manager_selected = -1
+        @master_password = ""
+        zs_show_vault_screen(true)
+        zs_set_unlock_error("Vault reset. Create a new master password.")
+        return
+    endif
+    if action == "delete_connection"
+        idx = arg.as_int
+        if idx >= 0 and idx < connections.len
+            new_conns = []
+            for i = 0 to connections.len - 1
+                on i != idx do new_conns = new_conns.append(connections[i])
+            endfor
+            res = zs_save_connections(new_conns)
+            if res["ok"]
+                @connections = new_conns
+                on manager_selected >= new_conns.len do @manager_selected = new_conns.len - 1
+                zs_refresh_manager()
+                zs_manager_status("Connection deleted.")
+                rt::focus(conn_table)
+            else
+                zs_manager_status("Delete failed: " + res["error"].as_string)
+            endif
+        endif
+        return
+    endif
+    if action == "execute_write"
+        sql = pending_write_sql
+        @pending_write_sql = ""
+        zs_start_query_async(sql, true)
+        rt::focus(sql_editor)
+        return
+    endif
+end
+
+def zs_close_modal()
+    if active_modal == "context"
+        rt::set(context_modal, map(.hidden true))
+        rt::set(context_backdrop, map(.hidden true))
+        @active_modal = ""
+        if context_focus == schema_tree
+            rt::focus(schema_tree)
+        else
+            rt::focus(sql_editor)
+        endif
+        return
+    endif
+    if active_modal == "file_picker"
+        zs_show_connection_editor_only()
+        return
+    endif
+    if active_modal == "change_password"
+        zs_clear_change_password_inputs()
+    endif
+    zs_hide_all_modals()
+    @active_modal = ""
+    if app_mode == "setup" or app_mode == "unlock"
+        rt::focus(master_input)
+    else if app_mode == "manager"
+        rt::focus(conn_table)
+    else if app_mode == "workspace"
+        rt::focus(sql_editor)
+    endif
+end
+
+def zs_close_connection()
+    @query_running = false
+    @query_cancel_requested = false
+    @query_launch_pending = false
+    @meta_running = false
+    @meta_launch_pending = false
+    @meta_req_id = meta_req_id + 1
+    @schema_selected_text = ""
+    if db_handle != nil
+        try db::close(db_handle) catch err endtry
+        @db_handle = nil
+    endif
+end
+
+def zs_disconnect_to_manager()
+    zs_close_connection()
+    zs_hide_all_modals()
+    @active_modal = ""
+    @app_mode = "manager"
+    rt::set(workspace_panel, map(.hidden true))
+    rt::set(unlock_panel, map(.hidden true))
+    rt::set(manager_panel, map(.hidden false))
+    zs_refresh_manager()
+    zs_manager_status("Disconnected.")
+    zs_layout_ui()
+    zs_refresh_menu()
+    rt::focus(conn_table)
+end
+
+def zs_lock_app()
+    zs_close_connection()
+    @master_password = ""
+    @connections = []
+    @manager_selected = -1
+    @schema_tables = []
+    @result_columns = []
+    @result_rows = []
+    @query_history = []
+    zs_show_vault_screen(false)
+end
+
+
+def zs_rebuild_schema_tree()
+    filter = $lc zs_trim(schema_filter)
+    table_nodes = []
+    view_nodes = []
+    for i = 0 to schema_tables.len - 1
+        t = schema_tables[i]
+        name = t["name"].as_string
+        on filter != "" and not (name ~i filter) do continue
+        col_nodes = []
+        cols = t["columns"]
+        for j = 0 to cols.len - 1
+            col_nodes = col_nodes.append(map(.text cols[j]["label"].as_string, .children []))
+        endfor
+        node = map(.text name, .expanded false, .children col_nodes)
+        if t["type"].as_string == "view"
+            view_nodes = view_nodes.append(node)
+        else
+            table_nodes = table_nodes.append(node)
+        endif
+    endfor
+    items = []
+    if table_nodes.len > 0
+        items = items.append(map(.text "Tables (" + table_nodes.len.as_string + ")", .expanded true, .children table_nodes))
+    endif
+    if view_nodes.len > 0
+        items = items.append(map(.text "Views (" + view_nodes.len.as_string + ")", .expanded true, .children view_nodes))
+    endif
+    if items.len == 0
+        items = items.append(map(.text "(no matching tables)", .children []))
+    endif
+    @schema_selected_text = ""
+    rt::set(schema_tree, map(.items items, .selected 0))
+    zs_refresh_menu()
+end
+
+def zs_load_schema()
+    @schema_tables = []
+    @schema_selected_text = ""
+    on db_handle == nil do return
+    master_ok = true
+    master_err = ""
+    master = map()
+    try
+        master = db::query(db_handle, "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name", map(.format "grid"))
+    catch err
+        master_ok = false
+        master_err = err.as_string
+    endtry
+    if not master_ok
+        zs_rebuild_schema_tree()
+        zs_ws_status("Schema error: " + master_err, zs_ws_detail())
+        return
+    endif
+    rows = master["rows"]
+    for i = 0 to rows.len - 1
+        r = rows[i]
+        name = r[0].as_string
+        typ = r[1].as_string
+        cols = []
+        try
+            info = db::query(db_handle, "PRAGMA table_info(" + zs_quote_ident(name) + ")", map(.format "grid"))
+            irows = info["rows"]
+            for j = 0 to irows.len - 1
+                ir = irows[j]
+                cname = ir[1].as_string
+                ctype = type(ir[2]) == "nil" ? "" : ir[2].as_string
+                notnull = type(ir[3]) == "nil" ? 0 : ir[3].as_int
+                dflt = type(ir[4]) == "nil" ? "" : ir[4].as_string
+                pk = type(ir[5]) == "nil" ? 0 : ir[5].as_int
+                label = cname
+                on ctype != "" do label += " : " + ctype
+                on pk > 0 do label += "  [PK]"
+                on notnull > 0 do label += "  NOT NULL"
+                cols = cols.append(map(.name cname, .type ctype, .default dflt, .pk pk > 0, .notnull notnull > 0, .label label))
+            endfor
+        catch err
+        endtry
+        @schema_tables = schema_tables.append(map(.name name, .type typ, .columns cols))
+    endfor
+    zs_rebuild_schema_tree()
+    zs_ws_status("Schema loaded: " + schema_tables.len.as_string + " table(s)/view(s).", zs_ws_detail())
+end
+
+def zs_table_exists(name)
+    for i = 0 to schema_tables.len - 1
+        on schema_tables[i]["name"].as_string == name do return true
+    endfor
+    return false
+end
+
+def zs_start_query_async(sql, is_write)
+    if query_running
+        zs_ws_status("A query is already running. Press Esc to cancel.", zs_ws_detail())
+        return
+    endif
+    if meta_running
+        zs_ws_status("Schema inspection is still loading; try again in a moment.", zs_ws_detail())
+        return
+    endif
+    @query_req_id = query_req_id + 1
+    @query_running = true
+    @query_cancel_requested = false
+    @query_started = now()
+    rt::set(result_summary, map(.text is_write ? "Executing write..." : "Running query..."))
+    zs_ws_status(is_write ? "Executing write..." : "Running query...", zs_ws_detail())
+    zs_refresh_menu()
+    @query_launch_pending = true
+    @query_launch_req = query_req_id
+    @query_launch_sql = sql
+    @query_launch_write = is_write
+end
+
+def zs_run_sql_task(req_id, handle, sql, is_write, limit)
+    try
+        if is_write
+            r = db::execute(handle, sql)
+            try
+                rt::post(map(
+                    .type "sql_result",
+                    .request req_id,
+                    .sql sql,
+                    .write true,
+                    .error "",
+                    .result nil,
+                    .affected r["rows_affected"],
+                    .last_insert_id r["last_insert_id"]
+                ))
+            catch err
+            endtry
+        else
+            r = db::query(handle, sql, map(.format "grid", .limit limit))
+            try
+                rt::post(map(
+                    .type "sql_result",
+                    .request req_id,
+                    .sql sql,
+                    .write false,
+                    .error "",
+                    .result r,
+                    .affected 0,
+                    .last_insert_id 0
+                ))
+            catch err
+            endtry
+        endif
+    catch err
+        try
+            rt::post(map(
+                .type "sql_result",
+                .request req_id,
+                .sql sql,
+                .write is_write,
+                .error err.as_string,
+                .result nil,
+                .affected 0,
+                .last_insert_id 0
+            ))
+        catch e2
+        endtry
+    endtry
+end
+
+def zs_open_viewer(title, lines, copy_text)
+    zs_hide_all_modals()
+    @viewer_text = copy_text
+    rt::set(viewer_modal, map(.title title, .hidden false))
+    rt::set(viewer_log, map(.items lines, .follow false, .scroll 0))
+    rt::set(viewer_hint, map(.text "Up/Down/PgUp/PgDn scroll  ·  c copy  ·  Esc close"))
+    @active_modal = "viewer"
+    zs_layout_ui()
+    rt::focus(viewer_log)
+end
+
+def zs_help_lines()
+    return [
+        "zasql keys",
+        "",
+        "Menu bar: File / Query / Help; Alt+mnemonic or F10 opens menus.",
+        "",
+        "Connection manager:",
+        "  Enter / Connect button  connect to selected saved connection",
+        "  n                       new connection",
+        "  e                       edit selected connection",
+        "  d                       delete selected connection (confirm)",
+        "  Quit button / Ctrl-Q    exit program",
+        "  F1 / ?                  help",
+        "  Ctrl-L                  lock vault and forget in-memory secrets",
+        "  q                       quit from connection manager",
+        "",
+        "Vault:",
+        "  First run creates a master password (minimum 6 characters).",
+        "  --change-password CLI flag changes the vault master password.",
+        "  File -> Change Vault Password changes it from inside the app.",
+        "  The encrypted vault stores all connection details; there is no recovery.",
+        "  Vault file: " + vault_file,
+        "",
+        "Workspace:",
+        "  Toolbar                 Run All, Run Sel, Disconnect, Lock, Quit",
+        "  Ctrl-S / F5             execute all SQL in the editor",
+        "  F6 / Shift-F5           execute selected SQL only (selection stays intact)",
+        "  Ctrl-P / Preview button preview selected table/view with LIMIT 500",
+        "  Schema tree             navigation is query-free; select then Preview",
+        "  Schema right-click      Preview, INSERT SELECT, Columns, DDL, Indexes, FKs, Copy",
+        "  Editor right-click      Execute All/Selected; SELECT/INSERT/UPDATE/CREATE/EXPLAIN templates",
+        "  Esc                     cancel running query / close menu or modal",
+        "  F2                      query history",
+        "  F3                      export current result set",
+        "  F4                      refresh schema tree",
+        "  Ctrl-L                  lock vault",
+        "  Ctrl-O / Disconnect     close DB and return to connections",
+        "  Ctrl-Q / Quit           exit program",
+        "  F1                      help",
+        "  Results table           Enter opens row details; Ctrl-C copies",
+        "",
+        "Templates only insert editable SQL; they never execute automatically.",
+        "Read-only connections enforce SQLite PRAGMA query_only and block writes.",
+        "Writes on writable connections require confirmation before execution."
+    ]
+end
+
+def zs_show_help()
+    lines = zs_help_lines()
+    text = ""
+    for i = 0 to lines.len - 1
+        text += lines[i] + "\n"
+    endfor
+    zs_open_viewer("zasql Help", lines, text)
+end
+
+def zs_open_history()
+    items = []
+    for i = 0 to query_history.len - 1
+        q = query_history[i]
+        label = $st q.replace("\n", " ")
+        on label.len > 72 do label = label[0:72] + "..."
+        items = items.append(map(.label label, .command q))
+    endfor
+    if items.len == 0
+        zs_open_viewer("Query History", ["No queries have been run yet."], "")
+        return
+    endif
+    zs_hide_all_modals()
+    rt::set(history_palette, map(.items items, .text "", .selected 0))
+    rt::set(history_modal, map(.hidden false))
+    @active_modal = "history"
+    zs_layout_ui()
+    rt::focus(history_palette)
+end
+
+def zs_is_read_query(sql)
+    t = zs_trim(sql)
+    on t == "" do return true
+    u = $uc t
+    on u.has_start("SELECT") or u.has_start("EXPLAIN") or u.has_start("VALUES") do return true
+    on u.has_start("PRAGMA") do return true
+    if u.has_start("WITH") and not (u ~i "insert|update|delete|replace")
+        return true
+    endif
+    return false
+end
+
+def zs_execute_sql_text(sql, is_selection)
+    sql = zs_trim(sql)
+    if sql == ""
+        if is_selection
+            zs_ws_status("Select SQL in the editor first.", zs_ws_detail())
+        else
+            zs_ws_status("Enter SQL in the editor first.", zs_ws_detail())
+        endif
+        return
+    endif
+    if query_running
+        zs_ws_status("A query is already running. Press Esc to cancel.", zs_ws_detail())
+        return
+    endif
+    if meta_running
+        zs_ws_status("Schema inspection is still loading; try again in a moment.", zs_ws_detail())
+        return
+    endif
+    if not zs_is_read_query(sql)
+        if workspace_read_only
+            zs_ws_status("Read-only connection: writes are disabled.", zs_ws_detail())
+            return
+        endif
+        @pending_write_sql = sql
+        source = is_selection ? "selected " : ""
+        zs_show_confirm("execute_write", 0, "Confirm write statement", "Execute this " + source + "write statement?\n\n" + sql, "Execute")
+        return
+    endif
+    zs_start_query_async(sql, false)
+end
+
+def zs_execute_current_query()
+    zs_execute_sql_text(rt::get(sql_editor)["text"].as_string, false)
+end
+
+def zs_execute_selection()
+    info = rt::get(sql_editor)
+    zs_execute_sql_text(info["selection_text"].as_string, true)
+end
+
+def zs_open_row_details(index)
+    on index < 0 or index >= result_rows.len do return
+    vals = result_rows[index]
+    lines = []
+    text = ""
+    for i = 0 to result_columns.len - 1
+        name = result_columns[i].as_string
+        v = i < vals.len ? vals[i] : nil
+        valtxt = zs_detail_value(v)
+        vlines = valtxt.split("\n")
+        if vlines.len == 0
+            lines = lines.append(name + " =")
+        else
+            lines = lines.append(name + " = " + vlines[0])
+            for j = 1 to vlines.len - 1
+                lines = lines.append("    " + vlines[j])
+            endfor
+        endif
+        text += name + " = " + valtxt + "\n"
+    endfor
+    zs_open_viewer("Row Details — row " + (index + 1).as_string, lines, text)
+end
+
+def zs_csv_quote(s)
+    return "\"" + s.replace("\"", "\"\"") + "\""
+end
+
+def zs_export_csv_text()
+    out = ""
+    head = ""
+    for i = 0 to result_columns.len - 1
+        on i > 0 do head += ","
+        head += zs_csv_quote(result_columns[i].as_string)
+    endfor
+    out += head + "\n"
+    for r = 0 to result_rows.len - 1
+        vals = result_rows[r]
+        line = ""
+        for i = 0 to result_columns.len - 1
+            on i > 0 do line += ","
+            v = i < vals.len ? vals[i] : nil
+            line += zs_csv_quote(zs_cell_text(v))
+        endfor
+        out += line + "\n"
+    endfor
+    return out
+end
+
+def zs_export_json_text()
+    out_rows = []
+    for r = 0 to result_rows.len - 1
+        vals = result_rows[r]
+        m = map()
+        for i = 0 to result_columns.len - 1
+            keyname = result_columns[i].as_string
+            m[keyname] = i < vals.len ? vals[i] : nil
+        endfor
+        out_rows = out_rows.append(m)
+    endfor
+    encoded = json_encode(map(.columns result_columns, .rows out_rows))
+    try
+        pretty = json_format(encoded)
+        on pretty != "" do return pretty + "\n"
+    catch err
+    endtry
+    return encoded + "\n"
+end
+
+def zs_open_export_modal()
+    if result_columns.len == 0
+        zs_ws_status("No result set to export.", zs_ws_detail())
+        return
+    endif
+    home = get_env("HOME")
+    on home == "" do home = "."
+    @export_path = home + "/zasql-export-" + now().as_string + ".csv"
+    zs_hide_all_modals()
+    rt::set(export_path_input, map(.text export_path))
+    rt::set(export_error, map(.text ""))
+    rt::set(export_modal, map(.hidden false))
+    @active_modal = "export"
+    zs_layout_ui()
+    rt::focus(export_path_input)
+end
+
+def zs_do_export(fmt)
+    path = zs_trim(rt::get(export_path_input)["text"].as_string)
+    if path == ""
+        rt::set(export_error, map(.text "Export path is required."))
+        return
+    endif
+    if fmt == "csv"
+        content = zs_export_csv_text()
+    else
+        content = zs_export_json_text()
+    endif
+    export_ok = true
+    export_err = ""
+    try
+        ok = file::write(path, content, "600")
+        on not ok do throw "write_file returned false"
+    catch err
+        export_ok = false
+        export_err = err.as_string
+    endtry
+    if not export_ok
+        rt::set(export_error, map(.text "Export failed: " + export_err))
+        return
+    endif
+    zs_hide_all_modals()
+    @active_modal = ""
+    zs_ws_status("Exported " + result_rows.len.as_string + " row(s) to " + path, zs_ws_detail())
+    rt::focus(sql_editor)
+end
+
+def zs_find_schema_table(name)
+    for i = 0 to schema_tables.len - 1
+        on schema_tables[i]["name"].as_string == name do return schema_tables[i]
+    endfor
+    return nil
+end
+
+def zs_insert_editor_text(text)
+    cur = rt::get(sql_editor)["text"].as_string
+    if zs_trim(cur) == ""
+        rt::set(sql_editor, map(.text text, .cursor 999999))
+    else
+        rt::set(sql_editor, map(.text cur + "\n\n" + text, .cursor 999999))
+    endif
+    rt::focus(sql_editor)
+end
+
+def zs_schema_hint(name)
+    if zs_table_exists(name)
+        @schema_selected_text = name
+        zs_ws_status("Selected " + name + " — right-click for DDL/columns/indexes, or use Preview.", zs_ws_detail())
+    else
+        @schema_selected_text = ""
+        zs_ws_status("Select a table or view for inspection actions; navigation does not run queries.", zs_ws_detail())
+    endif
+    zs_refresh_menu()
+end
+
+def zs_preview_selected_table()
+    name = schema_selected_text
+    if name == "" or not zs_table_exists(name)
+        zs_ws_status("Select a table or view first.", zs_ws_detail())
+        return
+    endif
+    if query_running or meta_running
+        zs_ws_status("Wait for the current operation to finish.", zs_ws_detail())
+        return
+    endif
+    sql = "SELECT * FROM " + zs_quote_ident(name) + " LIMIT 500;"
+    rt::set(sql_editor, map(.text sql, .cursor 999999))
+    zs_start_query_async(sql, false)
+end
+
+def zs_template_placeholder(typ)
+    u = $uc zs_trim(typ)
+    on u ~i "int|bool" do return "0"
+    on u ~i "real|floa|doub|num|dec" do return "0.0"
+    on u ~i "blob" do return "X''"
+    return "'text'"
+end
+
+def zs_template_select(table_name)
+    t = zs_find_schema_table(table_name)
+    if t != nil
+        cols = t["columns"]
+        fields = "*"
+        if cols.len > 0
+            fields = ""
+            for i = 0 to cols.len - 1
+                on i > 0 do fields += ", "
+                fields += zs_quote_ident(cols[i]["name"].as_string)
+            endfor
+        endif
+        return "SELECT " + fields + "\nFROM " + zs_quote_ident(t["name"].as_string) + "\nLIMIT 500;"
+    endif
+    return "SELECT *\nFROM table_name\nLIMIT 500;"
+end
+
+def zs_template_insert(table_name)
+    t = zs_find_schema_table(table_name)
+    if t != nil and t["type"].as_string == "table"
+        cols = t["columns"]
+        chosen = []
+        for i = 0 to cols.len - 1
+            on not (cols[i]["pk"] == true) do chosen = chosen.append(cols[i])
+        endfor
+        on chosen.len == 0 do chosen = cols
+        if chosen.len > 0
+            names = ""
+            vals = ""
+            for i = 0 to chosen.len - 1
+                on i > 0 do names += ", "
+                on i > 0 do vals += ", "
+                names += zs_quote_ident(chosen[i]["name"].as_string)
+                vals += zs_template_placeholder(chosen[i]["type"].as_string)
+            endfor
+            return "-- Edit placeholder values before running.\nINSERT INTO " + zs_quote_ident(t["name"].as_string) + " (" + names + ")\nVALUES (" + vals + ");"
+        endif
+    endif
+    return "-- Edit placeholder values before running.\nINSERT INTO table_name (column1, column2)\nVALUES ('text', 0);"
+end
+
+def zs_template_update(table_name)
+    t = zs_find_schema_table(table_name)
+    if t != nil and t["type"].as_string == "table"
+        cols = t["columns"]
+        chosen = []
+        pks = []
+        for i = 0 to cols.len - 1
+            if cols[i]["pk"] == true
+                pks = pks.append(cols[i])
+            else
+                chosen = chosen.append(cols[i])
+            endif
+        endfor
+        on chosen.len == 0 do chosen = cols
+        if chosen.len > 0
+            sets = ""
+            for i = 0 to chosen.len - 1
+                on i > 0 do sets += ", "
+                sets += zs_quote_ident(chosen[i]["name"].as_string) + " = " + zs_template_placeholder(chosen[i]["type"].as_string)
+            endfor
+            cond = "WHERE 0 = 1; -- replace with actual condition"
+            if pks.len > 0
+                cond += " (e.g. " + zs_quote_ident(pks[0]["name"].as_string) + " = " + zs_template_placeholder(pks[0]["type"].as_string) + ")"
+            endif
+            return "-- Edit SET values and WHERE condition before running.\nUPDATE " + zs_quote_ident(t["name"].as_string) + "\nSET " + sets + "\n" + cond
+        endif
+    endif
+    return "-- Edit SET values and WHERE condition before running.\nUPDATE table_name\nSET column1 = 'text'\nWHERE 0 = 1; -- replace with actual condition"
+end
+
+def zs_template_create()
+    return "CREATE TABLE new_table (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL,\n    created_at TEXT DEFAULT CURRENT_TIMESTAMP\n);"
+end
+
+def zs_template_sql(kind, table_name)
+    on kind == "select" do return zs_template_select(table_name)
+    on kind == "insert" do return zs_template_insert(table_name)
+    on kind == "update" do return zs_template_update(table_name)
+    on kind == "create" do return zs_template_create()
+    on kind == "explain" do return "EXPLAIN QUERY PLAN\n" + zs_template_select(table_name)
+    return ""
+end
+
+def zs_open_context_menu(x, y, title, items, focus_widget)
+    on items.len == 0 do return
+    @context_focus = focus_widget
+    maxw = 20
+    for i = 0 to items.len - 1
+        label = items[i]["label"].as_string
+        on label.len > maxw do maxw = label.len
+    endfor
+    sz = rt::size()
+    cols = sz[0].as_int
+    rows = sz[1].as_int
+    w = zs_clamp_int(maxw + 6, 24, 64)
+    on w > cols - 2 do w = zs_clamp_int(cols - 2, 12, cols - 2)
+    h = zs_clamp_int(items.len + 2, 3, rows - 2)
+    cx = zs_clamp_int(x, 1, cols - w + 1)
+    cy = zs_clamp_int(y, 1, rows - h + 1)
+    on cx < 1 do cx = 1
+    on cy < 1 do cy = 1
+    zs_hide_all_modals()
+    rt::set(context_backdrop, map(.x 1, .y 1, .width cols, .height rows, .hidden false))
+    rt::set(context_modal, map(.title title, .hidden false, .x cx, .y cy, .width w, .height h))
+    rt::set(context_menu, map(.items items, .selected 0))
+    @active_modal = "context"
+    rt::focus(context_menu)
+end
+
+def zs_handle_context_event(ev)
+    w = ev["widget"]
+    x = ev["x"].as_int
+    y = ev["y"].as_int
+    if w == schema_tree
+        node = ev["item"]
+        name = ""
+        if node is map and key(ref node, "text")
+            name = node["text"].as_string
+        endif
+        if name == "" or not zs_table_exists(name)
+            zs_ws_status("Right-click a table or view to inspect it.", zs_ws_detail())
+            zs_refresh_menu()
+            return
+        endif
+        @schema_selected_text = name
+        @context_table_name = name
+        if key(ref ev, "index")
+            idx = ev["index"].as_int
+            rt::set(schema_tree, map(.selected idx))
+        endif
+        items = [
+            map(.label "Preview Rows (LIMIT 500)", .command "preview_table"),
+            map(.label "Insert SELECT in Editor", .command "insert_select"),
+            map(.label "View Columns", .command "view_columns"),
+            map(.label "View DDL", .command "view_ddl"),
+            map(.label "View Indexes", .command "view_indexes"),
+            map(.label "View Foreign Keys", .command "view_foreign_keys"),
+            map(.label "Copy Name", .command "copy_name"),
+            map(.label "Refresh Schema", .command "refresh_schema_ctx")
+        ]
+        zs_open_context_menu(x, y, "Table — " + name, items, schema_tree)
+        zs_refresh_menu()
+        return
+    endif
+    if w == sql_editor or w == editor_panel
+        @context_table_name = schema_selected_text
+        items = [
+            map(.label "Execute All", .command "run_all"),
+            map(.label "Execute Selected", .command "run_selection"),
+            map(.label "SELECT template", .command "tpl_select"),
+            map(.label "INSERT template", .command "tpl_insert"),
+            map(.label "UPDATE template", .command "tpl_update"),
+            map(.label "CREATE TABLE template", .command "tpl_create"),
+            map(.label "EXPLAIN QUERY PLAN template", .command "tpl_explain"),
+            map(.label "Clear Editor", .command "clear_editor_ctx")
+        ]
+        zs_open_context_menu(x, y, "Editor Actions", items, sql_editor)
+    endif
+end
+
+def zs_view_columns(table_name)
+    t = zs_find_schema_table(table_name)
+    lines = []
+    if t == nil or t["columns"].len == 0
+        lines = lines.append("(no columns)")
+    else
+        cols = t["columns"]
+        for i = 0 to cols.len - 1
+            c = cols[i]
+            line = c["name"].as_string
+            on c["type"].as_string != "" do line += " " + c["type"].as_string
+            on c["pk"] == true do line += " PRIMARY KEY"
+            on c["notnull"] == true do line += " NOT NULL"
+            on c["default"].as_string != "" do line += " DEFAULT " + c["default"].as_string
+            lines = lines.append(line)
+        endfor
+    endif
+    text = ""
+    for i = 0 to lines.len - 1
+        text += lines[i] + "\n"
+    endfor
+    zs_open_viewer("Columns — " + table_name, lines, text)
+end
+
+def zs_wrap_viewer_lines(lines)
+    out = []
+    width = 70
+    for i = 0 to lines.len - 1
+        line = lines[i]
+        if line.len == 0
+            out = out.append("")
+        else
+            while line.len > width
+                out = out.append(line[0:width])
+                line = line[width:]
+            endwhile
+            on line.len > 0 do out = out.append(line)
+        endif
+    endfor
+    return out
+end
+
+def zs_meta_result(title, lines)
+    text = ""
+    for i = 0 to lines.len - 1
+        text += lines[i] + "\n"
+    endfor
+    return map(.ok true, .title title, .lines zs_wrap_viewer_lines(lines), .text text, .error "")
+end
+
+def zs_collect_meta(handle, kind, table_name)
+    qname = zs_quote_ident(table_name)
+    if kind == "ddl"
+        r = db::query(handle, "SELECT sql FROM sqlite_master WHERE type IN ('table','view') AND name = ?", map(.format "grid", .params [table_name]))
+        rows = r["rows"]
+        lines = []
+        if rows.len == 0 or type(rows[0][0]) == "nil"
+            lines = lines.append("(no DDL available)")
+        else
+            lines = rows[0][0].as_string.split("\n")
+        endif
+        return zs_meta_result("DDL — " + table_name, lines)
+    endif
+    if kind == "indexes"
+        r = db::query(handle, "PRAGMA index_list(" + qname + ")", map(.format "grid"))
+        rows = r["rows"]
+        lines = []
+        for i = 0 to rows.len - 1
+            row = rows[i]
+            iname = row[1].as_string
+            uniq = row[2].as_int > 0 ? "UNIQUE " : ""
+            origin = row[3].as_string
+            partial = row[4].as_int > 0 ? " partial" : ""
+            ii = db::query(handle, "PRAGMA index_info(" + zs_quote_ident(iname) + ")", map(.format "grid"))
+            irows = ii["rows"]
+            cols = ""
+            for j = 0 to irows.len - 1
+                on j > 0 do cols += ", "
+                if type(irows[j][2]) == "nil"
+                    cols += "expr"
+                else
+                    cols += irows[j][2].as_string
+                endif
+            endfor
+            lines = lines.append(uniq + iname + " (" + cols + ") [" + origin + partial + "]")
+            sr = db::query(handle, "SELECT sql FROM sqlite_master WHERE type='index' AND name = ?", map(.format "grid", .params [iname]))
+            srows = sr["rows"]
+            if srows.len > 0 and type(srows[0][0]) != "nil"
+                slist = srows[0][0].as_string.split("\n")
+                for si = 0 to slist.len - 1
+                    lines = lines.append("  " + slist[si])
+                endfor
+            endif
+        endfor
+        on lines.len == 0 do lines = lines.append("(no indexes defined)")
+        return zs_meta_result("Indexes — " + table_name, lines)
+    endif
+    if kind == "foreign_keys"
+        r = db::query(handle, "PRAGMA foreign_key_list(" + qname + ")", map(.format "grid"))
+        rows = r["rows"]
+        lines = []
+        for i = 0 to rows.len - 1
+            row = rows[i]
+            from_col = type(row[3]) == "nil" ? "" : row[3].as_string
+            ref_table = type(row[2]) == "nil" ? "" : row[2].as_string
+            ref_col = type(row[4]) == "nil" ? "" : row[4].as_string
+            on_upd = type(row[5]) == "nil" ? "" : row[5].as_string
+            on_del = type(row[6]) == "nil" ? "" : row[6].as_string
+            lines = lines.append(from_col + " -> " + ref_table + "." + ref_col + "  ON UPDATE " + on_upd + " ON DELETE " + on_del)
+        endfor
+        on lines.len == 0 do lines = lines.append("(no foreign keys defined)")
+        return zs_meta_result("Foreign Keys — " + table_name, lines)
+    endif
+    return map(.ok false, .title "", .lines [], .text "", .error "unknown metadata request")
+end
+
+def zs_run_meta_task(req_id, handle, kind, table_name)
+    try
+        res = zs_collect_meta(handle, kind, table_name)
+        try
+            rt::post(map(
+                .type "meta_result", .request req_id, .ok true,
+                .title res["title"], .lines res["lines"], .text res["text"], .error ""
+            ))
+        catch err
+        endtry
+    catch err
+        try
+            rt::post(map(
+                .type "meta_result", .request req_id, .ok false,
+                .title "", .lines [], .text "", .error err.as_string
+            ))
+        catch e2
+        endtry
+    endtry
+end
+
+def zs_start_meta_view(kind, table_name)
+    if db_handle == nil or table_name == ""
+        zs_ws_status("No table selected.", zs_ws_detail())
+        return
+    endif
+    if query_running
+        zs_ws_status("A query is running; wait for it to finish or cancel first.", zs_ws_detail())
+        return
+    endif
+    if meta_running
+        zs_ws_status("Schema inspection is already loading.", zs_ws_detail())
+        return
+    endif
+    @meta_req_id = meta_req_id + 1
+    @meta_launch_pending = true
+    @meta_launch_req = meta_req_id
+    @meta_launch_kind = kind
+    @meta_launch_table = table_name
+    zs_ws_status("Loading " + kind + " for " + table_name + "...", zs_ws_detail())
+end
+
+def zs_context_command(cmd)
+    if cmd == "preview_table"
+        if context_table_name != ""
+            @schema_selected_text = context_table_name
+            zs_preview_selected_table()
+        endif
+    else if cmd == "insert_select"
+        zs_insert_editor_text(zs_template_select(context_table_name))
+        zs_ws_status("Inserted SELECT template into editor. Edit and run explicitly.", zs_ws_detail())
+    else if cmd == "view_columns"
+        on context_table_name != "" do zs_view_columns(context_table_name)
+    else if cmd == "view_ddl"
+        zs_start_meta_view("ddl", context_table_name)
+    else if cmd == "view_indexes"
+        zs_start_meta_view("indexes", context_table_name)
+    else if cmd == "view_foreign_keys"
+        zs_start_meta_view("foreign_keys", context_table_name)
+    else if cmd == "copy_name"
+        if context_table_name != ""
+            try rt::clipboard_set(context_table_name) catch err endtry
+            zs_ws_status("Copied name: " + context_table_name, zs_ws_detail())
+        endif
+    else if cmd == "refresh_schema_ctx"
+        zs_load_schema()
+        zs_ws_status("Schema refreshed.", zs_ws_detail())
+    else if cmd == "run_all"
+        zs_execute_current_query()
+    else if cmd == "run_selection"
+        zs_execute_selection()
+    else if cmd == "tpl_select"
+        zs_insert_editor_text(zs_template_sql("select", context_table_name))
+        zs_ws_status("Inserted SELECT template. Edit and run explicitly.", zs_ws_detail())
+    else if cmd == "tpl_insert"
+        zs_insert_editor_text(zs_template_sql("insert", context_table_name))
+        zs_ws_status("Inserted INSERT template. Edit and run explicitly.", zs_ws_detail())
+    else if cmd == "tpl_update"
+        zs_insert_editor_text(zs_template_sql("update", context_table_name))
+        zs_ws_status("Inserted UPDATE template. Edit and run explicitly.", zs_ws_detail())
+    else if cmd == "tpl_create"
+        zs_insert_editor_text(zs_template_sql("create", context_table_name))
+        zs_ws_status("Inserted CREATE TABLE template. Edit and run explicitly.", zs_ws_detail())
+    else if cmd == "tpl_explain"
+        zs_insert_editor_text(zs_template_sql("explain", context_table_name))
+        zs_ws_status("Inserted EXPLAIN template. Edit and run explicitly.", zs_ws_detail())
+    else if cmd == "clear_editor_ctx"
+        rt::set(sql_editor, map(.text "", .cursor 0))
+        rt::focus(sql_editor)
+        zs_ws_status("Editor cleared.", zs_ws_detail())
+    endif
+    zs_refresh_menu()
+end
+
+def zs_context_event_command(ev)
+    cmd = ""
+    if key(ref ev, "command")
+        cmd = ev["command"].as_string
+    endif
+    if cmd == "" and key(ref ev, "value")
+        val = ev["value"]
+        if val is map and key(ref val, "command")
+            cmd = val["command"].as_string
+        endif
+    endif
+    return cmd
+end
+
+def zs_handle_modal_event(ev)
+    typ = ev["type"]
+    if active_modal == "context"
+        if typ == "activate" and ev["widget"] == context_menu
+            cmd = zs_context_event_command(ev)
+            zs_close_modal()
+            on cmd != "" do zs_context_command(cmd)
+        else if typ == "mouse"
+            if key(ref ev, "action") and ev["action"].as_string == "press"
+                zs_close_modal()
+            endif
+        else if typ == "resize"
+            zs_close_modal()
+        endif
+        return
+    endif
+    if active_modal == "conn_editor"
+        if typ == "submit"
+            zs_save_connection_from_editor()
+        else if typ == "activate"
+            if ev["widget"] == save_conn_btn
+                zs_save_connection_from_editor()
+            else if ev["widget"] == cancel_conn_btn
+                zs_close_modal()
+            else if ev["widget"] == browse_btn
+                zs_open_file_picker()
+            endif
+        endif
+        return
+    endif
+    if active_modal == "file_picker"
+        if typ == "navigate"
+            rt::set(file_picker_hint, map(.text "Select SQLite database file  ·  " + ev["path"].as_string))
+        else if typ == "activate"
+            if ev["widget"] == file_selector
+                rt::set(conn_path_input, map(.text ev["value"].as_string))
+                zs_show_connection_editor_only()
+            else if ev["widget"] == file_pick_cancel_btn
+                zs_show_connection_editor_only()
+            endif
+        endif
+        return
+    endif
+    if active_modal == "confirm"
+        if typ == "key"
+            k = ev["key"]
+            if k == "char"
+                ch = ev["ch"].as_string
+                if ch == "y" or ch == "Y"
+                    zs_handle_confirm_yes()
+                else if ch == "n" or ch == "N"
+                    zs_close_modal()
+                endif
+            endif
+        else if typ == "activate"
+            if ev["widget"] == confirm_yes_btn
+                zs_handle_confirm_yes()
+            else if ev["widget"] == confirm_cancel_btn
+                zs_close_modal()
+            endif
+        endif
+        return
+    endif
+    if active_modal == "viewer"
+        if typ == "key"
+            k = ev["key"]
+            if k == "char"
+                ch = ev["ch"].as_string
+                if ch == "c" or ch == "y"
+                    try
+                        rt::clipboard_set(viewer_text)
+                        rt::set(viewer_hint, map(.text "Copied to clipboard  ·  Esc close"))
+                    catch err
+                    endtry
+                else if ch == "q"
+                    zs_close_modal()
+                endif
+            endif
+        endif
+        return
+    endif
+    if active_modal == "history"
+        if typ == "activate" and ev["widget"] == history_palette
+            cmd = ""
+            on key(ref ev, "command") do cmd = ev["command"].as_string
+            if cmd != ""
+                rt::set(sql_editor, map(.text cmd))
+                zs_close_modal()
+                zs_ws_status("Loaded query from history.", zs_ws_detail())
+            endif
+        endif
+        return
+    endif
+    if active_modal == "export"
+        if typ == "submit" and ev["widget"] == export_path_input
+            zs_do_export("csv")
+        else if typ == "activate"
+            if ev["widget"] == export_csv_btn
+                zs_do_export("csv")
+            else if ev["widget"] == export_json_btn
+                zs_do_export("json")
+            else if ev["widget"] == export_cancel_btn
+                zs_close_modal()
+            endif
+        endif
+        return
+    endif
+    if active_modal == "change_password"
+        if typ == "submit"
+            zs_submit_change_password()
+        else if typ == "activate"
+            if ev["widget"] == cp_change_btn
+                zs_submit_change_password()
+            else if ev["widget"] == cp_cancel_btn
+                zs_close_modal()
+            endif
+        endif
+        return
+    endif
+end
+
+def zs_connect_selected()
+    if connections.len == 0 or manager_selected < 0 or manager_selected >= connections.len
+        zs_manager_status("No connection selected. Press n to create one.")
+        return
+    endif
+    c = connections[manager_selected]
+    engine = c["engine"].as_string
+    path = c["options"]["path"].as_string
+    ro = c["read_only"] == true
+    if engine != "sqlite"
+        zs_manager_status("Unsupported engine: " + engine)
+        return
+    endif
+    zs_close_connection()
+    open_ok = true
+    open_err = ""
+    h = nil
+    try
+        h = db::open(engine, path, map(.read_only ro))
+    catch err
+        open_ok = false
+        open_err = err.as_string
+    endtry
+    if not open_ok
+        zs_manager_status("Connection failed: " + open_err)
+        return
+    endif
+    @db_handle = h
+    @connected_index = manager_selected
+    @connected_name = c["name"].as_string
+    @connected_path = path
+    @workspace_read_only = ro
+    @query_running = false
+    @query_cancel_requested = false
+    @query_history = []
+    @result_columns = []
+    @result_rows = []
+    zs_hide_all_modals()
+    @active_modal = ""
+    @app_mode = "workspace"
+    rt::set(manager_panel, map(.hidden true))
+    rt::set(unlock_panel, map(.hidden true))
+    rt::set(workspace_panel, map(.hidden false))
+    rt::set(sql_editor, map(.text ""))
+    rt::set(schema_filter_input, map(.text ""))
+    @schema_filter = ""
+    rt::set(result_table, map(.headers [], .rows [], .selected 0, .scroll 0, .scroll_x 0, .column_widths []))
+    rt::set(result_summary, map(.text "Ready"))
+    zs_ws_update_header()
+    zs_layout_ui()
+    zs_load_schema()
+    zs_ws_status("Connected. F5 runs all SQL; F6 runs selected SQL; Preview uses the selected table/view.", zs_ws_detail())
+    zs_refresh_menu()
+    rt::focus(sql_editor)
+end
+
+def zs_handle_sql_result(ev)
+    on app_mode != "workspace" do return
+    on ev["request"].as_int != query_req_id do return
+    @query_running = false
+    was_cancel = query_cancel_requested
+    @query_cancel_requested = false
+    err = ev["error"].as_string
+    if err != ""
+        if was_cancel
+            rt::set(result_summary, map(.text "Query cancelled"))
+            zs_ws_status("Query cancelled.", zs_ws_detail())
+        else
+            rt::set(result_summary, map(.text "Query error"))
+            zs_ws_status("Query failed; see error window.", zs_ws_detail())
+            zs_open_viewer("Query Error", err.split("\n"), err)
+        endif
+        zs_refresh_menu()
+        return
+    endif
+    elapsed = (now() - query_started) * 1000
+    if ev["write"] == true
+        affected = ev["affected"].as_int
+        last_id = ev["last_insert_id"].as_int
+        summary = affected.as_string + " row(s) affected"
+        on last_id > 0 do summary += "  ·  last insert id " + last_id.as_string
+        rt::set(result_summary, map(.text summary))
+        zs_load_schema()
+        zs_ws_status("Write completed: " + summary, zs_ws_detail())
+        zs_refresh_menu()
+        return
+    endif
+    res = ev["result"]
+    cols = res["columns"]
+    rows = res["rows"]
+    truncated = res["truncated"] == true
+    @result_columns = cols
+    @result_rows = rows
+    @result_truncated = truncated
+    display = zs_display_rows(rows)
+    rt::set(result_table, map(
+        .headers cols,
+        .rows display,
+        .selected 0,
+        .scroll 0,
+        .scroll_x 0,
+        .column_widths []
+    ))
+    summary = rows.len.as_string + " row(s)"
+    on truncated do summary += "  ·  truncated at " + query_limit.as_string
+    summary += "  ·  " + elapsed.as_string + " ms"
+    rt::set(result_summary, map(.text summary))
+    zs_ws_status("Query completed.", zs_ws_detail())
+    q = ev["sql"].as_string
+    if zs_trim(q) != ""
+        if query_history.len == 0 or query_history[0] != q
+            new_hist = [q]
+            lim = query_history.len < 99 ? query_history.len : 99
+            for i = 0 to lim - 1
+                new_hist = new_hist.append(query_history[i])
+            endfor
+            @query_history = new_hist
+        endif
+    endif
+    zs_refresh_menu()
+end
+
+# Top-level state
+app_mode = "setup"
+active_modal = ""
+vault_dir = ""
+vault_file = ""
+master_password = ""
+connections = []
+manager_selected = -1
+editing_index = -1
+db_handle = nil
+connected_index = -1
+connected_name = ""
+connected_path = ""
+workspace_read_only = false
+schema_tables = []
+schema_filter = ""
+result_columns = []
+result_rows = []
+result_truncated = false
+query_running = false
+query_req_id = 0
+query_cancel_requested = false
+query_started = 0
+query_limit = 500
+query_history = []
+query_tasks = map()
+query_launch_pending = false
+query_launch_req = 0
+query_launch_sql = ""
+query_launch_write = false
+meta_req_id = 0
+meta_running = false
+meta_launch_pending = false
+meta_launch_req = 0
+meta_launch_kind = ""
+meta_launch_table = ""
+schema_selected_text = ""
+context_table_name = ""
+context_focus = 0
+pending_write_sql = ""
+viewer_text = ""
+confirm_action = ""
+confirm_arg = 0
+export_path = ""
+cli_change_mode = false
+cli_change_done = false
+change_cli_mode = false
+
+menubar = 0
+unlock_panel = 0
+unlock_help = 0
+master_input = 0
+vault_confirm_label = 0
+vault_confirm_input = 0
+unlock_error = 0
+unlock_btn = 0
+reset_btn = 0
+quit_btn = 0
+
+manager_panel = 0
+manager_header = 0
+conn_new_btn = 0
+conn_connect_btn = 0
+conn_edit_btn = 0
+conn_delete_btn = 0
+conn_lock_btn = 0
+conn_help_btn = 0
+conn_quit_btn = 0
+conn_table = 0
+manager_status = 0
+
+workspace_panel = 0
+workspace_header = 0
+ws_run_btn = 0
+ws_run_sel_btn = 0
+ws_disconnect_btn = 0
+ws_lock_btn = 0
+ws_quit_btn = 0
+ws_splitter = 0
+schema_panel = 0
+schema_filter_input = 0
+schema_preview_btn = 0
+schema_tree = 0
+right_splitter = 0
+editor_panel = 0
+sql_editor = 0
+results_panel = 0
+result_summary = 0
+result_table = 0
+workspace_status = 0
+
+conn_editor_modal = 0
+conn_name_input = 0
+engine_dropdown = 0
+conn_path_input = 0
+browse_btn = 0
+conn_readonly = 0
+conn_error = 0
+save_conn_btn = 0
+cancel_conn_btn = 0
+
+file_picker_modal = 0
+file_selector = 0
+file_picker_hint = 0
+file_pick_cancel_btn = 0
+
+confirm_modal = 0
+confirm_label = 0
+confirm_cancel_btn = 0
+confirm_yes_btn = 0
+
+viewer_modal = 0
+viewer_log = 0
+viewer_hint = 0
+
+history_modal = 0
+history_palette = 0
+history_hint = 0
+
+export_modal = 0
+export_path_input = 0
+export_error = 0
+export_csv_btn = 0
+export_json_btn = 0
+export_cancel_btn = 0
+
+context_backdrop = 0
+context_modal = 0
+context_menu = 0
+
+change_pw_modal = 0
+cp_help = 0
+cp_current_input = 0
+cp_new_input = 0
+cp_confirm_input = 0
+cp_error = 0
+cp_change_btn = 0
+cp_cancel_btn = 0
+
+args = argv()
+if args.len > 1
+    println "Usage: ./za eg/rt/zasql/zasql [--change-password]"
+    exit 1
+endif
+if args.len == 1
+    if args[0].as_string == "--change-password"
+        cli_change_mode = true
+    else
+        println "Usage: ./za eg/rt/zasql/zasql [--change-password]"
+        exit 1
+    endif
+endif
+if cli_change_mode
+    vf = zs_vault_file_path()
+    if vf == ""
+        println "Cannot determine per-user home directory (HOME/USERPROFILE not set)."
+        exit 1
+    endif
+    if not is_file(vf)
+        println "No vault exists at " + vf
+        exit 1
+    endif
+endif
+
+rt::open()
+try
+    vault_dir = zs_vault_dir_path()
+    vault_file = zs_vault_file_path()
+    if vault_file == ""
+        throw "Cannot determine per-user home directory (HOME/USERPROFILE not set)."
+    endif
+
+    rt::set(0, map(.layout "absolute", .padding 0, .spacing 0))
+    menubar = zs_add(0, "menubar", map(
+        .x 2, .y 1, .width 96, .height 1,
+        .selected 0, .items zs_menu_items()
+    ))
+
+    # Vault setup / unlock screen
+    unlock_panel = zs_add(0, "panel", map(
+        .x 20, .y 10, .width 58, .height 14,
+        .title "zasql",
+        .layout "vertical", .padding 1, .spacing 0
+    ))
+    unlock_help = zs_add(unlock_panel, "label", map(.text "", .height 2))
+    zs_add(unlock_panel, "label", map(.text "Master password", .height 1))
+    master_input = zs_add(unlock_panel, "input", map(.height 1, .masked true))
+    vault_confirm_label = zs_add(unlock_panel, "label", map(.text "Confirm master password", .height 1))
+    vault_confirm_input = zs_add(unlock_panel, "input", map(.height 1, .masked true))
+    unlock_error = zs_add(unlock_panel, "label", map(.text "", .height 1, .style_role "muted"))
+    unlock_buttons = zs_add(unlock_panel, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    unlock_btn = zs_add(unlock_buttons, "button", map(.text "Unlock", .width 12, .height 1))
+    reset_btn = zs_add(unlock_buttons, "button", map(.text "Reset Vault", .width 12, .height 1))
+    quit_btn = zs_add(unlock_buttons, "button", map(.text "Quit", .width 6, .height 1))
+
+    # Connection manager
+    manager_panel = zs_add(0, "panel", map(
+        .x 2, .y 2, .width 96, .height 28,
+        .title "zasql — Connections",
+        .layout "vertical", .padding 1, .spacing 0,
+        .hidden true
+    ))
+    manager_header = zs_add(manager_panel, "label", map(.text "", .height 1, .ellipsis true))
+    manager_buttons = zs_add(manager_panel, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    conn_new_btn = zs_add(manager_buttons, "button", map(.text "New", .width 5, .height 1))
+    conn_connect_btn = zs_add(manager_buttons, "button", map(.text "Connect", .width 9, .height 1))
+    conn_edit_btn = zs_add(manager_buttons, "button", map(.text "Edit", .width 6, .height 1))
+    conn_delete_btn = zs_add(manager_buttons, "button", map(.text "Delete", .width 8, .height 1))
+    conn_lock_btn = zs_add(manager_buttons, "button", map(.text "Lock", .width 6, .height 1))
+    conn_help_btn = zs_add(manager_buttons, "button", map(.text "Help", .width 6, .height 1))
+    conn_quit_btn = zs_add(manager_buttons, "button", map(.text "Quit", .width 6, .height 1))
+    conn_table = zs_add(manager_panel, "table", map(
+        .headers ["Name", "Engine", "Target", "Mode"],
+        .rows [], .expand true, .hscroll true, .resizable_columns true
+    ))
+    manager_status = zs_add(manager_panel, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
+
+    # Workspace
+    workspace_panel = zs_add(0, "panel", map(
+        .x 2, .y 2, .width 96, .height 28,
+        .title "zasql",
+        .layout "vertical", .padding 0, .spacing 0,
+        .hidden true
+    ))
+    workspace_toolbar = zs_add(workspace_panel, "container", map(
+        .layout "horizontal", .height 1, .expand false, .spacing 1
+    ))
+    workspace_header = zs_add(workspace_toolbar, "label", map(
+        .text "", .height 1, .style_role "accent", .ellipsis true, .expand true
+    ))
+    ws_run_btn = zs_add(workspace_toolbar, "button", map(.text "Run All", .width 7, .height 1))
+    ws_run_sel_btn = zs_add(workspace_toolbar, "button", map(.text "Run Sel", .width 7, .height 1))
+    ws_disconnect_btn = zs_add(workspace_toolbar, "button", map(.text "Disconnect", .width 10, .height 1))
+    ws_lock_btn = zs_add(workspace_toolbar, "button", map(.text "Lock", .width 6, .height 1))
+    ws_quit_btn = zs_add(workspace_toolbar, "button", map(.text "Quit", .width 6, .height 1))
+    ws_splitter = zs_add(workspace_panel, "splitter", map(
+        .orientation "horizontal", .ratios [0.28, 0.72], .resizable true, .expand true
+    ))
+    schema_panel = zs_add(ws_splitter, "panel", map(.title "Schema", .layout "vertical", .padding 0, .spacing 0))
+    schema_filter_input = zs_add(schema_panel, "input", map(.height 1, .placeholder "Filter tables/views"))
+    schema_preview_btn = zs_add(schema_panel, "button", map(.text "Preview Selected", .height 1, .width 20))
+    schema_tree = zs_add(schema_panel, "tree", map(.items [], .expand true))
+    right_splitter = zs_add(ws_splitter, "splitter", map(
+        .orientation "vertical", .ratios [0.36, 0.64], .resizable true
+    ))
+    editor_panel = zs_add(right_splitter, "panel", map(.title "SQL — F5 run all · F6 run selected", .layout "vertical", .padding 0, .spacing 0))
+    sql_editor = zs_add(editor_panel, "text_area", map(.expand true, .text ""))
+    results_panel = zs_add(right_splitter, "panel", map(.title "Results", .layout "vertical", .padding 0, .spacing 0))
+    result_summary = zs_add(results_panel, "label", map(.text "Ready", .height 1, .style_role "muted", .ellipsis true))
+    result_table = zs_add(results_panel, "table", map(
+        .headers [], .rows [], .expand true, .hscroll true, .resizable_columns true
+    ))
+    workspace_status = zs_add(workspace_panel, "status_bar", map(.height 1, .expand false, .text "", .detail ""))
+
+    # Connection editor modal
+    conn_editor_modal = zs_add(0, "modal", map(
+        .x 20, .y 8, .width 58, .height 14,
+        .title "Connection", .layout "vertical", .padding 1, .spacing 0,
+        .hidden true
+    ))
+    zs_add(conn_editor_modal, "label", map(.text "Name", .height 1))
+    conn_name_input = zs_add(conn_editor_modal, "input", map(.height 1))
+    zs_add(conn_editor_modal, "label", map(.text "Engine", .height 1))
+    engine_dropdown = zs_add(conn_editor_modal, "dropdown", map(.items ["sqlite"], .selected 0, .height 1))
+    zs_add(conn_editor_modal, "label", map(.text "SQLite database file", .height 1))
+    path_row = zs_add(conn_editor_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    conn_path_input = zs_add(path_row, "input", map(.height 1, .expand true))
+    browse_btn = zs_add(path_row, "button", map(.text "Browse", .width 8, .height 1))
+    conn_readonly = zs_add(conn_editor_modal, "checkbox", map(.text "Read-only (PRAGMA query_only)", .checked false, .height 1))
+    conn_error = zs_add(conn_editor_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
+    conn_edit_buttons = zs_add(conn_editor_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    save_conn_btn = zs_add(conn_edit_buttons, "button", map(.text "Save", .width 8, .height 1))
+    cancel_conn_btn = zs_add(conn_edit_buttons, "button", map(.text "Cancel", .width 8, .height 1))
+
+    # File picker modal (only while configuring a connection)
+    file_picker_modal = zs_add(0, "modal", map(
+        .x 18, .y 4, .width 64, .height 22,
+        .title "Choose SQLite database file", .layout "vertical", .padding 1, .spacing 0,
+        .hidden true
+    ))
+    file_picker_hint = zs_add(file_picker_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
+    file_selector = zs_add(file_picker_modal, "file_selector", map(.path ".", .expand true))
+    file_pick_buttons = zs_add(file_picker_modal, "container", map(.layout "horizontal", .height 1, .expand false))
+    file_pick_cancel_btn = zs_add(file_pick_buttons, "button", map(.text "Cancel", .width 8, .height 1))
+
+    # Confirm modal
+    confirm_modal = zs_add(0, "modal", map(
+        .x 20, .y 10, .width 60, .height 9,
+        .title "Confirm", .layout "vertical", .padding 1, .spacing 1,
+        .hidden true
+    ))
+    confirm_label = zs_add(confirm_modal, "label", map(.text "", .expand true))
+    confirm_buttons = zs_add(confirm_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    confirm_cancel_btn = zs_add(confirm_buttons, "button", map(.text "Cancel", .width 8, .height 1))
+    confirm_yes_btn = zs_add(confirm_buttons, "button", map(.text "Confirm", .width 10, .height 1))
+
+    # Viewer modal (help, errors, row details)
+    viewer_modal = zs_add(0, "modal", map(
+        .x 12, .y 4, .width 76, .height 22,
+        .title "Viewer", .layout "vertical", .padding 1, .spacing 0,
+        .hidden true
+    ))
+    viewer_log = zs_add(viewer_modal, "log_view", map(.items [], .follow false, .expand true))
+    viewer_hint = zs_add(viewer_modal, "label", map(.text "", .height 1, .style_role "muted"))
+
+    # History modal
+    history_modal = zs_add(0, "modal", map(
+        .x 12, .y 5, .width 76, .height 20,
+        .title "Query History", .layout "vertical", .padding 1, .spacing 0,
+        .hidden true
+    ))
+    history_palette = zs_add(history_modal, "command_palette", map(.items [], .expand true))
+    history_hint = zs_add(history_modal, "label", map(.text "Type to filter  ·  Enter load  ·  Esc close", .height 1, .style_role "muted"))
+
+    # Export modal
+    export_modal = zs_add(0, "modal", map(
+        .x 20, .y 10, .width 62, .height 11,
+        .title "Export Results", .layout "vertical", .padding 1, .spacing 1,
+        .hidden true
+    ))
+    zs_add(export_modal, "label", map(.text "Output path", .height 1))
+    export_path_input = zs_add(export_modal, "input", map(.height 1))
+    export_error = zs_add(export_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
+    export_buttons = zs_add(export_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    export_csv_btn = zs_add(export_buttons, "button", map(.text "Export CSV", .width 11, .height 1))
+    export_json_btn = zs_add(export_buttons, "button", map(.text "Export JSON", .width 12, .height 1))
+    export_cancel_btn = zs_add(export_buttons, "button", map(.text "Cancel", .width 8, .height 1))
+
+    # Context menu popup (schema tree / editor right-click)
+    context_backdrop = zs_add(0, "container", map(
+        .x 1, .y 1, .width 100, .height 30, .hidden true
+    ))
+    context_modal = zs_add(0, "modal", map(
+        .x 10, .y 6, .width 34, .height 8,
+        .title "Actions", .layout "vertical", .padding 0, .spacing 0,
+        .hidden true
+    ))
+    context_menu = zs_add(context_modal, "menu", map(.items [], .selected 0, .expand true, .activate_on_select true))
+
+    # Change vault password modal
+    change_pw_modal = zs_add(0, "modal", map(
+        .x 20, .y 8, .width 60, .height 14,
+        .title "Change Vault Password", .layout "vertical", .padding 1, .spacing 0,
+        .hidden true
+    ))
+    cp_help = zs_add(change_pw_modal, "label", map(
+        .text "Re-encrypt all saved connections with a new master password.", .height 1, .style_role "muted", .ellipsis true
+    ))
+    zs_add(change_pw_modal, "label", map(.text "Current master password", .height 1))
+    cp_current_input = zs_add(change_pw_modal, "input", map(.height 1, .masked true))
+    zs_add(change_pw_modal, "label", map(.text "New master password (minimum 6 characters)", .height 1))
+    cp_new_input = zs_add(change_pw_modal, "input", map(.height 1, .masked true))
+    zs_add(change_pw_modal, "label", map(.text "Confirm new password", .height 1))
+    cp_confirm_input = zs_add(change_pw_modal, "input", map(.height 1, .masked true))
+    cp_error = zs_add(change_pw_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
+    cp_buttons = zs_add(change_pw_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    cp_change_btn = zs_add(cp_buttons, "button", map(.text "Change Password", .width 15, .height 1))
+    cp_cancel_btn = zs_add(cp_buttons, "button", map(.text "Cancel", .width 8, .height 1))
+
+    if cli_change_mode
+        rt::set(menubar, map(.hidden true))
+        zs_show_change_password(true)
+    else if is_file(vault_file)
+        zs_show_vault_screen(false)
+    else
+        zs_show_vault_screen(true)
+    endif
+    zs_refresh_menu()
+    rt::render()
+
+    quit = false
+    while not quit
+        if query_launch_pending
+            lreq = query_launch_req
+            lsql = query_launch_sql
+            lwrite = query_launch_write
+            @query_launch_pending = false
+            async query_tasks zs_run_sql_task(lreq, db_handle, lsql, lwrite, query_limit) lreq.as_string
+        endif
+        if meta_launch_pending
+            mreq = meta_launch_req
+            mkind = meta_launch_kind
+            mtable = meta_launch_table
+            @meta_launch_pending = false
+            if app_mode == "workspace" and db_handle != nil
+                @meta_running = true
+                mkey = "meta_" + mreq.as_string
+                async query_tasks zs_run_meta_task(mreq, db_handle, mkind, mtable) mkey
+            endif
+        endif
+        ev = rt::poll(-1)
+        if ev == nil
+            break
+        endif
+        typ = ev["type"]
+
+        if typ == "sql_result"
+            zs_handle_sql_result(ev)
+            continue
+        endif
+        if typ == "meta_result"
+            if ev["request"].as_int == meta_req_id
+                @meta_running = false
+                if app_mode == "workspace"
+                    if ev["ok"] == true
+                        zs_open_viewer(ev["title"].as_string, ev["lines"], ev["text"].as_string)
+                    else
+                        errmsg = ev["error"].as_string
+                        zs_open_viewer("Schema inspection error", [errmsg], errmsg)
+                    endif
+                endif
+            endif
+            continue
+        endif
+
+        if typ == "key" and (ev["key"] == "ctrl_c" or ev["key"] == "ctrl_q")
+            quit = true
+            continue
+        endif
+
+        if typ == "key" and ev["key"] == "escape" and active_modal != ""
+            zs_close_modal()
+            if cli_change_mode and active_modal == ""
+                quit = true
+            endif
+            continue
+        endif
+
+        if active_modal != ""
+            zs_handle_modal_event(ev)
+            if cli_change_mode and active_modal == ""
+                quit = true
+            endif
+            continue
+        endif
+
+        if typ == "activate" and ev["widget"] == menubar
+            cmd = ""
+            on key(ref ev, "command") do cmd = ev["command"].as_string
+            if cmd == "quit"
+                quit = true
+            else if cmd == "cancel" or cmd == "disconnect" or cmd == "lock"
+                if query_running and app_mode == "workspace"
+                    old_req = query_req_id
+                    try cancel("query_tasks", old_req.as_string) catch err endtry
+                    @query_req_id = old_req + 1
+                    @query_running = false
+                    @query_cancel_requested = false
+                endif
+                if cmd == "cancel"
+                    if app_mode == "workspace"
+                        rt::set(result_summary, map(.text "Query cancelled"))
+                        zs_ws_status("Query cancelled.", zs_ws_detail())
+                    endif
+                    zs_refresh_menu()
+                else if cmd == "disconnect"
+                    on app_mode == "workspace" do zs_disconnect_to_manager()
+                else if cmd == "lock"
+                    on app_mode == "manager" or app_mode == "workspace" do zs_lock_app()
+                endif
+            else
+                zs_run_menu_command(cmd)
+            endif
+            continue
+        endif
+
+        if app_mode == "setup" or app_mode == "unlock"
+            if typ == "submit"
+                zs_attempt_vault_action()
+            else if typ == "activate"
+                if ev["widget"] == unlock_btn
+                    zs_attempt_vault_action()
+                else if ev["widget"] == reset_btn
+                    zs_request_reset_vault()
+                else if ev["widget"] == quit_btn
+                    quit = true
+                endif
+            endif
+            continue
+        endif
+
+        if app_mode == "manager"
+            if typ == "select" and ev["widget"] == conn_table
+                @manager_selected = ev["index"].as_int
+                zs_refresh_menu()
+            else if typ == "activate"
+                if ev["widget"] == conn_table
+                    @manager_selected = ev["index"].as_int
+                    zs_connect_selected()
+                else if ev["widget"] == conn_new_btn
+                    zs_open_connection_editor(-1)
+                else if ev["widget"] == conn_connect_btn
+                    zs_connect_selected()
+                else if ev["widget"] == conn_edit_btn
+                    zs_open_connection_editor(manager_selected)
+                else if ev["widget"] == conn_delete_btn
+                    zs_request_delete_connection()
+                else if ev["widget"] == conn_lock_btn
+                    zs_lock_app()
+                else if ev["widget"] == conn_help_btn
+                    zs_show_help()
+                else if ev["widget"] == conn_quit_btn
+                    quit = true
+                endif
+            else if typ == "key"
+                k = ev["key"]
+                if k == "f1"
+                    zs_show_help()
+                else if k == "char"
+                    ch = ev["ch"].as_string
+                    if ch == "n"
+                        zs_open_connection_editor(-1)
+                    else if ch == "e"
+                        zs_open_connection_editor(manager_selected)
+                    else if ch == "d"
+                        zs_request_delete_connection()
+                    else if ch == "?" or ch == "h"
+                        zs_show_help()
+                    else if ch == "q"
+                        quit = true
+                    endif
+                else if k == "ctrl_l"
+                    zs_lock_app()
+                endif
+            endif
+            continue
+        endif
+
+        if app_mode == "workspace"
+            if typ == "resize"
+                zs_layout_ui()
+            else if typ == "submit" and ev["widget"] == sql_editor
+                zs_execute_current_query()
+            else if typ == "change" and ev["widget"] == schema_filter_input
+                @schema_filter = ev["text"].as_string
+                zs_rebuild_schema_tree()
+            else if typ == "cancel" and ev["widget"] == sql_editor
+                if query_running
+                    old_req = query_req_id
+                    try cancel("query_tasks", old_req.as_string) catch err endtry
+                    @query_req_id = old_req + 1
+                    @query_running = false
+                    @query_cancel_requested = false
+                    rt::set(result_summary, map(.text "Query cancelled"))
+                    zs_ws_status("Query cancelled.", zs_ws_detail())
+                    zs_refresh_menu()
+                endif
+            else if typ == "context" and (ev["widget"] == schema_tree or ev["widget"] == sql_editor or ev["widget"] == editor_panel)
+                zs_handle_context_event(ev)
+            else if typ == "select" and ev["widget"] == schema_tree
+                zs_schema_hint(ev["text"].as_string)
+            else if typ == "toggle" and ev["widget"] == schema_tree
+                text = ev["text"].as_string
+                on zs_table_exists(text) do zs_schema_hint(text)
+            else if typ == "activate"
+                if ev["widget"] == result_table
+                    idx = ev["index"].as_int
+                    zs_open_row_details(idx)
+                else if ev["widget"] == ws_run_btn
+                    zs_execute_current_query()
+                else if ev["widget"] == ws_run_sel_btn
+                    zs_execute_selection()
+                else if ev["widget"] == schema_preview_btn
+                    zs_preview_selected_table()
+                else if ev["widget"] == ws_disconnect_btn
+                    if query_running
+                        old_req = query_req_id
+                        try cancel("query_tasks", old_req.as_string) catch err endtry
+                        @query_req_id = old_req + 1
+                        @query_running = false
+                    endif
+                    zs_disconnect_to_manager()
+                else if ev["widget"] == ws_lock_btn
+                    if query_running
+                        old_req = query_req_id
+                        try cancel("query_tasks", old_req.as_string) catch err endtry
+                        @query_req_id = old_req + 1
+                        @query_running = false
+                    endif
+                    zs_lock_app()
+                else if ev["widget"] == ws_quit_btn
+                    quit = true
+                endif
+            else if typ == "copy"
+                if ev["widget"] == result_table
+                    zs_ws_status("Copied selection to clipboard.", zs_ws_detail())
+                endif
+            else if typ == "key"
+                k = ev["key"]
+                if k == "f1"
+                    zs_show_help()
+                else if k == "f2"
+                    zs_open_history()
+                else if k == "f3"
+                    zs_open_export_modal()
+                else if k == "f4"
+                    zs_load_schema()
+                else if k == "f5"
+                    if ev["shift"] == true
+                        zs_execute_selection()
+                    else
+                        zs_execute_current_query()
+                    endif
+                else if k == "f6"
+                    zs_execute_selection()
+                else if k == "ctrl_p"
+                    zs_preview_selected_table()
+                else if k == "escape"
+                    if query_running
+                        old_req = query_req_id
+                        try cancel("query_tasks", old_req.as_string) catch err endtry
+                        @query_req_id = old_req + 1
+                        @query_running = false
+                        @query_cancel_requested = false
+                        rt::set(result_summary, map(.text "Query cancelled"))
+                        zs_ws_status("Query cancelled.", zs_ws_detail())
+                        zs_refresh_menu()
+                    endif
+                else if k == "ctrl_l"
+                    if query_running
+                        old_req = query_req_id
+                        try cancel("query_tasks", old_req.as_string) catch err endtry
+                        @query_req_id = old_req + 1
+                        @query_running = false
+                    endif
+                    zs_lock_app()
+                else if k == "ctrl_o"
+                    if query_running
+                        old_req = query_req_id
+                        try cancel("query_tasks", old_req.as_string) catch err endtry
+                        @query_req_id = old_req + 1
+                        @query_running = false
+                    endif
+                    zs_disconnect_to_manager()
+                endif
+            endif
+            continue
+        endif
+    endwhile
+    zs_close_connection()
+    rt::close()
+    if cli_change_mode and cli_change_done
+        println "Vault password changed."
+    endif
+catch err
+    try
+        zs_close_connection()
+    catch e2
+    endtry
+    try
+        rt::close()
+    catch e3
+    endtry
+    println "zasql error: ", err
+    throw err
+endtry

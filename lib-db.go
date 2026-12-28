@@ -4,76 +4,137 @@ package main
 
 import (
 	"context"
-    "database/sql"
-    "encoding/json"
-    "errors"
-    "fmt"
-    "os"
-    "strconv"
-    "strings"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 
-    _ "github.com/go-sql-driver/mysql"
-    "gopkg.in/yaml.v3"
+	_ "github.com/go-sql-driver/mysql"
+	"gopkg.in/yaml.v3"
 )
 
 func buildDbLib() {
 
-    features["db"] = Feature{version: 1, category: "db"}
-	categories["db"] = []string{"db_init", "db_query", "db_close", "db_begin", "db_commit", "db_rollback"} // ,"db_prepared_query"}
+	features["db"] = Feature{version: 1, category: "db"}
+	categories["db"] = []string{"db_init", "db_open", "db_query", "db_exec", "db_close", "db_begin", "db_commit", "db_rollback"} // ,"db_prepared_query"}
 
-    // open a db connection
-    slhelp["db_init"] = LibHelp{in: "string", out: "handle",
-        action: "Returns a database connection [#i1]handle[#i0], with a default schema of [#i1]string[#i0] based on\n[#SOL]" +
-            "inbound environmental variables. (ZA_DB_HOST, ZA_DB_ENGINE, ZA_DB_PORT, ZA_DB_USER, ZA_DB_PASS.)\n[#SOL]" +
-            "Supported engine types: 'mysql' and 'sqlite3'."}
-    stdlib["db_init"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("db_init", args, 1, "1", "string"); !ok {
-            return nil, err
-        }
+	// open a db connection
+	slhelp["db_init"] = LibHelp{in: "string", out: "handle",
+		action: "Returns a database connection [#i1]handle[#i0], with a default schema of [#i1]string[#i0] based on\n[#SOL]" +
+			"inbound environmental variables. (ZA_DB_HOST, ZA_DB_ENGINE, ZA_DB_PORT, ZA_DB_USER, ZA_DB_PASS.)\n[#SOL]" +
+			"Supported engine types: 'mysql' and 'sqlite3'."}
+	stdlib["db_init"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_init", args, 1, "1", "string"); !ok {
+			return nil, err
+		}
 
-        schema := args[0].(string)
+		schema := args[0].(string)
 
-        dbhost, ex_host := os.LookupEnv("ZA_DB_HOST")
-        dbeng, ex_eng := os.LookupEnv("ZA_DB_ENGINE")
-        dbport, ex_port := os.LookupEnv("ZA_DB_PORT")
-        dbuser, ex_user := os.LookupEnv("ZA_DB_USER")
-        dbpass, ex_pass := os.LookupEnv("ZA_DB_PASS")
+		dbhost, ex_host := os.LookupEnv("ZA_DB_HOST")
+		dbeng, ex_eng := os.LookupEnv("ZA_DB_ENGINE")
+		dbport, ex_port := os.LookupEnv("ZA_DB_PORT")
+		dbuser, ex_user := os.LookupEnv("ZA_DB_USER")
+		dbpass, ex_pass := os.LookupEnv("ZA_DB_PASS")
 
-        if !ex_eng {
-            return nil, errors.New("Error: No DB engine specified.")
-        }
+		if !ex_eng {
+			return nil, errors.New("Error: No DB engine specified.")
+		}
 
-        // instantiate the db connection:
-        var dbh *sql.DB
+		// instantiate the db connection:
+		var dbh *sql.DB
 
-        switch dbeng {
-        case "mysql":
-            if !(ex_host || ex_port || ex_user || ex_pass) {
-                return nil, errors.New("Error: Missing DB details at startup.")
-            }
-            dbh, err = sql.Open(dbeng, dbuser+":"+dbpass+"@tcp("+dbhost+":"+dbport+")/"+schema)
-        case "sqlite3":
-            dbh, err = sql.Open(dbeng, schema) // schema will be path or uri
-        default:
-            return nil, fmt.Errorf("unsupported DB engine '%s' (supported: mysql, sqlite3)", dbeng)
-        }
-        if err != nil {
-            return nil, err
-        }
+		switch dbeng {
+		case "mysql":
+			if !(ex_host || ex_port || ex_user || ex_pass) {
+				return nil, errors.New("Error: Missing DB details at startup.")
+			}
+			dbh, err = sql.Open(dbeng, dbuser+":"+dbpass+"@tcp("+dbhost+":"+dbport+")/"+schema)
+		case "sqlite3":
+			dbh, err = sql.Open(dbeng, schema) // schema will be path or uri
+		default:
+			return nil, fmt.Errorf("unsupported DB engine '%s' (supported: mysql, sqlite3)", dbeng)
+		}
+		if err != nil {
+			return nil, err
+		}
 
-        return dbh, err
+		return dbh, err
 
-    }
+	}
 
-    // close a db connection
-    slhelp["db_close"] = LibHelp{in: "handle", out: "", action: "Closes the database connection."}
-    stdlib["db_close"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-        if ok, err := expect_args("db_close", args, 1, "1", "*sql.DB"); !ok {
-            return nil, err
-        }
-        args[0].(*sql.DB).Close()
-        return nil, nil
-    }
+	slhelp["db_open"] = LibHelp{in: "engine,dsn[,options]", out: "*sql.DB", action: "Opens a database connection explicitly. Supported engines: 'sqlite'/'sqlite3' and 'mysql'. Optional options map supports .read_only true for SQLite."}
+	stdlib["db_open"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_open", args, 2,
+			"3", "string", "string", "map",
+			"2", "string", "string"); !ok {
+			return nil, err
+		}
+		engine := strings.ToLower(strings.TrimSpace(args[0].(string)))
+		dsn := args[1].(string)
+		if dsn == "" {
+			return nil, errors.New("db_open: dsn/path must not be empty")
+		}
+		readOnly := false
+		if len(args) == 3 && args[2] != nil {
+			opts, err := dbOptionsMap(args[2])
+			if err != nil {
+				return nil, err
+			}
+			if raw, ok := opts["read_only"]; ok {
+				b, ok := raw.(bool)
+				if !ok {
+					return nil, errors.New("db_open: read_only must be boolean")
+				}
+				readOnly = b
+			}
+		}
+		var driver, target string
+		switch engine {
+		case "sqlite", "sqlite3":
+			driver, target = "sqlite3", dsn
+		case "mysql":
+			if readOnly {
+				return nil, errors.New("db_open: read_only is not supported for mysql yet")
+			}
+			driver, target = "mysql", dsn
+		default:
+			return nil, fmt.Errorf("unsupported DB engine '%s' (supported: sqlite, sqlite3, mysql)", engine)
+		}
+		dbh, err := sql.Open(driver, target)
+		if err != nil {
+			return nil, err
+		}
+		if driver == "sqlite3" && readOnly {
+			dbh.SetMaxOpenConns(1)
+			dbh.SetMaxIdleConns(1)
+		}
+		ctx := currentTaskContext()
+		if err := dbh.PingContext(ctx); err != nil {
+			dbh.Close()
+			return nil, fmt.Errorf("db_open: connection failed: %v", err)
+		}
+		if driver == "sqlite3" && readOnly {
+			if _, err := dbh.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+				dbh.Close()
+				return nil, fmt.Errorf("db_open: could not enable read-only mode: %v", err)
+			}
+		}
+		return dbh, nil
+	}
+
+	// close a db connection
+	slhelp["db_close"] = LibHelp{in: "handle", out: "", action: "Closes the database connection."}
+	stdlib["db_close"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_close", args, 1, "1", "*sql.DB"); !ok {
+			return nil, err
+		}
+		args[0].(*sql.DB).Close()
+		return nil, nil
+	}
 
 	slhelp["db_begin"] = LibHelp{in: "db_handle", out: "*sql.Tx", action: "Begins an explicit transaction on a *sql.DB handle. Use the returned *sql.Tx with db_query, db_commit, or db_rollback."}
 	stdlib["db_begin"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
@@ -109,22 +170,22 @@ func buildDbLib() {
 		return true, nil
 	}
 
-	slhelp["db_query"] = LibHelp{in: "handle,query[,options]", out: "string", action: `Database query with optional map configuration. Options: map(.params [values], .separator "|", .timeout 30000, .limit 100, .format "string|json|csv|tsv|table|map|array|yaml|xml|jsonl"). The optional .timeout value is in milliseconds and overrides the db_query default for this call.`}
-    stdlib["db_query"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+	slhelp["db_query"] = LibHelp{in: "handle,query[,options]", out: "string|map", action: `Database query with optional map configuration. Options: map(.params [values], .separator "|", .timeout 30000, .limit 100, .format "string|json|csv|tsv|table|map|array|grid|yaml|xml|jsonl"). The optional .timeout value is in milliseconds and overrides the db_query default for this call. The "grid" format returns map(.columns, .types, .rows, .row_count, .truncated).`}
+	stdlib["db_query"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("db_query", args, 6,
-            "3", "*sql.DB", "string", "map",
-            "3", "*sql.DB", "string", "string",
+			"3", "*sql.DB", "string", "map",
+			"3", "*sql.DB", "string", "string",
 			"2", "*sql.DB", "string",
 			"3", "*sql.Tx", "string", "map",
 			"3", "*sql.Tx", "string", "string",
 			"2", "*sql.Tx", "string"); !ok {
-            return nil, err
-        }
+			return nil, err
+		}
 
-        var q string
-        var dbh *sql.DB
+		var q string
+		var dbh *sql.DB
 		var txh *sql.Tx
-        var options map[string]interface{}
+		var options map[string]interface{}
 
 		switch h := args[0].(type) {
 		case *sql.DB:
@@ -134,76 +195,76 @@ func buildDbLib() {
 		default:
 			return nil, errors.New("db_query handle must be *sql.DB or *sql.Tx")
 		}
-        q = args[1].(string)
+		q = args[1].(string)
 
-        // Parse options if provided
-        if len(args) == 3 {
-            switch v := args[2].(type) {
-            case map[string]interface{}:
-                options = v
-            case map[any]any:
-                options = make(map[string]interface{})
-                for key, val := range v {
-                    if ks, ok := key.(string); ok {
-                        options[ks] = val
-                    }
-                }
-            case string:
-                // Backward compatibility: treat string as separator
-                options = map[string]interface{}{"separator": v}
-            default:
-                return nil, errors.New("db_query third argument must be map (options) or string (separator)")
-            }
-        }
+		// Parse options if provided
+		if len(args) == 3 {
+			switch v := args[2].(type) {
+			case map[string]interface{}:
+				options = v
+			case map[any]any:
+				options = make(map[string]interface{})
+				for key, val := range v {
+					if ks, ok := key.(string); ok {
+						options[ks] = val
+					}
+				}
+			case string:
+				// Backward compatibility: treat string as separator
+				options = map[string]interface{}{"separator": v}
+			default:
+				return nil, errors.New("db_query third argument must be map (options) or string (separator)")
+			}
+		}
 
-        // Set defaults
-        fsep := "|"
-        limit := -1
-        format := "string" // Default format
+		// Set defaults
+		fsep := "|"
+		limit := -1
+		format := "string" // Default format
 		queryTimeoutMs, _ := getTimeoutMs(timeoutDbQuery)
-        var params []interface{}
+		var params []interface{}
 
-        // Extract options
-        if options != nil {
-            if sep, exists := options["separator"]; exists {
-                if sepStr, ok := sep.(string); ok {
-                    fsep = sepStr
-                }
-            }
-            if l, exists := options["limit"]; exists {
-                if lInt, ok := l.(int); ok {
-                    limit = lInt
-                } else if lFloat, ok := l.(float64); ok {
-                    limit = int(lFloat)
-                }
-            }
-            if f, exists := options["format"]; exists {
-                if fStr, ok := f.(string); ok {
-                    // Validate format option
-                    validFormats := []string{"string", "json", "csv", "tsv", "table", "map", "array", "yaml", "xml", "jsonl"}
-                    valid := false
-                    for _, vf := range validFormats {
-                        if fStr == vf {
-                            valid = true
-                            break
-                        }
-                    }
-                    if !valid {
-                        return nil, fmt.Errorf("invalid format '%s'. Valid formats: %v", fStr, validFormats)
-                    }
-                    format = fStr
-                }
-            }
-            if p, exists := options["params"]; exists {
-                if pSlice, ok := p.([]interface{}); ok {
-                    params = pSlice
-                } else if pArray, ok := p.([]any); ok {
-                    params = make([]interface{}, len(pArray))
-                    for i, v := range pArray {
-                        params[i] = v
-                    }
-                }
-            }
+		// Extract options
+		if options != nil {
+			if sep, exists := options["separator"]; exists {
+				if sepStr, ok := sep.(string); ok {
+					fsep = sepStr
+				}
+			}
+			if l, exists := options["limit"]; exists {
+				if lInt, ok := l.(int); ok {
+					limit = lInt
+				} else if lFloat, ok := l.(float64); ok {
+					limit = int(lFloat)
+				}
+			}
+			if f, exists := options["format"]; exists {
+				if fStr, ok := f.(string); ok {
+					// Validate format option
+					validFormats := []string{"string", "json", "csv", "tsv", "table", "map", "array", "grid", "yaml", "xml", "jsonl"}
+					valid := false
+					for _, vf := range validFormats {
+						if fStr == vf {
+							valid = true
+							break
+						}
+					}
+					if !valid {
+						return nil, fmt.Errorf("invalid format '%s'. Valid formats: %v", fStr, validFormats)
+					}
+					format = fStr
+				}
+			}
+			if p, exists := options["params"]; exists {
+				if pSlice, ok := p.([]interface{}); ok {
+					params = pSlice
+				} else if pArray, ok := p.([]any); ok {
+					params = make([]interface{}, len(pArray))
+					for i, v := range pArray {
+						params[i] = v
+					}
+				}
+			}
 			if t, exists := options["timeout"]; exists {
 				ms, err := parseTimeoutMilliseconds(t)
 				if err != nil {
@@ -217,7 +278,7 @@ func buildDbLib() {
 				}
 				queryTimeoutMs = ms
 			}
-        }
+		}
 
 		ctx := currentTaskContext()
 		var cancel context.CancelFunc
@@ -229,14 +290,14 @@ func buildDbLib() {
 		// Test connection (DB handles only; a transaction is already pinned to a connection)
 		if txh == nil {
 			if err := dbh.PingContext(ctx); err != nil {
-            return nil, fmt.Errorf("database connection failed: %v", err)
-        }
+				return nil, fmt.Errorf("database connection failed: %v", err)
+			}
 		}
 
-        // Execute query with or without parameters
-        var rows *sql.Rows
-        if len(params) > 0 {
-            // Use prepared statement
+		// Execute query with or without parameters
+		var rows *sql.Rows
+		if len(params) > 0 {
+			// Use prepared statement
 			var stmt *sql.Stmt
 			var err error
 			if txh != nil {
@@ -244,582 +305,738 @@ func buildDbLib() {
 			} else {
 				stmt, err = dbh.PrepareContext(ctx, q)
 			}
-            if err != nil {
-                return nil, fmt.Errorf("failed to prepare statement: %v", err)
-            }
-            defer stmt.Close()
+			if err != nil {
+				return nil, fmt.Errorf("failed to prepare statement: %v", err)
+			}
+			defer stmt.Close()
 
 			rows, err = stmt.QueryContext(ctx, params...)
-            if err != nil {
-                return nil, fmt.Errorf("failed to execute prepared statement: %v", err)
-            }
-        } else {
-            // Use direct query
+			if err != nil {
+				return nil, fmt.Errorf("failed to execute prepared statement: %v", err)
+			}
+		} else {
+			// Use direct query
 			var err error
 			if txh != nil {
 				rows, err = txh.QueryContext(ctx, q)
 			} else {
 				rows, err = dbh.QueryContext(ctx, q)
 			}
-            if err != nil {
-                return nil, fmt.Errorf("failed to execute query: %v", err)
-            }
-        }
-        defer rows.Close()
+			if err != nil {
+				return nil, fmt.Errorf("failed to execute query: %v", err)
+			}
+		}
+		defer rows.Close()
 
-        // Get column information
-        _, err = rows.ColumnTypes()
-        if err != nil {
-            return nil, fmt.Errorf("failed to get column types: %v", err)
-        }
+		// Get column information
+		_, err = rows.ColumnTypes()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get column types: %v", err)
+		}
 
-        // Get column names
-        columnNames, err := rows.Columns()
-        if err != nil {
-            return nil, fmt.Errorf("failed to get column names: %v", err)
-        }
+		// Get column names
+		columnNames, err := rows.Columns()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get column names: %v", err)
+		}
 
-        // Process results based on format
-        switch format {
-        case "json":
-            return formatJSON(rows, columnNames, limit)
-        case "csv":
-            return formatCSV(rows, columnNames, limit)
-        case "tsv":
-            return formatTSV(rows, columnNames, limit)
-        case "table":
-            return formatTable(rows, columnNames, limit)
-        case "map":
-            return formatMap(rows, columnNames, limit)
-        case "array":
-            return formatArray(rows, columnNames, limit)
-        case "yaml":
-            return formatYAML(rows, columnNames, limit)
-        case "xml":
-            return formatXML(rows, columnNames, limit)
-        case "jsonl":
-            return formatJSONL(rows, columnNames, limit)
-        case "string":
-            fallthrough
-        default:
-            return formatString(rows, fsep, limit)
-        }
-    }
+		// Process results based on format
+		switch format {
+		case "json":
+			return formatJSON(rows, columnNames, limit)
+		case "csv":
+			return formatCSV(rows, columnNames, limit)
+		case "tsv":
+			return formatTSV(rows, columnNames, limit)
+		case "table":
+			return formatTable(rows, columnNames, limit)
+		case "map":
+			return formatMap(rows, columnNames, limit)
+		case "array":
+			return formatArray(rows, columnNames, limit)
+		case "grid":
+			return formatGrid(rows, columnNames, limit)
+		case "yaml":
+			return formatYAML(rows, columnNames, limit)
+		case "xml":
+			return formatXML(rows, columnNames, limit)
+		case "jsonl":
+			return formatJSONL(rows, columnNames, limit)
+		case "string":
+			fallthrough
+		default:
+			return formatString(rows, fsep, limit)
+		}
+	}
+
+	slhelp["db_exec"] = LibHelp{in: "handle,query[,options]", out: "map", action: `Executes a statement against a *sql.DB or *sql.Tx without returning rows. Options: map(.params [values], .timeout 30000). Returns map(.rows_affected, .last_insert_id).`}
+	stdlib["db_exec"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_exec", args, 4,
+			"3", "*sql.DB", "string", "map",
+			"2", "*sql.DB", "string",
+			"3", "*sql.Tx", "string", "map",
+			"2", "*sql.Tx", "string"); !ok {
+			return nil, err
+		}
+		var dbh *sql.DB
+		var txh *sql.Tx
+		switch h := args[0].(type) {
+		case *sql.DB:
+			dbh = h
+		case *sql.Tx:
+			txh = h
+		default:
+			return nil, errors.New("db_exec handle must be *sql.DB or *sql.Tx")
+		}
+		query := args[1].(string)
+		var params []any
+		timeoutMs, _ := getTimeoutMs(timeoutDbQuery)
+		if len(args) == 3 && args[2] != nil {
+			opts, err := dbOptionsMap(args[2])
+			if err != nil {
+				return nil, err
+			}
+			if p, exists := opts["params"]; exists {
+				pv, ok := p.([]any)
+				if !ok {
+					return nil, errors.New("db_exec: params must be an array")
+				}
+				params = pv
+			}
+			if t, exists := opts["timeout"]; exists {
+				ms, err := parseTimeoutMilliseconds(t)
+				if err != nil {
+					return nil, fmt.Errorf("invalid db_exec timeout: %w", err)
+				}
+				timeoutMs = ms
+			} else if t, exists := opts["timeout_ms"]; exists {
+				ms, err := parseTimeoutMilliseconds(t)
+				if err != nil {
+					return nil, fmt.Errorf("invalid db_exec timeout: %w", err)
+				}
+				timeoutMs = ms
+			}
+		}
+		ctx := currentTaskContext()
+		var cancel context.CancelFunc
+		if timeoutMs > 0 {
+			ctx, cancel = context.WithTimeout(ctx, timeoutDurationMs(timeoutMs))
+			defer cancel()
+		}
+		var result sql.Result
+		var execErr error
+		if txh != nil {
+			if len(params) > 0 {
+				result, execErr = txh.ExecContext(ctx, query, params...)
+			} else {
+				result, execErr = txh.ExecContext(ctx, query)
+			}
+		} else {
+			if len(params) > 0 {
+				result, execErr = dbh.ExecContext(ctx, query, params...)
+			} else {
+				result, execErr = dbh.ExecContext(ctx, query)
+			}
+		}
+		if execErr != nil {
+			return nil, fmt.Errorf("failed to execute statement: %v", execErr)
+		}
+		out := map[string]any{"rows_affected": int64(0), "last_insert_id": int64(0)}
+		if n, err := result.RowsAffected(); err == nil {
+			out["rows_affected"] = n
+		}
+		if id, err := result.LastInsertId(); err == nil {
+			out["last_insert_id"] = id
+		}
+		return out, nil
+	}
+}
+
+func dbOptionsMap(v any) (map[string]any, error) {
+	switch m := v.(type) {
+	case map[string]any:
+		return m, nil
+	case map[any]any:
+		out := make(map[string]any, len(m))
+		for k, val := range m {
+			ks, ok := k.(string)
+			if !ok {
+				return nil, errors.New("options map keys must be strings")
+			}
+			out[ks] = val
+		}
+		return out, nil
+	default:
+		return nil, errors.New("options must be a map")
+	}
+}
+
+func formatGrid(rows *sql.Rows, columnNames []string, limit int) (any, error) {
+	columns := make([]string, len(columnNames))
+	copy(columns, columnNames)
+	types := make([]string, len(columnNames))
+	if cts, err := rows.ColumnTypes(); err == nil {
+		for i, ct := range cts {
+			if i < len(types) {
+				types[i] = ct.DatabaseTypeName()
+			}
+		}
+	}
+	vals := make([]any, len(columnNames))
+	for i := range vals {
+		vals[i] = new(any)
+	}
+	outRows := make([]any, 0)
+	truncated := false
+	for rows.Next() {
+		if limit > 0 && len(outRows) >= limit {
+			truncated = true
+			break
+		}
+		if err := rows.Scan(vals...); err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
+		row := make([]any, len(columnNames))
+		for i := range vals {
+			v := *(vals[i].(*any))
+			switch x := v.(type) {
+			case nil:
+				row[i] = nil
+			case []byte:
+				row[i] = string(x)
+			case time.Time:
+				row[i] = x.Format(time.RFC3339Nano)
+			default:
+				row[i] = x
+			}
+		}
+		outRows = append(outRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
+	return map[string]any{
+		"columns":   columns,
+		"types":     types,
+		"rows":      outRows,
+		"row_count": len(outRows),
+		"truncated": truncated,
+	}, nil
 }
 
 // Helper functions for different output formats
 
 func formatJSON(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result []map[string]interface{}
-    rc := 0
+	var result []map[string]interface{}
+	rc := 0
 
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        row := make(map[string]interface{})
-        for i, val := range vals {
-            // Convert sql.RawBytes to string
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                row[columnNames[i]] = string(*rawBytes)
-            } else {
-                row[columnNames[i]] = val
-            }
-        }
-        result = append(result, row)
-        rc++
+		row := make(map[string]interface{})
+		for i, val := range vals {
+			// Convert sql.RawBytes to string
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				row[columnNames[i]] = string(*rawBytes)
+			} else {
+				row[columnNames[i]] = val
+			}
+		}
+		result = append(result, row)
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    // Convert to JSON string
-    jsonBytes, err := json.Marshal(result)
-    if err != nil {
-        return nil, fmt.Errorf("failed to marshal JSON: %v", err)
-    }
+	// Convert to JSON string
+	jsonBytes, err := json.Marshal(result)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal JSON: %v", err)
+	}
 
-    return string(jsonBytes), nil
+	return string(jsonBytes), nil
 }
 
 func formatCSV(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result strings.Builder
-    rc := 0
+	var result strings.Builder
+	rc := 0
 
-    // Add header row
-    for i, col := range columnNames {
-        if i > 0 {
-            result.WriteString(",")
-        }
-        result.WriteString(fmt.Sprintf("%q", col))
-    }
-    result.WriteString("\n")
+	// Add header row
+	for i, col := range columnNames {
+		if i > 0 {
+			result.WriteString(",")
+		}
+		result.WriteString(fmt.Sprintf("%q", col))
+	}
+	result.WriteString("\n")
 
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        for i, val := range vals {
-            if i > 0 {
-                result.WriteString(",")
-            }
-            // Convert sql.RawBytes to string and escape for CSV
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                cellValue := string(*rawBytes)
-                // Escape quotes and wrap in quotes if needed
-                if strings.Contains(cellValue, `"`) || strings.Contains(cellValue, ",") || strings.Contains(cellValue, "\n") {
-                    cellValue = strings.ReplaceAll(cellValue, `"`, `""`)
-                    cellValue = fmt.Sprintf("%q", cellValue)
-                }
-                result.WriteString(cellValue)
-            } else {
-                result.WriteString(fmt.Sprintf("%v", val))
-            }
-        }
-        result.WriteString("\n")
-        rc++
+		for i, val := range vals {
+			if i > 0 {
+				result.WriteString(",")
+			}
+			// Convert sql.RawBytes to string and escape for CSV
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				cellValue := string(*rawBytes)
+				// Escape quotes and wrap in quotes if needed
+				if strings.Contains(cellValue, `"`) || strings.Contains(cellValue, ",") || strings.Contains(cellValue, "\n") {
+					cellValue = strings.ReplaceAll(cellValue, `"`, `""`)
+					cellValue = fmt.Sprintf("%q", cellValue)
+				}
+				result.WriteString(cellValue)
+			} else {
+				result.WriteString(fmt.Sprintf("%v", val))
+			}
+		}
+		result.WriteString("\n")
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    return result.String(), nil
+	return result.String(), nil
 }
 
 func formatTable(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result []string
-    rc := 0
+	var result []string
+	rc := 0
 
-    // Calculate column widths
-    colWidths := make([]int, len(columnNames))
-    for i, col := range columnNames {
-        colWidths[i] = len(col)
-    }
+	// Calculate column widths
+	colWidths := make([]int, len(columnNames))
+	for i, col := range columnNames {
+		colWidths[i] = len(col)
+	}
 
-    // First pass: determine column widths
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	// First pass: determine column widths
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    // Store all rows to calculate widths
-    var allRows [][]string
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	// Store all rows to calculate widths
+	var allRows [][]string
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        row := make([]string, len(columnNames))
-        for i, val := range vals {
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                row[i] = string(*rawBytes)
-            } else {
-                row[i] = fmt.Sprintf("%v", val)
-            }
-            if len(row[i]) > colWidths[i] {
-                colWidths[i] = len(row[i])
-            }
-        }
-        allRows = append(allRows, row)
-        rc++
+		row := make([]string, len(columnNames))
+		for i, val := range vals {
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				row[i] = string(*rawBytes)
+			} else {
+				row[i] = fmt.Sprintf("%v", val)
+			}
+			if len(row[i]) > colWidths[i] {
+				colWidths[i] = len(row[i])
+			}
+		}
+		allRows = append(allRows, row)
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    // Build table
-    // Header
-    header := "|"
-    for i, col := range columnNames {
-        header += fmt.Sprintf(" %-*s |", colWidths[i], col)
-    }
-    result = append(result, header)
+	// Build table
+	// Header
+	header := "|"
+	for i, col := range columnNames {
+		header += fmt.Sprintf(" %-*s |", colWidths[i], col)
+	}
+	result = append(result, header)
 
-    // Separator
-    separator := "|"
-    for _, width := range colWidths {
-        separator += strings.Repeat("-", width+2) + "|"
-    }
-    result = append(result, separator)
+	// Separator
+	separator := "|"
+	for _, width := range colWidths {
+		separator += strings.Repeat("-", width+2) + "|"
+	}
+	result = append(result, separator)
 
-    // Data rows
-    for _, row := range allRows {
-        rowStr := "|"
-        for i, cell := range row {
-            rowStr += fmt.Sprintf(" %-*s |", colWidths[i], cell)
-        }
-        result = append(result, rowStr)
-    }
+	// Data rows
+	for _, row := range allRows {
+		rowStr := "|"
+		for i, cell := range row {
+			rowStr += fmt.Sprintf(" %-*s |", colWidths[i], cell)
+		}
+		result = append(result, rowStr)
+	}
 
-    return result, nil
+	return result, nil
 }
 
 func formatMap(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result []map[string]interface{}
-    rc := 0
+	var result []map[string]interface{}
+	rc := 0
 
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        row := make(map[string]interface{})
-        for i, val := range vals {
-            // Convert sql.RawBytes to appropriate type
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                // Try to convert to number if possible
-                strVal := string(*rawBytes)
-                if intVal, err := strconv.Atoi(strVal); err == nil {
-                    row[columnNames[i]] = intVal
-                } else if floatVal, err := strconv.ParseFloat(strVal, 64); err == nil {
-                    row[columnNames[i]] = floatVal
-                } else if strVal == "true" || strVal == "false" {
-                    row[columnNames[i]] = strVal == "true"
-                } else {
-                    row[columnNames[i]] = strVal
-                }
-            } else {
-                row[columnNames[i]] = val
-            }
-        }
-        result = append(result, row)
-        rc++
+		row := make(map[string]interface{})
+		for i, val := range vals {
+			// Convert sql.RawBytes to appropriate type
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				// Try to convert to number if possible
+				strVal := string(*rawBytes)
+				if intVal, err := strconv.Atoi(strVal); err == nil {
+					row[columnNames[i]] = intVal
+				} else if floatVal, err := strconv.ParseFloat(strVal, 64); err == nil {
+					row[columnNames[i]] = floatVal
+				} else if strVal == "true" || strVal == "false" {
+					row[columnNames[i]] = strVal == "true"
+				} else {
+					row[columnNames[i]] = strVal
+				}
+			} else {
+				row[columnNames[i]] = val
+			}
+		}
+		result = append(result, row)
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    return result, nil
+	return result, nil
 }
 
 func formatArray(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result [][]interface{}
-    rc := 0
+	var result [][]interface{}
+	rc := 0
 
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        row := make([]interface{}, len(columnNames))
-        for i, val := range vals {
-            // Convert sql.RawBytes to appropriate type
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                strVal := string(*rawBytes)
-                if intVal, err := strconv.Atoi(strVal); err == nil {
-                    row[i] = intVal
-                } else if floatVal, err := strconv.ParseFloat(strVal, 64); err == nil {
-                    row[i] = floatVal
-                } else if strVal == "true" || strVal == "false" {
-                    row[i] = strVal == "true"
-                } else {
-                    row[i] = strVal
-                }
-            } else {
-                row[i] = val
-            }
-        }
-        result = append(result, row)
-        rc++
+		row := make([]interface{}, len(columnNames))
+		for i, val := range vals {
+			// Convert sql.RawBytes to appropriate type
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				strVal := string(*rawBytes)
+				if intVal, err := strconv.Atoi(strVal); err == nil {
+					row[i] = intVal
+				} else if floatVal, err := strconv.ParseFloat(strVal, 64); err == nil {
+					row[i] = floatVal
+				} else if strVal == "true" || strVal == "false" {
+					row[i] = strVal == "true"
+				} else {
+					row[i] = strVal
+				}
+			} else {
+				row[i] = val
+			}
+		}
+		result = append(result, row)
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    return result, nil
+	return result, nil
 }
 
 func formatTSV(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result strings.Builder
-    rc := 0
+	var result strings.Builder
+	rc := 0
 
-    // Add header row
-    for i, col := range columnNames {
-        if i > 0 {
-            result.WriteString("\t")
-        }
-        result.WriteString(col)
-    }
-    result.WriteString("\n")
+	// Add header row
+	for i, col := range columnNames {
+		if i > 0 {
+			result.WriteString("\t")
+		}
+		result.WriteString(col)
+	}
+	result.WriteString("\n")
 
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        for i, val := range vals {
-            if i > 0 {
-                result.WriteString("\t")
-            }
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                result.WriteString(string(*rawBytes))
-            } else {
-                result.WriteString(fmt.Sprintf("%v", val))
-            }
-        }
-        result.WriteString("\n")
-        rc++
+		for i, val := range vals {
+			if i > 0 {
+				result.WriteString("\t")
+			}
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				result.WriteString(string(*rawBytes))
+			} else {
+				result.WriteString(fmt.Sprintf("%v", val))
+			}
+		}
+		result.WriteString("\n")
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    return result.String(), nil
+	return result.String(), nil
 }
 
 func formatYAML(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result []map[string]interface{}
-    rc := 0
+	var result []map[string]interface{}
+	rc := 0
 
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        row := make(map[string]interface{})
-        for i, val := range vals {
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                strVal := string(*rawBytes)
-                // Try type conversion for YAML
-                if intVal, err := strconv.Atoi(strVal); err == nil {
-                    row[columnNames[i]] = intVal
-                } else if floatVal, err := strconv.ParseFloat(strVal, 64); err == nil {
-                    row[columnNames[i]] = floatVal
-                } else if strVal == "true" || strVal == "false" {
-                    row[columnNames[i]] = strVal == "true"
-                } else {
-                    row[columnNames[i]] = strVal
-                }
-            } else {
-                row[columnNames[i]] = val
-            }
-        }
-        result = append(result, row)
-        rc++
+		row := make(map[string]interface{})
+		for i, val := range vals {
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				strVal := string(*rawBytes)
+				// Try type conversion for YAML
+				if intVal, err := strconv.Atoi(strVal); err == nil {
+					row[columnNames[i]] = intVal
+				} else if floatVal, err := strconv.ParseFloat(strVal, 64); err == nil {
+					row[columnNames[i]] = floatVal
+				} else if strVal == "true" || strVal == "false" {
+					row[columnNames[i]] = strVal == "true"
+				} else {
+					row[columnNames[i]] = strVal
+				}
+			} else {
+				row[columnNames[i]] = val
+			}
+		}
+		result = append(result, row)
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    // Convert to YAML string
-    yamlBytes, err := yaml.Marshal(result)
-    if err != nil {
-        return nil, fmt.Errorf("failed to marshal YAML: %v", err)
-    }
+	// Convert to YAML string
+	yamlBytes, err := yaml.Marshal(result)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal YAML: %v", err)
+	}
 
-    return string(yamlBytes), nil
+	return string(yamlBytes), nil
 }
 
 func formatXML(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result []string
-    rc := 0
+	var result []string
+	rc := 0
 
-    // Start XML
-    result = append(result, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-    result = append(result, "<results>")
+	// Start XML
+	result = append(result, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+	result = append(result, "<results>")
 
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        row := "  <row>"
-        for i, val := range vals {
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                cellValue := string(*rawBytes)
-                // Escape XML characters
-                cellValue = strings.ReplaceAll(cellValue, "&", "&amp;")
-                cellValue = strings.ReplaceAll(cellValue, "<", "&lt;")
-                cellValue = strings.ReplaceAll(cellValue, ">", "&gt;")
-                cellValue = strings.ReplaceAll(cellValue, "\"", "&quot;")
-                cellValue = strings.ReplaceAll(cellValue, "'", "&apos;")
-                row += fmt.Sprintf("    <%s>%s</%s>", columnNames[i], cellValue, columnNames[i])
-            } else {
-                row += fmt.Sprintf("    <%s>%v</%s>", columnNames[i], val, columnNames[i])
-            }
-        }
-        row += "  </row>"
-        result = append(result, row)
-        rc++
+		row := "  <row>"
+		for i, val := range vals {
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				cellValue := string(*rawBytes)
+				// Escape XML characters
+				cellValue = strings.ReplaceAll(cellValue, "&", "&amp;")
+				cellValue = strings.ReplaceAll(cellValue, "<", "&lt;")
+				cellValue = strings.ReplaceAll(cellValue, ">", "&gt;")
+				cellValue = strings.ReplaceAll(cellValue, "\"", "&quot;")
+				cellValue = strings.ReplaceAll(cellValue, "'", "&apos;")
+				row += fmt.Sprintf("    <%s>%s</%s>", columnNames[i], cellValue, columnNames[i])
+			} else {
+				row += fmt.Sprintf("    <%s>%v</%s>", columnNames[i], val, columnNames[i])
+			}
+		}
+		row += "  </row>"
+		result = append(result, row)
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    result = append(result, "</results>")
-    return result, nil
+	result = append(result, "</results>")
+	return result, nil
 }
 
 func formatJSONL(rows *sql.Rows, columnNames []string, limit int) (any, error) {
-    var result []string
-    rc := 0
+	var result []string
+	rc := 0
 
-    vals := make([]any, len(columnNames))
-    for i := range columnNames {
-        vals[i] = new(sql.RawBytes)
-    }
+	vals := make([]any, len(columnNames))
+	for i := range columnNames {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        row := make(map[string]interface{})
-        for i, val := range vals {
-            if rawBytes, ok := val.(*sql.RawBytes); ok {
-                row[columnNames[i]] = string(*rawBytes)
-            } else {
-                row[columnNames[i]] = val
-            }
-        }
+		row := make(map[string]interface{})
+		for i, val := range vals {
+			if rawBytes, ok := val.(*sql.RawBytes); ok {
+				row[columnNames[i]] = string(*rawBytes)
+			} else {
+				row[columnNames[i]] = val
+			}
+		}
 
-        // Convert to JSON string (one line per row)
-        jsonBytes, err := json.Marshal(row)
-        if err != nil {
-            return nil, fmt.Errorf("failed to marshal JSON: %v", err)
-        }
-        result = append(result, string(jsonBytes))
-        rc++
+		// Convert to JSON string (one line per row)
+		jsonBytes, err := json.Marshal(row)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal JSON: %v", err)
+		}
+		result = append(result, string(jsonBytes))
+		rc++
 
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    return result, nil
+	return result, nil
 }
 
 func formatString(rows *sql.Rows, separator string, limit int) (any, error) {
-    l := make([]string, 0, 50)
-    rc := 0
+	l := make([]string, 0, 50)
+	rc := 0
 
-    // Use columnNames length instead of rows.ColumnTypes()
-    columnNames, err := rows.Columns()
-    if err != nil {
-        return nil, fmt.Errorf("failed to get column names: %v", err)
-    }
-    vals := make([]any, len(columnNames))
-    for i := range vals {
-        vals[i] = new(sql.RawBytes)
-    }
+	// Use columnNames length instead of rows.ColumnTypes()
+	columnNames, err := rows.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get column names: %v", err)
+	}
+	vals := make([]any, len(columnNames))
+	for i := range vals {
+		vals[i] = new(sql.RawBytes)
+	}
 
-    for rows.Next() {
-        err := rows.Scan(vals...)
-        if err != nil {
-            return nil, fmt.Errorf("failed to scan row: %v", err)
-        }
+	for rows.Next() {
+		err := rows.Scan(vals...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan row: %v", err)
+		}
 
-        // Build row string
-        rowStr := ""
-        for v := range vals {
-            rowStr += sf("%s"+separator, vals[v])[1:]
-        }
-        if len(rowStr) > 0 {
-            rowStr = rowStr[0 : len(rowStr)-1]
-        }
+		// Build row string
+		rowStr := ""
+		for v := range vals {
+			rowStr += sf("%s"+separator, vals[v])[1:]
+		}
+		if len(rowStr) > 0 {
+			rowStr = rowStr[0 : len(rowStr)-1]
+		}
 
-        l = append(l, rowStr)
-        rc++
+		l = append(l, rowStr)
+		rc++
 
-        // Check limit
-        if limit > 0 && rc >= limit {
-            break
-        }
-    }
+		// Check limit
+		if limit > 0 && rc >= limit {
+			break
+		}
+	}
 
-    if err := rows.Err(); err != nil {
-        return nil, fmt.Errorf("error iterating rows: %v", err)
-    }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %v", err)
+	}
 
-    return l[:rc], nil
+	return l[:rc], nil
 }

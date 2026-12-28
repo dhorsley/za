@@ -2948,6 +2948,21 @@ try
 endtry
 ```
 
+For explicit connections and modern result handling:
+
+- `db_open(engine, dsn[, options])` opens `sqlite`/`sqlite3` or `mysql` directly without relying on
+  `ZA_DB_*` environment variables. SQLite accepts `.read_only: true`, which pins one connection
+  and enables `PRAGMA query_only = ON`.
+- `db_query(handle, sql, map(.format "grid", .limit 100))` returns
+  `map(.columns, .types, .rows, .row_count, .truncated)`; the `rows` arrays preserve `nil` for
+  SQL NULL and use typed scalar values where the driver provides them.
+- `db_exec(handle, sql[, options])` runs DML/DDL on a `*sql.DB` or `*sql.Tx`, accepts
+  `.params` and the usual timeout options, and returns `map(.rows_affected, .last_insert_id)`.
+- `auth::seal_text(plaintext, password[, iterations])` and `auth::open_text(envelope, password)`
+  provide password-based PBKDF2-HMAC-SHA256 + AES-256-GCM authenticated text encryption for
+  per-user encrypted configuration or credential stores. The default iteration count is 600000;
+  `seal_text` generates a fresh salt and nonce on every call.
+
 ### 38.9 YAML and Configuration Operations
 
 YAML operations are essential for managing configuration files in modern applications.
@@ -4824,9 +4839,9 @@ where, zeros
 
 ## auth
 
-**Functions (4):**
+**Functions (6):**
 
-password_hash, password_verify, random_token, secure_compare
+open_text, password_hash, password_verify, random_token, seal_text, secure_compare
 
 ## conversion
 
@@ -4855,9 +4870,9 @@ time_year, time_zone, time_zone_offset
 
 ## db
 
-**Functions (6):**
+**Functions (8):**
 
-db_begin, db_close, db_commit, db_init, db_query, db_rollback
+db_begin, db_close, db_commit, db_exec, db_init, db_open, db_query, db_rollback
 
 ## error
 
@@ -8948,7 +8963,8 @@ Why those handlers work:
   and paste through the RTUI clipboard; Backspace/Delete remove selections or
   adjacent clusters. Enter emits `submit` with `value`/`text`, while every
   edit emits `change` with `value`, `text`, and `cursor`. `max_length` limits
-  length; `masked: true` hides display without hiding event values.
+  length; `masked: true` hides display without hiding event values, and
+  disables clipboard copy/cut for the masked input.
 - `checkbox` toggles on Enter, Space, or click. With `tristate: true`, it
   cycles unchecked → checked → mixed (`indeterminate: true`); `change` events
   include `checked`, `indeterminate`, `state`, and `value`.
@@ -9003,6 +9019,9 @@ How to use it:
   `column`, `width`, and `widths`; Escape restores the prior widths and sets
   `cancelled: true`. Non-`hscroll` tables grow into unused width first, while
   `hscroll: true` enables horizontal scrolling and independent column resizing.
+  Horizontal scrolling clips cells to the table content rectangle; cells in a
+  scrollable table are ellipsized only when they exceed their column width,
+  not merely because the column extends past the current viewport edge.
 - `.tree: true` treats rows with `children` as expandable nodes. Branch
   prefixes use `tree_column` and `tree_role`; Left/Right/Enter/Space or
   clicking a prefix toggles a branch and emits `toggle`. Row maps can provide
@@ -9016,7 +9035,8 @@ Related data views:
   `items` and `selected` (zero-based).
 - `file_selector` browses directories using `path`; Enter on a directory updates
   `path` and emits `navigate`, while Enter on a file emits `activate` with its
-  full path. Typed characters jump to matching names. With `draggable: true`,
+  full path. Typed characters jump to matching names, and the mouse wheel moves
+  the selection through the list. With `draggable: true`,
   file rows carry their full path in drag payloads.
 - `fuzzy_selector` is an editable type-to-filter list: `text` is the query,
   Up/Down chooses a filtered item, and Enter emits `activate` with the chosen
@@ -9571,6 +9591,7 @@ are documented in H.4; read-only fields returned by `rt::get()` are in H.8.
 | `max_length` | int ≥ 0 / `0` | Input character limit; 0 means unlimited. |
 | `cursor` | int ≥ 0 / end of text | Input/text_area cursor position in runes; setting clamps to text length and clears selection. |
 | `masked` (alias `password`) | bool / `false` | Displays input characters as mask glyphs while preserving actual text/events. |
+| `activate_on_select` | bool / `false` | For `menu`: a single mouse click on an item emits `activate` immediately instead of waiting for a double-click. Keyboard activation is unchanged. |
 | `open` | bool / `false` | Whether dropdown/menubar popup is open. |
 | `scroll`, `scroll_x` | int ≥ 0 / `0` | Vertical and horizontal scroll offsets for scrollable widgets/inputs/tables/log views/markdown. Exact clamping is widget-specific. |
 | `follow` | bool / true for log_view | Whether `log_view` follows the end of its items; scrolling up clears follow, reaching bottom restores it. |
@@ -9774,10 +9795,13 @@ The remaining options are documented with their widgets in H.4:
   `placeholder`, `max_length`, `cursor`, `masked`/`password`. Grapheme-aware
   Left/Right/Home/End, Shift+arrow selection, Ctrl-A select all,
   Backspace/Delete, Undo/Redo (Ctrl-Z/Ctrl-Y), copy/cut/paste
-  (Ctrl-C/X/V), mouse click/drag selection, double-click word selection.
+  (Ctrl-C/X/V; copy/cut disabled when masked), mouse click/drag selection,
+  double-click word selection.
   Enter emits `submit`; edits emit `change` (`value`/`text`/`cursor`);
   cursor moves emit `cursor` (with `selection_start`); paste input uses
-  bracketed paste when available.
+  bracketed paste when available. `rt::get()` exposes `selection_start` and
+  `selection_text` for selection-aware actions (masked inputs return `""` for
+  `selection_text`).
 - **`text_area`** (aliases `textarea`, `multiline`) — Multiline editor with
   the same grapheme/selection/undo/clipboard behavior, plus Enter inserts
   newline, Up/Down preserve display column across wrapped/wide text, Home/End
@@ -9811,8 +9835,9 @@ The remaining options are documented with their widgets in H.4:
 - **`menu`** — Vertical menu of `items` (strings or maps with `label`,
   `value`/`command`, `enabled`, `checked`, `separator`). Focusable; arrow/
   Home/End/Page navigation changes `selected`, Enter/Space activates and emits
-  `activate`, clicking selects/activates. Draws selection glyph and optional
-  checkmarks/shortcuts.
+  `activate`; pointer hover moves `selected` to enabled items, and clicking
+  selects/activates (single-click activation with `activate_on_select: true`).
+  Draws selection glyph and optional checkmarks/shortcuts.
 - **`dropdown`** — One-line collapsed selector showing selected item and
   `arrow_down` glyph; `.open: true` expands items. Enter/Space/click opens or
   commits; arrows navigate; `open`, `select`, `activate`, and `close` events
@@ -9884,10 +9909,11 @@ The remaining options are documented with their widgets in H.4:
 
 - **`file_selector`** (alias `file_picker`) — Directory browser using `path`.
   On creation/path change it lists `..`, directories (with trailing `/`), and
-  files. Up/Down/Home/End/PageUp/PageDown and clicking select rows; Enter or
-  double-click on directory navigates (emits `navigate` with updated `path`),
-  on file emits `activate` with full path; typed characters jump to matching
-  entries. When `draggable: true`, rows expose full file path as drag payload.
+  files. Up/Down/Home/End/PageUp/PageDown, mouse wheel, and clicking select
+  rows; Enter or double-click on directory navigates (emits `navigate` with
+  updated `path`), on file emits `activate` with full path; typed characters
+  jump to matching entries. When `draggable: true`, rows expose full file path
+  as drag payload.
   `scroll` maintains visible selection when list exceeds height.
 - **`fuzzy_selector`** (alias `fuzzy`) — Editable filter list: shows query line
   with `> ` prompt and filtered `items` below. Typing/Backspace/Ctrl-U/Escape
@@ -10159,6 +10185,7 @@ strings, while filled/empty must be one cell.
 | `focused` | Boolean whether this widget currently has focus |
 | `allocated_x`, `allocated_y` | 1-based computed top-left position |
 | `allocated_width`, `allocated_height` | Computed cell dimensions |
+| `selection_start`, `selection_text` | For `input`/`text_area`: selection anchor rune index (`-1` when none) and currently selected substring. Masked inputs always return `""` for `selection_text` while `selection_start` remains available. |
 | `datetime`, `hex`, `time_part`, `color_channel`, `checked_indices`, `resolved_column_widths`, `selected_rows`, `effect_active`, `state`, `group_state`, `mixed`, etc. | Read-only computed/derived state for the relevant widget types |
 | `thresholds`, `drop_filter`, `series`, `items`, `rows`, `ratios` | Normalized copies of options (arrays/maps) safe to inspect |
 
