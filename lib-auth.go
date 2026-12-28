@@ -27,7 +27,10 @@ const (
 	authSealedKDFAlg      = "pbkdf2-sha256"
 	authSealedCipherAlg   = "aes-256-gcm"
 	authSealedNonceBytes  = 12
-	authSealedMaxBytes    = 16 << 20
+	authSealedTagBytes    = 16
+	authMaxPlaintextBytes = 16 << 20
+	authEnvelopeOverhead  = 4096
+	authMaxEnvelopeBytes  = ((authMaxPlaintextBytes + authSealedTagBytes + 2) / 3 * 4) + authEnvelopeOverhead
 )
 
 type authSealedKDF struct {
@@ -58,8 +61,8 @@ func authSealText(plaintext, password string, iterations int) (string, error) {
 	if password == "" {
 		return "", errors.New("seal_text: password must not be empty")
 	}
-	if len(plaintext) > authSealedMaxBytes {
-		return "", fmt.Errorf("seal_text: plaintext exceeds %d bytes", authSealedMaxBytes)
+	if len(plaintext) > authMaxPlaintextBytes {
+		return "", fmt.Errorf("seal_text: plaintext exceeds %d bytes", authMaxPlaintextBytes)
 	}
 	if iterations == 0 {
 		iterations = authDefaultIterations
@@ -107,6 +110,9 @@ func authSealText(plaintext, password string, iterations int) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(data) > authMaxEnvelopeBytes {
+		return "", fmt.Errorf("seal_text: sealed envelope exceeds %d bytes", authMaxEnvelopeBytes)
+	}
 	return string(data), nil
 }
 
@@ -114,8 +120,8 @@ func authOpenText(envelope, password string) (string, error) {
 	if password == "" {
 		return "", errors.New("open_text: password must not be empty")
 	}
-	if len(envelope) > authSealedMaxBytes {
-		return "", fmt.Errorf("open_text: sealed data exceeds %d bytes", authSealedMaxBytes)
+	if len(envelope) > authMaxEnvelopeBytes {
+		return "", fmt.Errorf("open_text: sealed data exceeds %d bytes", authMaxEnvelopeBytes)
 	}
 	var env authSealedEnvelope
 	if err := json.Unmarshal([]byte(envelope), &env); err != nil {
@@ -158,8 +164,8 @@ func authOpenText(envelope, password string) (string, error) {
 	if err != nil {
 		return "", errors.New("open_text: incorrect password or corrupted sealed data")
 	}
-	if len(plain) > authSealedMaxBytes {
-		return "", fmt.Errorf("open_text: plaintext exceeds %d bytes", authSealedMaxBytes)
+	if len(plain) > authMaxPlaintextBytes {
+		return "", fmt.Errorf("open_text: plaintext exceeds %d bytes", authMaxPlaintextBytes)
 	}
 	return string(plain), nil
 }
@@ -280,7 +286,7 @@ func buildAuthLib() {
 		return authSecureCompare(args[0].(string), args[1].(string)), nil
 	}
 
-	slhelp["seal_text"] = LibHelp{in: "plaintext,password[,iterations]", out: "string", action: "Encrypts [#i1]plaintext[#i0] with a password using PBKDF2-HMAC-SHA256 and AES-256-GCM, returning a versioned JSON envelope. Default iterations: 600000."}
+	slhelp["seal_text"] = LibHelp{in: "plaintext,password[,iterations]", out: "string", action: fmt.Sprintf("Encrypts [#i1]plaintext[#i0] with a password using PBKDF2-HMAC-SHA256 and AES-256-GCM, returning a versioned JSON envelope. Default iterations: 600000. Limits: plaintext %d bytes; envelope %d bytes.", authMaxPlaintextBytes, authMaxEnvelopeBytes)}
 	stdlib["seal_text"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("seal_text", args, 2, "3", "string", "string", "int", "2", "string", "string"); !ok {
 			return nil, err
@@ -292,7 +298,7 @@ func buildAuthLib() {
 		return authSealText(args[0].(string), args[1].(string), iterations)
 	}
 
-	slhelp["open_text"] = LibHelp{in: "envelope,password", out: "string", action: "Decrypts a JSON envelope produced by seal_text using [#i1]password[#i0]. Fails on wrong password or tampered data."}
+	slhelp["open_text"] = LibHelp{in: "envelope,password", out: "string", action: fmt.Sprintf("Decrypts a JSON envelope produced by seal_text using [#i1]password[#i0]. Fails on wrong password or tampered data. Limits: envelope %d bytes; plaintext %d bytes.", authMaxEnvelopeBytes, authMaxPlaintextBytes)}
 	stdlib["open_text"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("open_text", args, 1, "2", "string", "string"); !ok {
 			return nil, err

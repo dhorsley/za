@@ -8,12 +8,15 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
 
 type rtuiRect struct {
@@ -48,6 +51,40 @@ type rtuiEditSnapshot struct {
 	selectStart int
 }
 
+type rtuiSyntaxSpan struct {
+	start int
+	end   int
+	role  string
+}
+
+type rtuiSyntaxRegion struct {
+	start *regexp.Regexp
+	end   *regexp.Regexp
+	role  string
+	rules []rtuiSyntaxRule
+}
+
+type rtuiSyntaxRule struct {
+	group  string
+	role   string
+	regex  *regexp.Regexp
+	region *rtuiSyntaxRegion
+}
+
+type rtuiSyntaxSpec struct {
+	filetype   string
+	rules      []rtuiSyntaxRule
+	roleMap    map[string]string
+	hasRegions bool
+}
+
+type rtuiSyntaxCache struct {
+	valid bool
+	text  string
+	lines []string
+	spans [][]rtuiSyntaxSpan
+}
+
 type rtuiWidget struct {
 	id       int
 	kind     string
@@ -55,192 +92,198 @@ type rtuiWidget struct {
 	children []*rtuiWidget
 
 	// Requested/configured state.
-	x, y               int
-	width, height      int
-	minWidth           int
-	minHeight          int
-	maxWidth           int
-	maxHeight          int
-	flex               float64
-	widthPct           float64
-	heightPct          float64
-	tileBreak          bool
-	tileRowHeight      int
-	tileRowWeight      float64
-	tileRowSpan        int
-	scrollable         bool
-	rowSpacing         int
-	floating           bool
-	floatX             int
-	floatY             int
-	floatWidth         int
-	floatHeight        int
-	floatZ             int
-	dockModifier       string
-	dateValue          string
-	minDate            string
-	maxDate            string
-	rangeEnd           string
-	rangeSelect        bool
-	calRangeAnchor     string
-	disabledDates      []string
-	markedDates        []string
-	markedRole         string
-	monthNames         []string
-	weekdayNames       []string
-	weekStart          int
-	calYear            int
-	calMonth           int
-	calDay             int
-	timeValue          string
-	timeHour           int
-	timeMinute         int
-	timeSecond         int
-	timePart           int
-	showSeconds        bool
-	hour12             bool
-	timezone           string
-	timezoneOffset     int
-	dateTimeTime       bool
-	colorValue         uint32
-	pickerMode         string
-	colorChannel       int
-	indeterminate      bool
-	tristate           bool
-	groupChecked       map[int]bool
-	chartAxes          bool
-	chartLegend        bool
-	chartGrid          bool
-	chartThresholds    []rtuiChartThreshold
-	chartXLabels       []string
-	chartXLabel        string
-	chartYLabel        string
-	xMin               float64
-	xMax               float64
-	xMinSet            bool
-	xMaxSet            bool
-	backgroundText     string
-	backgroundRole     string
-	backgroundArt      []any
-	backgroundFit      string
-	backgroundAlign    string
-	backgroundValign   string
-	artFit             string
-	artAlign           string
-	artValign          string
-	artOffsetX         int
-	artOffsetY         int
-	effect             string
-	effectDir          string
-	effectMs           int
-	effectLoop         bool
-	effectEasing       string
-	effectFps          int
-	reducedMotion      bool
-	tooltip            string
-	tooltipRole        string
-	tooltipBorderRole  string
-	tooltipDelayMs     int
-	effectActive       bool
-	effectStart        time.Time
-	draggable          bool
-	droppable          bool
-	dragData           any
-	dragType           string
-	dropTypes          []string
-	dropFilter         map[string]any
-	dragThreshold      int
-	dragGhost          bool
-	wrap               bool
-	ellipsis           bool
-	tabIndex           int
-	masked             bool
-	columnWidths       []int
-	cachedColumnWidths []int
-	hscroll            bool
-	resizableColumns   bool
-	multiSelect        bool
-	selectedRows       map[int]bool
-	splitRatios        []float64
-	resizable          bool
-	linked             bool
-	reorderable        bool
-	moveModifier       string
-	movable            bool
-	undoStack          []rtuiEditSnapshot
-	redoStack          []rtuiEditSnapshot
-	layout             string
-	padding            rtuiPadding
-	spacing            int
-	align              string
-	valign             string
-	expand             bool
-	expandSet          bool
-	hidden             bool
-	enabled            bool
-	focusable          bool
-	border             string
-	title              string
-	text               string
-	value              float64
-	min                float64
-	max                float64
-	minSet             bool
-	maxSet             bool
-	step               float64
-	intervalMs         int
-	accessibleRole     string
-	accessibleLabel    string
-	accessibleDesc     string
-	textDirection      string
-	orientation        string
-	direction          string
-	format             string
-	checked            bool
-	items              []any
-	selected           int
-	placeholder        string
-	detail             string
-	maxLength          int
-	inputCursor        int
-	inputSelect        int
-	scroll             int
-	scrollX            int
-	scrollMax          int
-	open               bool
-	activateOnSelect   bool
-	menuPath           []int
-	follow             bool
-	followSet          bool
-	headers            []any
-	rows               []any
-	sortable           bool
-	sortColumn         int
-	sortDesc           bool
-	tree               bool
-	treeColumn         int
-	treeRole           string
-	ratio              float64
-	columns            int
-	dock               string
-	path               string
-	series             []float64
-	chartSeries        []rtuiChartSeries
-	chartMode          string
-	chartResample      string
-	graphBackground    bool
-	gradient           bool
-	gradientRoles      []string
-	styleRole          string
-	borderRole         string
-	titleRole          string
-	fillRole           string
-	emptyRole          string
-	labelRole          string
-	fg, bg             uint32
-	fgSet, bgSet       bool
-	attr               uint16
-	attrMask           uint16
+	x, y                  int
+	width, height         int
+	minWidth              int
+	minHeight             int
+	maxWidth              int
+	maxHeight             int
+	flex                  float64
+	widthPct              float64
+	heightPct             float64
+	tileBreak             bool
+	tileRowHeight         int
+	tileRowWeight         float64
+	tileRowSpan           int
+	scrollable            bool
+	rowSpacing            int
+	floating              bool
+	floatX                int
+	floatY                int
+	floatWidth            int
+	floatHeight           int
+	floatZ                int
+	dockModifier          string
+	dateValue             string
+	minDate               string
+	maxDate               string
+	rangeEnd              string
+	rangeSelect           bool
+	calRangeAnchor        string
+	disabledDates         []string
+	markedDates           []string
+	markedRole            string
+	monthNames            []string
+	weekdayNames          []string
+	weekStart             int
+	calYear               int
+	calMonth              int
+	calDay                int
+	timeValue             string
+	timeHour              int
+	timeMinute            int
+	timeSecond            int
+	timePart              int
+	showSeconds           bool
+	hour12                bool
+	timezone              string
+	timezoneOffset        int
+	dateTimeTime          bool
+	colorValue            uint32
+	pickerMode            string
+	colorChannel          int
+	indeterminate         bool
+	tristate              bool
+	groupChecked          map[int]bool
+	chartAxes             bool
+	chartLegend           bool
+	chartGrid             bool
+	chartThresholds       []rtuiChartThreshold
+	chartXLabels          []string
+	chartXLabel           string
+	chartYLabel           string
+	xMin                  float64
+	xMax                  float64
+	xMinSet               bool
+	xMaxSet               bool
+	backgroundText        string
+	backgroundRole        string
+	backgroundArt         []any
+	backgroundFit         string
+	backgroundAlign       string
+	backgroundValign      string
+	artFit                string
+	artAlign              string
+	artValign             string
+	artOffsetX            int
+	artOffsetY            int
+	effect                string
+	effectDir             string
+	effectMs              int
+	effectLoop            bool
+	effectEasing          string
+	effectFps             int
+	reducedMotion         bool
+	tooltip               string
+	tooltipRole           string
+	tooltipBorderRole     string
+	tooltipDelayMs        int
+	effectActive          bool
+	effectStart           time.Time
+	draggable             bool
+	droppable             bool
+	dragData              any
+	dragType              string
+	dropTypes             []string
+	dropFilter            map[string]any
+	dragThreshold         int
+	dragGhost             bool
+	wrap                  bool
+	ellipsis              bool
+	tabIndex              int
+	masked                bool
+	columnWidths          []int
+	cachedColumnWidths    []int
+	hscroll               bool
+	resizableColumns      bool
+	multiSelect           bool
+	selectedRows          map[int]bool
+	splitRatios           []float64
+	resizable             bool
+	linked                bool
+	reorderable           bool
+	moveModifier          string
+	movable               bool
+	undoStack             []rtuiEditSnapshot
+	redoStack             []rtuiEditSnapshot
+	layout                string
+	padding               rtuiPadding
+	spacing               int
+	align                 string
+	valign                string
+	expand                bool
+	expandSet             bool
+	hidden                bool
+	enabled               bool
+	focusable             bool
+	border                string
+	title                 string
+	text                  string
+	syntax                *rtuiSyntaxSpec
+	syntaxCache           rtuiSyntaxCache
+	value                 float64
+	min                   float64
+	max                   float64
+	minSet                bool
+	maxSet                bool
+	step                  float64
+	intervalMs            int
+	accessibleRole        string
+	accessibleLabel       string
+	accessibleDesc        string
+	textDirection         string
+	orientation           string
+	direction             string
+	format                string
+	checked               bool
+	items                 []any
+	selected              int
+	placeholder           string
+	detail                string
+	maxLength             int
+	inputCursor           int
+	inputSelect           int
+	scroll                int
+	scrollX               int
+	scrollMax             int
+	open                  bool
+	activateOnSelect      bool
+	filterable            bool
+	menuFilterText        string
+	menuFilterMode        string
+	menuFilterPlaceholder string
+	menuPath              []int
+	follow                bool
+	followSet             bool
+	headers               []any
+	rows                  []any
+	sortable              bool
+	sortColumn            int
+	sortDesc              bool
+	tree                  bool
+	treeColumn            int
+	treeRole              string
+	ratio                 float64
+	columns               int
+	dock                  string
+	path                  string
+	series                []float64
+	chartSeries           []rtuiChartSeries
+	chartMode             string
+	chartResample         string
+	graphBackground       bool
+	gradient              bool
+	gradientRoles         []string
+	styleRole             string
+	borderRole            string
+	titleRole             string
+	fillRole              string
+	emptyRole             string
+	labelRole             string
+	fg, bg                uint32
+	fgSet, bgSet          bool
+	attr                  uint16
+	attrMask              uint16
 
 	// Computed render geometry (0-based cells).
 	rect rtuiRect
@@ -300,6 +343,7 @@ func newRTUIWidget(id int, kind string) *rtuiWidget {
 		sortColumn:        -1,
 		treeColumn:        -1,
 		treeRole:          "muted",
+		menuFilterMode:    "prefix",
 	}
 	switch kind {
 	case "root":
@@ -1104,7 +1148,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		}
 		w.expand = b
 		w.expandSet = true
-	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating", "indeterminate", "tristate", "axes", "legend", "grid", "effect_loop", "show_seconds", "hour12", "range_select", "time_focused", "draggable", "droppable", "drag_ghost", "reduced_motion", "activate_on_select":
+	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating", "indeterminate", "tristate", "axes", "legend", "grid", "effect_loop", "show_seconds", "hour12", "range_select", "time_focused", "draggable", "droppable", "drag_ghost", "reduced_motion", "activate_on_select", "filterable":
 		b, err := needBool()
 		if err != nil {
 			return err
@@ -1151,6 +1195,8 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.floating = b
 		case "activate_on_select":
 			w.activateOnSelect = b
+		case "filterable":
+			w.filterable = b
 		case "indeterminate":
 			w.indeterminate = b
 			if b {
@@ -1411,6 +1457,54 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		} else {
 			w.detail = s
 		}
+	case "filter_text", "filter_mode", "filter_placeholder":
+		s, err := needString()
+		if err != nil {
+			return err
+		}
+		switch key {
+		case "filter_text":
+			w.menuFilterText = rtuiSanitizeSingleLine(s)
+		case "filter_mode":
+			m := strings.ToLower(strings.TrimSpace(s))
+			if m == "" {
+				m = "prefix"
+			}
+			if m != "prefix" && m != "contains" && m != "fuzzy" {
+				return errors.New("option \"filter_mode\" must be prefix, contains, or fuzzy")
+			}
+			w.menuFilterMode = m
+		case "filter_placeholder":
+			w.menuFilterPlaceholder = s
+		}
+	case "syntax":
+		var raw any
+		switch v := value.(type) {
+		case nil:
+			w.syntax = nil
+			w.syntaxCache = rtuiSyntaxCache{}
+			return nil
+		case string:
+			if strings.TrimSpace(v) == "" {
+				w.syntax = nil
+				w.syntaxCache = rtuiSyntaxCache{}
+				return nil
+			}
+			if err := yaml.Unmarshal([]byte(v), &raw); err != nil {
+				return fmt.Errorf("option \"syntax\": %v", err)
+			}
+		case map[string]any:
+			raw = v
+		default:
+			return errors.New("option \"syntax\" must be a YAML string, map, or nil")
+		}
+		spec, err := rtuiCompileSyntaxSpec(raw)
+		if err != nil {
+			return err
+		}
+		w.syntax = spec
+		w.syntaxCache = rtuiSyntaxCache{}
+		return nil
 	case "max_length":
 		n, err := needInt()
 		if err != nil {
@@ -1641,6 +1735,9 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.selected = 0
 		} else if w.selected >= len(items) {
 			w.selected = len(items) - 1
+		}
+		if rtuiMenuFilterable(w) {
+			rtuiMenuEnsureFilterSelection(w)
 		}
 	case "selected":
 		n, err := needInt()
@@ -2428,6 +2525,11 @@ func rtuiPreferredWidth(w *rtuiWidget) int {
 			}
 		}
 		width := max + 2
+		if rtuiMenuFilterable(w) {
+			if fw := rtuiLineDisplayWidth(w.menuFilterText) + 2; fw > width {
+				width = fw
+			}
+		}
 		if width < w.minWidth {
 			width = w.minWidth
 		}
@@ -2608,6 +2710,9 @@ func rtuiPreferredHeight(w *rtuiWidget) int {
 		return height
 	case "menu", "dropdown":
 		height := len(w.items)
+		if rtuiMenuFilterable(w) {
+			height++
+		}
 		if height < 1 {
 			height = 1
 		}
@@ -5737,29 +5842,46 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 		"format":              w.format,
 		"checked":             w.checked,
 		"selected":            w.selected,
-		"placeholder":         w.placeholder,
-		"detail":              w.detail,
-		"max_length":          w.maxLength,
-		"cursor":              w.inputCursor,
-		"selection_start":     w.inputSelect,
+		"syntax_enabled":      w.syntax != nil,
+		"syntax_filetype": func() string {
+			if w.syntax != nil {
+				return w.syntax.filetype
+			}
+			return ""
+		}(),
+		"syntax_rule_count": func() int {
+			if w.syntax != nil {
+				return len(w.syntax.rules)
+			}
+			return 0
+		}(),
+		"filterable":         rtuiMenuFilterable(w),
+		"filter_text":        w.menuFilterText,
+		"filter_mode":        rtuiMenuFilterModeName(w),
+		"filter_placeholder": w.menuFilterPlaceholder,
+		"placeholder":        w.placeholder,
+		"detail":             w.detail,
+		"max_length":         w.maxLength,
+		"cursor":             w.inputCursor,
+		"selection_start":    w.inputSelect,
 		"selection_text": func() string {
 			if w.masked || (w.kind != "input" && w.kind != "text_area") {
 				return ""
 			}
 			return rtuiInputSelectedText(w)
 		}(),
-		"scroll": w.scroll,
-		"scroll_x":            w.scrollX,
-		"open":                w.open,
-		"follow":              w.follow,
-		"ratio":               w.ratio,
-		"columns":             w.columns,
-		"dock":                w.dock,
-		"path":                w.path,
-		"chart":               w.chartMode,
-		"resample":            w.chartResample,
-		"graph_background":    w.graphBackground,
-		"gradient":            w.gradient,
+		"scroll":           w.scroll,
+		"scroll_x":         w.scrollX,
+		"open":             w.open,
+		"follow":           w.follow,
+		"ratio":            w.ratio,
+		"columns":          w.columns,
+		"dock":             w.dock,
+		"path":             w.path,
+		"chart":            w.chartMode,
+		"resample":         w.chartResample,
+		"graph_background": w.graphBackground,
+		"gradient":         w.gradient,
 		"gradient_roles": func() []any {
 			out := make([]any, len(w.gradientRoles))
 			for i, r := range w.gradientRoles {
@@ -5787,6 +5909,9 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 	items := make([]any, len(w.items))
 	copy(items, w.items)
 	out["items"] = items
+	if rtuiMenuFilterable(w) {
+		out["filtered_count"] = len(rtuiMenuFilteredIndices(w))
+	}
 	if w.kind == "menubar" {
 		menuPath := make([]any, len(w.menuPath))
 		for i, idx := range w.menuPath {
@@ -6820,6 +6945,22 @@ func rtuiMenuItemAt(s *rtuiSession, w *rtuiWidget, x, y int) int {
 	if w.kind == "dropdown" && !w.open {
 		return -1
 	}
+	if rtuiMenuFilterable(w) {
+		if y <= content.y || content.h <= 1 {
+			return -1
+		}
+		indices := rtuiMenuFilteredIndices(w)
+		if len(indices) == 0 {
+			return -1
+		}
+		listH := content.h - 1
+		offset := rtuiMenuListOffset(w, indices, listH)
+		pos := offset + (y - (content.y + 1))
+		if pos < 0 || pos >= len(indices) {
+			return -1
+		}
+		return indices[pos]
+	}
 	offset := rtuiListOffset(w, content.h)
 	idx := offset + (y - content.y)
 	if idx < 0 || idx >= len(w.items) {
@@ -6977,6 +7118,130 @@ func rtuiMenuItemLabelInfo(item any) (display string, mnemonic rune, mnemonicInd
 func rtuiMenuItemLabel(item any) string {
 	display, _, _, _ := rtuiMenuItemLabelInfo(item)
 	return display
+}
+
+func rtuiMenuFilterable(w *rtuiWidget) bool {
+	return w != nil && w.kind == "menu" && w.filterable
+}
+
+func rtuiMenuFilterModeName(w *rtuiWidget) string {
+	if w == nil {
+		return "prefix"
+	}
+	m := strings.ToLower(strings.TrimSpace(w.menuFilterMode))
+	if m != "prefix" && m != "contains" && m != "fuzzy" {
+		return "prefix"
+	}
+	return m
+}
+
+func rtuiMenuFilterMatch(query, label, mode string) bool {
+	q := strings.ToLower(query)
+	if q == "" {
+		return true
+	}
+	text := strings.ToLower(label)
+	switch mode {
+	case "contains":
+		return strings.Contains(text, q)
+	case "fuzzy":
+		return rtuiFuzzyMatch(query, label)
+	default:
+		return strings.HasPrefix(text, q)
+	}
+}
+
+func rtuiMenuFilteredIndices(w *rtuiWidget) []int {
+	if w == nil {
+		return nil
+	}
+	if !rtuiMenuFilterable(w) || w.menuFilterText == "" {
+		out := make([]int, len(w.items))
+		for i := range w.items {
+			out[i] = i
+		}
+		return out
+	}
+	mode := rtuiMenuFilterModeName(w)
+	out := make([]int, 0, len(w.items))
+	for i, item := range w.items {
+		if rtuiMenuItemSeparator(item) {
+			continue
+		}
+		if rtuiMenuFilterMatch(w.menuFilterText, rtuiMenuItemLabel(item), mode) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func rtuiMenuFilterPosition(indices []int, selected int) int {
+	for pos, idx := range indices {
+		if idx == selected {
+			return pos
+		}
+	}
+	return -1
+}
+
+func rtuiMenuEnsureFilterSelection(w *rtuiWidget) {
+	if !rtuiMenuFilterable(w) {
+		return
+	}
+	indices := rtuiMenuFilteredIndices(w)
+	if len(indices) == 0 {
+		w.selected = 0
+		return
+	}
+	if rtuiMenuFilterPosition(indices, w.selected) < 0 {
+		w.selected = indices[0]
+	}
+}
+
+func rtuiMenuListOffset(w *rtuiWidget, indices []int, height int) int {
+	if height <= 0 || len(indices) <= height {
+		return 0
+	}
+	pos := rtuiMenuFilterPosition(indices, w.selected)
+	if pos < 0 {
+		pos = 0
+	}
+	offset := 0
+	if pos >= height {
+		offset = pos - height + 1
+	}
+	maxOffset := len(indices) - height
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return offset
+}
+
+func rtuiMenuFilterChangeEvent(w *rtuiWidget) map[string]any {
+	rtuiMenuEnsureFilterSelection(w)
+	indices := rtuiMenuFilteredIndices(w)
+	return map[string]any{
+		"type": "change", "widget": w.id, "value": w.menuFilterText,
+		"text": w.menuFilterText, "query": w.menuFilterText,
+		"selected": w.selected, "count": len(indices),
+	}
+}
+
+func rtuiMenuSelectedValue(w *rtuiWidget) (int, any) {
+	if rtuiMenuFilterable(w) {
+		rtuiMenuEnsureFilterSelection(w)
+		if w.selected >= 0 && w.selected < len(w.items) {
+			return w.selected, w.items[w.selected]
+		}
+		return w.selected, nil
+	}
+	if w.selected >= 0 && w.selected < len(w.items) {
+		return w.selected, w.items[w.selected]
+	}
+	return w.selected, nil
 }
 
 func rtuiMenuItemMnemonic(item any) (rune, bool) {
@@ -9875,6 +10140,438 @@ func rtuiTextDisplayColToRune(line string, displayCol int) int {
 	return len([]rune(line))
 }
 
+func rtuiSyntaxStringMap(v any) (map[string]any, bool) {
+	switch m := v.(type) {
+	case map[string]any:
+		return m, true
+	case map[any]any:
+		out := make(map[string]any, len(m))
+		for key, val := range m {
+			s, ok := key.(string)
+			if !ok {
+				return nil, false
+			}
+			out[s] = val
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func rtuiSyntaxResolveRole(spec *rtuiSyntaxSpec, group string) string {
+	if spec != nil && spec.roleMap != nil {
+		if role, ok := spec.roleMap[group]; ok {
+			return role
+		}
+	}
+	switch {
+	case group == "statement":
+		return "accent"
+	case group == "type":
+		return "success"
+	case group == "comment":
+		return "muted"
+	case group == "preproc":
+		return "success"
+	case strings.HasPrefix(group, "constant.string"):
+		return "warning"
+	case strings.HasPrefix(group, "constant.number"):
+		return "warning"
+	case strings.HasPrefix(group, "constant.bool"):
+		return "accent"
+	case strings.HasPrefix(group, "constant"):
+		return "warning"
+	case strings.HasPrefix(group, "symbol.operator"):
+		return "accent"
+	case strings.HasPrefix(group, "symbol"):
+		return "accent"
+	case strings.HasPrefix(group, "indent-char"):
+		return "muted"
+	case group == "identifier":
+		return ""
+	default:
+		return ""
+	}
+}
+
+func rtuiParseSyntaxRules(spec *rtuiSyntaxSpec, raw any) ([]rtuiSyntaxRule, bool, error) {
+	entries, ok := raw.([]any)
+	if !ok {
+		return nil, false, errors.New("syntax rules must be an array")
+	}
+	rules := make([]rtuiSyntaxRule, 0, len(entries))
+	hasRegions := false
+	for _, entryRaw := range entries {
+		entry, ok := rtuiSyntaxStringMap(entryRaw)
+		if !ok {
+			return nil, false, errors.New("syntax rule entry must be a map")
+		}
+		keys := make([]string, 0, len(entry))
+		for k := range entry {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, group := range keys {
+			val := entry[group]
+			switch tv := val.(type) {
+			case string:
+				re, err := regexp.Compile(tv)
+				if err != nil {
+					return nil, false, fmt.Errorf("syntax rule %q: %v", group, err)
+				}
+				rules = append(rules, rtuiSyntaxRule{
+					group: group,
+					role:  rtuiSyntaxResolveRole(spec, group),
+					regex: re,
+				})
+			default:
+				regionMap, ok := rtuiSyntaxStringMap(val)
+				if !ok {
+					return nil, false, fmt.Errorf("syntax rule %q must be a regex string or region map", group)
+				}
+				startStr, _ := regionMap["start"].(string)
+				if startStr == "" {
+					return nil, false, fmt.Errorf("syntax region %q requires start", group)
+				}
+				startRE, err := regexp.Compile(startStr)
+				if err != nil {
+					return nil, false, fmt.Errorf("syntax region %q start: %v", group, err)
+				}
+				var endRE *regexp.Regexp
+				if endStr, ok := regionMap["end"].(string); ok && endStr != "" {
+					endRE, err = regexp.Compile(endStr)
+					if err != nil {
+						return nil, false, fmt.Errorf("syntax region %q end: %v", group, err)
+					}
+				}
+				region := &rtuiSyntaxRegion{
+					start: startRE,
+					end:   endRE,
+					role:  rtuiSyntaxResolveRole(spec, group),
+				}
+				if nestedRaw, ok := regionMap["rules"]; ok && nestedRaw != nil {
+					nested, nestedRegions, err := rtuiParseSyntaxRules(spec, nestedRaw)
+					if err != nil {
+						return nil, false, err
+					}
+					region.rules = nested
+					if nestedRegions {
+						hasRegions = true
+					}
+				}
+				hasRegions = true
+				rules = append(rules, rtuiSyntaxRule{
+					group:  group,
+					role:   rtuiSyntaxResolveRole(spec, group),
+					region: region,
+				})
+			}
+		}
+	}
+	return rules, hasRegions, nil
+}
+
+func rtuiCompileSyntaxSpec(raw any) (*rtuiSyntaxSpec, error) {
+	root, ok := rtuiSyntaxStringMap(raw)
+	if !ok {
+		return nil, errors.New("option \"syntax\": definition must be a map")
+	}
+	spec := &rtuiSyntaxSpec{roleMap: map[string]string{}}
+	if ft, ok := root["filetype"].(string); ok {
+		spec.filetype = ft
+	}
+	for _, roleKey := range []string{"roles", "role_map"} {
+		if rolesRaw, ok := root[roleKey]; ok && rolesRaw != nil {
+			rolesMap, ok := rtuiSyntaxStringMap(rolesRaw)
+			if !ok {
+				return nil, errors.New("option \"syntax\": roles must be a map")
+			}
+			for group, roleRaw := range rolesMap {
+				role, ok := roleRaw.(string)
+				if !ok {
+					return nil, fmt.Errorf("option \"syntax\": role for %q must be a string", group)
+				}
+				spec.roleMap[group] = role
+			}
+		}
+	}
+	rulesRaw, ok := root["rules"]
+	if !ok {
+		return nil, errors.New("option \"syntax\": definition requires rules")
+	}
+	rules, hasRegions, err := rtuiParseSyntaxRules(spec, rulesRaw)
+	if err != nil {
+		return nil, fmt.Errorf("option \"syntax\": %v", err)
+	}
+	if len(rules) == 0 {
+		return nil, errors.New("option \"syntax\": definition has no rules")
+	}
+	spec.rules = rules
+	spec.hasRegions = hasRegions
+	return spec, nil
+}
+
+func rtuiSyntaxCompressRoles(roles []string) []rtuiSyntaxSpan {
+	out := make([]rtuiSyntaxSpan, 0)
+	start := 0
+	current := ""
+	for i := 0; i <= len(roles); i++ {
+		next := ""
+		if i < len(roles) {
+			next = roles[i]
+		}
+		if i == 0 {
+			current = next
+			continue
+		}
+		if next != current || i == len(roles) {
+			if current != "" && i > start {
+				out = append(out, rtuiSyntaxSpan{start: start, end: i, role: current})
+			}
+			start = i
+			current = next
+		}
+	}
+	return out
+}
+
+func rtuiSyntaxTokenizeFlatLine(spec *rtuiSyntaxSpec, line string) []rtuiSyntaxSpan {
+	if spec == nil || line == "" {
+		return nil
+	}
+	runes := []rune(line)
+	roles := make([]string, len(runes))
+	for _, rule := range spec.rules {
+		if rule.regex == nil || rule.regex.String() == "" {
+			continue
+		}
+		for _, m := range rule.regex.FindAllStringIndex(line, -1) {
+			if m[0] == m[1] {
+				continue
+			}
+			startRune := utf8.RuneCountInString(line[:m[0]])
+			endRune := startRune + utf8.RuneCountInString(line[m[0]:m[1]])
+			if startRune < 0 {
+				startRune = 0
+			}
+			if endRune > len(roles) {
+				endRune = len(roles)
+			}
+			for i := startRune; i < endRune; i++ {
+				roles[i] = rule.role
+			}
+		}
+	}
+	return rtuiSyntaxCompressRoles(roles)
+}
+
+func rtuiSyntaxByteToRuneMap(text string) []int {
+	out := make([]int, len(text)+1)
+	runeIdx := 0
+	for i := 0; i < len(text); {
+		_, size := utf8.DecodeRuneInString(text[i:])
+		if size <= 0 {
+			size = 1
+		}
+		for k := 0; k < size && i+k < len(out); k++ {
+			out[i+k] = runeIdx
+		}
+		i += size
+		runeIdx++
+	}
+	out[len(text)] = runeIdx
+	return out
+}
+
+func rtuiSyntaxApplyFlatRule(text string, byteStart, byteEnd int, rule rtuiSyntaxRule, roles []string, byteRune []int) {
+	if rule.regex == nil || byteEnd <= byteStart {
+		return
+	}
+	lineStart := 0
+	for lineStart < byteEnd && lineStart <= len(text) {
+		lineEnd := strings.IndexByte(text[lineStart:], '\n')
+		if lineEnd < 0 {
+			lineEnd = len(text)
+		} else {
+			lineEnd += lineStart
+		}
+		if lineEnd > byteStart {
+			segStart := byteStart
+			if segStart < lineStart {
+				segStart = lineStart
+			}
+			segEnd := byteEnd
+			if segEnd > lineEnd {
+				segEnd = lineEnd
+			}
+			if segStart < segEnd {
+				seg := text[segStart:segEnd]
+				for _, m := range rule.regex.FindAllStringIndex(seg, -1) {
+					if m[0] == m[1] {
+						continue
+					}
+					startRune := byteRune[segStart+m[0]]
+					endRune := byteRune[segStart+m[1]]
+					if startRune < 0 {
+						startRune = 0
+					}
+					if endRune > len(roles) {
+						endRune = len(roles)
+					}
+					for i := startRune; i < endRune; i++ {
+						roles[i] = rule.role
+					}
+				}
+			}
+		}
+		if lineEnd >= len(text) || lineEnd >= byteEnd {
+			break
+		}
+		lineStart = lineEnd + 1
+	}
+}
+
+func rtuiSyntaxApplyRules(text string, byteStart, byteEnd int, rules []rtuiSyntaxRule, roles []string, byteRune []int) {
+	if byteStart < 0 {
+		byteStart = 0
+	}
+	if byteEnd > len(text) {
+		byteEnd = len(text)
+	}
+	if byteStart >= byteEnd {
+		return
+	}
+	for _, rule := range rules {
+		if rule.regex != nil {
+			rtuiSyntaxApplyFlatRule(text, byteStart, byteEnd, rule, roles, byteRune)
+			continue
+		}
+		if rule.region == nil || rule.region.start == nil {
+			continue
+		}
+		pos := byteStart
+		for pos < byteEnd {
+			loc := rule.region.start.FindStringIndex(text[pos:byteEnd])
+			if loc == nil {
+				break
+			}
+			startPos := pos + loc[0]
+			contentStart := pos + loc[1]
+			if contentStart < startPos {
+				contentStart = startPos
+			}
+			endPos := byteEnd
+			nextPos := byteEnd
+			if rule.region.end != nil {
+				sub := text[contentStart:byteEnd]
+				if eloc := rule.region.end.FindStringIndex(sub); eloc != nil {
+					endPos = contentStart + eloc[1]
+					nextPos = endPos
+				}
+			}
+			if endPos > startPos {
+				startRune := byteRune[startPos]
+				endRune := byteRune[endPos]
+				if startRune < 0 {
+					startRune = 0
+				}
+				if endRune > len(roles) {
+					endRune = len(roles)
+				}
+				for i := startRune; i < endRune; i++ {
+					roles[i] = rule.role
+				}
+				if len(rule.region.rules) > 0 {
+					rtuiSyntaxApplyRules(text, contentStart, endPos, rule.region.rules, roles, byteRune)
+				}
+			}
+			if nextPos <= pos {
+				pos = startPos + 1
+			} else {
+				pos = nextPos
+			}
+			if pos < startPos {
+				pos = startPos + 1
+			}
+		}
+	}
+}
+
+func rtuiSyntaxTokenizeDocument(spec *rtuiSyntaxSpec, text string, lines []string) [][]rtuiSyntaxSpan {
+	spans := make([][]rtuiSyntaxSpan, len(lines))
+	if spec == nil || len(lines) == 0 {
+		return spans
+	}
+	roles := make([]string, utf8.RuneCountInString(text))
+	byteRune := rtuiSyntaxByteToRuneMap(text)
+	rtuiSyntaxApplyRules(text, 0, len(text), spec.rules, roles, byteRune)
+	baseRune := 0
+	for i, line := range lines {
+		n := utf8.RuneCountInString(line)
+		if baseRune > len(roles) {
+			baseRune = len(roles)
+		}
+		end := baseRune + n
+		if end > len(roles) {
+			end = len(roles)
+		}
+		lineRoles := roles[baseRune:end]
+		spans[i] = rtuiSyntaxCompressRoles(lineRoles)
+		baseRune = end + 1
+	}
+	return spans
+}
+
+func rtuiSyntaxEnsureCache(w *rtuiWidget) {
+	if w == nil || w.syntax == nil {
+		if w != nil {
+			w.syntaxCache = rtuiSyntaxCache{}
+		}
+		return
+	}
+	if w.syntaxCache.valid && w.syntaxCache.text == w.text {
+		return
+	}
+	spec := w.syntax
+	lines := strings.Split(w.text, "\n")
+	var spans [][]rtuiSyntaxSpan
+	if spec.hasRegions {
+		spans = rtuiSyntaxTokenizeDocument(spec, w.text, lines)
+	} else {
+		spans = make([][]rtuiSyntaxSpan, len(lines))
+		for i, line := range lines {
+			if w.syntaxCache.valid && i < len(w.syntaxCache.lines) && w.syntaxCache.lines[i] == line && i < len(w.syntaxCache.spans) {
+				spans[i] = w.syntaxCache.spans[i]
+			} else {
+				spans[i] = rtuiSyntaxTokenizeFlatLine(spec, line)
+			}
+		}
+	}
+	w.syntaxCache = rtuiSyntaxCache{
+		valid: true,
+		text:  w.text,
+		lines: lines,
+		spans: spans,
+	}
+}
+
+func rtuiSyntaxRoleAt(spans []rtuiSyntaxSpan, runePos int) string {
+	lo, hi := 0, len(spans)-1
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		sp := spans[mid]
+		if runePos < sp.start {
+			hi = mid - 1
+		} else if runePos >= sp.end {
+			lo = mid + 1
+		} else {
+			return sp.role
+		}
+	}
+	return ""
+}
+
 func (r *rtuiRenderer) drawTextAreaWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
 	content := rtuiIntersectRect(w.contentRect(theme), clip)
 	if content.w <= 0 || content.h <= 0 {
@@ -9901,6 +10598,11 @@ func (r *rtuiRenderer) drawTextAreaWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 		displayText = rtuiMaskedText(w.text)
 	}
 	displayLines := strings.Split(displayText, "\n")
+	var syntaxSpans [][]rtuiSyntaxSpan
+	if w.syntax != nil && !w.masked {
+		rtuiSyntaxEnsureCache(w)
+		syntaxSpans = w.syntaxCache.spans
+	}
 	cursorLine, cursorCol := rtuiTextAreaCursorPos(w.text, cursor)
 	if cursorLine < 0 {
 		cursorLine = 0
@@ -9965,6 +10667,11 @@ func (r *rtuiRenderer) drawTextAreaWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 				style := baseStyle
 				absStart := lineBase + c.start
 				absEnd := lineBase + c.end
+				if li < len(syntaxSpans) {
+					if role := rtuiSyntaxRoleAt(syntaxSpans[li], c.start); role != "" {
+						style = theme.widgetStyle(w, role)
+					}
+				}
 				if w.inputSelect >= 0 && lo < hi && absStart < hi && absEnd > lo {
 					style = selectedStyle
 				}

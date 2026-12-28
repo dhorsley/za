@@ -1771,6 +1771,14 @@ endtry</code></pre>
     println &quot;invalid:&quot;, err</code></pre>
 <p><code>then</code> is the cleanup/finally section and runs regardless
 of whether an exception occurred.</p>
+<p>Runtime faults such as out-of-range slices, nil dereferences, or
+other Go runtime errors are converted to catchable exceptions when
+evaluation is inside a <code>try</code> block or when
+<code>error_style()</code> is set to
+<code>exception</code>/<code>mixed</code>. Outside such a context they
+remain fatal evaluation errors with exit code <code>ERR_EVAL</code> (5).
+Interactive shell-command fallback handling runs before this conversion
+and is unchanged.</p>
 <h3 id="exception-strictness-exception_strictness">26.1 Exception
 strictness (<code>exception_strictness</code>)</h3>
 <p><code>exception_strictness(mode)</code> selects what happens to an
@@ -2909,27 +2917,47 @@ endtry</code></pre>
 <code>sqlite</code>/<code>sqlite3</code>, <code>mysql</code>, or
 <code>mariadb</code> (MySQL compatible) directly without relying on
 <code>ZA_DB_*</code> environment variables. SQLite accepts
-<code>.read_only: true</code>, which pins one connection and enables
-<code>PRAGMA query_only = ON</code>. MySQL/MariaDB may pass a normal
-driver DSN, or leave <code>dsn</code> empty and supply
-<code>.host</code>, <code>.port</code> (default 3306),
-<code>.user</code>, <code>.password</code>, and <code>.database</code>
+<code>.read_only: true</code>, which opens through a native
+<code>file:</code> URI with <code>mode=ro</code>, pins one connection,
+and also enables <code>PRAGMA query_only = ON</code> as a safeguard.
+MySQL/MariaDB may pass a normal driver DSN, or leave <code>dsn</code>
+empty and supply <code>.host</code>, <code>.port</code> (default 3306),
+<code>.socket</code> (Unix socket path overriding TCP host/port),
+<code>.user</code>, <code>.password</code>, <code>.database</code>,
+optional <code>.tls</code> (<code>false</code>, <code>preferred</code>,
+<code>true</code>, <code>skip-verify</code>), <code>.tls_ca</code>
+certificate path, and <code>.tls_server_name</code> override
 options.</li>
 <li><code>db_query(handle, sql, map(.format "grid", .limit 100))</code>
 returns
 <code>map(.columns, .types, .rows, .row_count, .truncated)</code>; the
 <code>rows</code> arrays preserve <code>nil</code> for SQL NULL and use
 typed scalar values where the driver provides them.</li>
+<li><code>db_query_page(handle, sql, limit, offset[, options])</code>
+runs a single <code>SELECT</code>/<code>WITH</code> read query for
+server-side paging as
+<code>SELECT * FROM (&lt;query&gt;) AS _za_page LIMIT ? OFFSET ?</code>.
+It fetches <code>limit + 1</code> rows internally and returns the
+<code>grid</code> map plus <code>.has_more</code>, <code>.limit</code>,
+and <code>.offset</code>; options support <code>.params</code> and
+timeout settings.</li>
 <li><code>db_exec(handle, sql[, options])</code> runs DML/DDL on a
 <code>*sql.DB</code> or <code>*sql.Tx</code>, accepts
 <code>.params</code> and the usual timeout options, and returns
 <code>map(.rows_affected, .last_insert_id)</code>.</li>
+<li><code>db_export(handle, sql, path[, options])</code> streams a query
+result directly to a file as <code>csv</code>, <code>json</code>, or
+<code>jsonl</code> (<code>.format</code>, <code>.params</code>,
+<code>.max_rows</code>, timeout options). It writes a 0600 temporary
+file and atomically replaces the destination, returning
+<code>map(.ok, .path, .format, .rows, .bytes, .truncated)</code>.</li>
 <li><code>auth::seal_text(plaintext, password[, iterations])</code> and
 <code>auth::open_text(envelope, password)</code> provide password-based
 PBKDF2-HMAC-SHA256 + AES-256-GCM authenticated text encryption for
 per-user encrypted configuration or credential stores. The default
 iteration count is 600000; <code>seal_text</code> generates a fresh salt
-and nonce on every call.</li>
+and nonce on every call. Resource limits are 16 MiB of plaintext and a
+corresponding Base64/JSON envelope limit of 22,373,740 bytes.</li>
 </ul>
 <h3 id="yaml-and-configuration-operations">38.9 YAML and Configuration
 Operations</h3>
@@ -4602,9 +4630,9 @@ format_time, now, time_diff, time_dom, time_dow, time_hours,
 time_minutes, time_month, time_nanos, time_seconds, time_year,
 time_zone, time_zone_offset</p>
 <h2 id="db">db</h2>
-<p><strong>Functions (8):</strong></p>
-<p>db_begin, db_close, db_commit, db_exec, db_init, db_open, db_query,
-db_rollback</p>
+<p><strong>Functions (10):</strong></p>
+<p>db_begin, db_close, db_commit, db_exec, db_export, db_init, db_open,
+db_query, db_query_page, db_rollback</p>
 <h2 id="error">error</h2>
 <p><strong>Functions (13):</strong></p>
 <p>error_call_chain, error_call_stack, error_default_handler,
@@ -10504,6 +10532,16 @@ Out-of-range values error where validated; renderers clamp.</td>
 <td>Placeholder text for empty input/text_area.</td>
 </tr>
 <tr>
+<td><code>syntax</code></td>
+<td>YAML string, map, or <code>nil</code> / none</td>
+<td>For <code>text_area</code>: Micro-editor-compatible syntax
+definition. Supports ordered regex rules and
+<code>start</code>/<code>end</code> regions with nested
+<code>rules</code>; groups map to theme roles and optional top-level
+<code>roles</code> overrides. Invalid regex/structures fail
+<code>rt::set()</code>.</td>
+</tr>
+<tr>
 <td><code>detail</code></td>
 <td>string / <code>""</code></td>
 <td>Right-aligned detail text for <code>status_bar</code>.</td>
@@ -10531,6 +10569,30 @@ text/events.</td>
 <td>For <code>menu</code>: a single mouse click on an item emits
 <code>activate</code> immediately instead of waiting for a double-click.
 Keyboard activation is unchanged.</td>
+</tr>
+<tr>
+<td><code>filterable</code></td>
+<td>bool / <code>false</code></td>
+<td>For <code>menu</code>: enables the type-to-filter query row.
+Non-filterable menus keep existing navigation/activation behavior.</td>
+</tr>
+<tr>
+<td><code>filter_text</code></td>
+<td>string / <code>""</code></td>
+<td>Initial query for a filterable menu; setting it clamps
+<code>selected</code> to the first visible match.</td>
+</tr>
+<tr>
+<td><code>filter_mode</code></td>
+<td><code>prefix</code>/<code>contains</code>/<code>fuzzy</code> /
+<code>"prefix"</code></td>
+<td>Match mode for filterable menu queries.</td>
+</tr>
+<tr>
+<td><code>filter_placeholder</code></td>
+<td>string / <code>""</code></td>
+<td>Placeholder shown in the filter row when <code>filter_text</code> is
+empty.</td>
 </tr>
 <tr>
 <td><code>open</code></td>
@@ -11148,7 +11210,22 @@ Home/End are line-local, PageUp/PageDown scroll vertically, cursor stays
 visible via internal <code>scroll</code>/<code>scroll_x</code>. Ctrl-S
 emits <code>submit</code>; Escape emits <code>cancel</code>;
 changes/cursor emit <code>change</code>/<code>cursor</code> with
-<code>row</code> and <code>col</code>.</li>
+<code>row</code> and <code>col</code>. Optional <code>syntax</code>
+enables highlighting from a Micro-compatible YAML syntax definition
+(YAML string or parsed map): ordered regex rules and
+<code>start</code>/<code>end</code> region rules with nested
+<code>rules</code>; rule groups such as <code>statement</code>,
+<code>type</code>, <code>constant.string</code>,
+<code>constant.number</code>, <code>constant.bool</code>,
+<code>comment</code>, <code>preproc</code>, <code>symbol.operator</code>
+map to theme roles (<code>accent</code>, <code>success</code>,
+<code>warning</code>, <code>muted</code>, etc.; override with a
+top-level <code>roles</code> map). Syntax regexes use Go/RE2; invalid
+definitions are rejected by <code>rt::set()</code>. Highlight spans are
+cached per line and recomputed only for changed lines. Read-only
+<code>syntax_enabled</code>, <code>syntax_filetype</code>, and
+<code>syntax_rule_count</code> are exposed by
+<code>rt::get()</code>.</li>
 <li><strong><code>status_bar</code></strong> (alias <code>status</code>)
 — One-line reverse-styled status area filled with the
 <code>status</code> role; <code>text</code> is left-aligned and
@@ -11194,7 +11271,20 @@ Home/End/Page navigation changes <code>selected</code>, Enter/Space
 activates and emits <code>activate</code>; pointer hover moves
 <code>selected</code> to enabled items, and clicking selects/activates
 (single-click activation with <code>activate_on_select: true</code>).
-Draws selection glyph and optional checkmarks/shortcuts.</li>
+Draws selection glyph and optional checkmarks/shortcuts. Set
+<code>filterable: true</code> to add a <code>&gt; query</code> line at
+the top: printable typing edits the query, Backspace/Ctrl-U edit or
+clear it, Escape clears a non-empty query before closing, and
+navigation/activation operate on the filtered items.
+<code>filter_text</code> sets the initial query,
+<code>filter_mode</code> is <code>prefix</code> (default),
+<code>contains</code>, or <code>fuzzy</code>, and
+<code>filter_placeholder</code> is shown when empty. Filter edits emit
+<code>change</code> with <code>query</code>, <code>text</code>,
+<code>value</code>, <code>selected</code>, and <code>count</code>;
+<code>activate</code>/<code>select</code> values refer to filtered
+items. <code>filtered_count</code> reports the visible match count via
+<code>rt::get</code>.</li>
 <li><strong><code>dropdown</code></strong> — One-line collapsed selector
 showing selected item and <code>arrow_down</code> glyph;
 <code>.open: true</code> expands items. Enter/Space/click opens or

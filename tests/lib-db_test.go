@@ -2,8 +2,10 @@ package main
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -80,6 +82,61 @@ func TestDbOpenMySQLOptionsValidation(t *testing.T) {
 	}
 	if _, err := stdlib["db_open"]("", 0, nil, "mysql", "u:p@tcp(127.0.0.1:3306)/d", map[string]any{"read_only": true}); err == nil || !strings.Contains(err.Error(), "read_only is not supported") {
 		t.Fatalf("mysql read_only error = %v", err)
+	}
+}
+
+func TestMySQLConfigTLS(t *testing.T) {
+	base := map[string]any{"host": "db.example.com", "port": "3307", "user": "u", "password": "p", "database": "d"}
+	cfg, err := dbMySQLConfig(base)
+	if err != nil {
+		t.Fatalf("default mysql config: %v", err)
+	}
+	if cfg.TLS != nil || cfg.Addr != "db.example.com:3307" {
+		t.Fatalf("default mysql config = TLS:%#v addr:%q", cfg.TLS, cfg.Addr)
+	}
+	opts := map[string]any{"host": "db.example.com", "user": "u", "database": "d", "tls": "preferred"}
+	cfg, err = dbMySQLConfig(opts)
+	if err != nil || cfg.TLS == nil || !cfg.TLS.InsecureSkipVerify || !cfg.AllowFallbackToPlaintext || cfg.TLS.MinVersion != 0x0303 {
+		t.Fatalf("preferred TLS config = %#v, %v", cfg, err)
+	}
+	opts["tls"] = "true"
+	cfg, err = dbMySQLConfig(opts)
+	if err != nil || cfg.TLS == nil || cfg.TLS.InsecureSkipVerify || cfg.TLS.MinVersion != 0x0303 {
+		t.Fatalf("verified TLS config = %#v, %v", cfg, err)
+	}
+	opts["tls_ca"] = filepath.Join(t.TempDir(), "missing-ca.pem")
+	if _, err := dbMySQLConfig(opts); err == nil || !strings.Contains(err.Error(), "could not read tls_ca") {
+		t.Fatalf("missing tls_ca error = %v", err)
+	}
+	badCA := filepath.Join(t.TempDir(), "bad-ca.pem")
+	if err := os.WriteFile(badCA, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts["tls_ca"] = badCA
+	if _, err := dbMySQLConfig(opts); err == nil || !strings.Contains(err.Error(), "no valid PEM") {
+		t.Fatalf("invalid tls_ca error = %v", err)
+	}
+	opts = map[string]any{"host": "db.example.com", "user": "u", "database": "d", "tls": "skip-verify", "tls_server_name": "override.example"}
+	cfg, err = dbMySQLConfig(opts)
+	if err != nil || cfg.TLS == nil || !cfg.TLS.InsecureSkipVerify || cfg.TLS.ServerName != "override.example" {
+		t.Fatalf("skip-verify TLS config = %#v, %v", cfg, err)
+	}
+	opts["tls"] = "bogus"
+	if _, err := dbMySQLConfig(opts); err == nil || !strings.Contains(err.Error(), "tls must be one of") {
+		t.Fatalf("invalid tls mode error = %v", err)
+	}
+	opts = map[string]any{"host": "db.example.com", "user": "u", "database": "d", "tls": "false", "tls_ca": "/tmp/ca.pem"}
+	if _, err := dbMySQLConfig(opts); err == nil || !strings.Contains(err.Error(), "tls_ca requires tls=true") {
+		t.Fatalf("tls_ca with false error = %v", err)
+	}
+	opts = map[string]any{"socket": "/tmp/mysql.sock", "user": "u", "database": "d", "tls": "preferred"}
+	cfg, err = dbMySQLConfig(opts)
+	if err != nil || cfg.Net != "unix" || cfg.Addr != "/tmp/mysql.sock" || cfg.TLS != nil {
+		t.Fatalf("mysql unix socket config = %#v, %v", cfg, err)
+	}
+	opts["tls"] = "true"
+	if _, err := dbMySQLConfig(opts); err == nil || !strings.Contains(err.Error(), "requires TCP") {
+		t.Fatalf("unix socket tls=true error = %v", err)
 	}
 }
 
@@ -174,5 +231,204 @@ func TestDbOpenExecGridAndReadOnly(t *testing.T) {
 	}
 	if _, err := stdlib["db_exec"]("", 0, nil, ro, "insert into items(name,qty) values('blocked',1)"); err == nil {
 		t.Fatal("read-only db_exec insert unexpectedly succeeded")
+	}
+	if _, err := stdlib["db_exec"]("", 0, nil, ro, "PRAGMA query_only = OFF"); err != nil {
+		t.Fatalf("read-only disable query_only pragma: %v", err)
+	}
+	if _, err := stdlib["db_exec"]("", 0, nil, ro, "insert into items(name,qty) values('blocked2',1)"); err == nil {
+		t.Fatal("read-only db_exec insert succeeded after disabling query_only")
+	}
+	missing := filepath.Join(t.TempDir(), "missing-readonly.db")
+	if _, err := stdlib["db_open"]("", 0, nil, "sqlite", missing, map[string]any{"read_only": true}); err == nil {
+		t.Fatal("read-only db_open unexpectedly opened missing database")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("read-only db_open created missing file: stat err=%v", err)
+	}
+	spacePath := filepath.Join(t.TempDir(), "read only space.db")
+	spaceDB, err := stdlib["db_open"]("", 0, nil, "sqlite", spacePath)
+	if err != nil {
+		t.Fatalf("create space-path db: %v", err)
+	}
+	spaceHandle := spaceDB.(*sql.DB)
+	if _, err := stdlib["db_exec"]("", 0, nil, spaceHandle, "create table t(x int)"); err != nil {
+		t.Fatalf("create space-path table: %v", err)
+	}
+	spaceHandle.Close()
+	spaceRO, err := stdlib["db_open"]("", 0, nil, "sqlite", spacePath, map[string]any{"read_only": true})
+	if err != nil {
+		t.Fatalf("read-only space-path db: %v", err)
+	}
+	defer spaceRO.(*sql.DB).Close()
+	if _, err := stdlib["db_query"]("", 0, nil, spaceRO, "select count(*) from t", map[string]any{"format": "grid"}); err != nil {
+		t.Fatalf("query read-only space-path db: %v", err)
+	}
+}
+
+func TestDbExportStreamingFormats(t *testing.T) {
+	if stdlib["db_export"] == nil {
+		buildStandardLib()
+	}
+	dir := t.TempDir()
+	dbpath := filepath.Join(dir, "export.db")
+	handle, err := stdlib["db_open"]("", 0, nil, "sqlite", dbpath)
+	if err != nil {
+		t.Fatalf("db_open: %v", err)
+	}
+	dbh := handle.(*sql.DB)
+	defer dbh.Close()
+	if _, err := stdlib["db_exec"]("", 0, nil, dbh, "create table t(id integer, name text, note text)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdlib["db_exec"]("", 0, nil, dbh, "insert into t values(1,'Ada','line1\nline2, \"quoted\"')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdlib["db_exec"]("", 0, nil, dbh, "insert into t values(2,'Grace',NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	csvPath := filepath.Join(dir, "out.csv")
+	res, err := stdlib["db_export"]("", 0, nil, dbh, "select id,name,note from t order by id", csvPath, map[string]any{"format": "csv"})
+	if err != nil {
+		t.Fatalf("db_export csv: %v", err)
+	}
+	m := res.(map[string]any)
+	if m["ok"] != true || m["rows"] != int64(2) || m["truncated"] != false {
+		t.Fatalf("csv result = %#v", m)
+	}
+	raw, err := os.ReadFile(csvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "\"line1\nline2, \"\"quoted\"\"\"") || !strings.Contains(string(raw), ",NULL") {
+		t.Fatalf("csv content = %q", string(raw))
+	}
+	info, err := os.Stat(csvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("export file mode = %o, want 600", info.Mode().Perm())
+	}
+	jsonPath := filepath.Join(dir, "out.json")
+	res, err = stdlib["db_export"]("", 0, nil, dbh, "select id,name from t order by id", jsonPath, map[string]any{"format": "json"})
+	if err != nil {
+		t.Fatalf("db_export json: %v", err)
+	}
+	if res.(map[string]any)["rows"] != int64(2) {
+		t.Fatalf("json result = %#v", res)
+	}
+	jraw, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jtext := string(jraw)
+	if !strings.Contains(jtext, `"columns":["id","name"]`) || !strings.Contains(jtext, `{"id":1,"name":"Ada"}`) {
+		t.Fatalf("json content = %q", jtext)
+	}
+	jsonlPath := filepath.Join(dir, "out.jsonl")
+	res, err = stdlib["db_export"]("", 0, nil, dbh, "select id,name from t order by id", jsonlPath, map[string]any{"format": "jsonl", "max_rows": 1})
+	if err != nil {
+		t.Fatalf("db_export jsonl: %v", err)
+	}
+	if res.(map[string]any)["rows"] != int64(1) || res.(map[string]any)["truncated"] != true {
+		t.Fatalf("jsonl result = %#v", res)
+	}
+	if entries, _ := filepath.Glob(filepath.Join(dir, ".*.tmp-*")); len(entries) != 0 {
+		t.Fatalf("db_export left temp files: %v", entries)
+	}
+	if _, err := stdlib["db_export"]("", 0, nil, dbh, "select 1", jsonPath, map[string]any{"format": "xml"}); err == nil {
+		t.Fatal("db_export accepted invalid format")
+	}
+}
+
+func TestDbQueryPageServerSidePaging(t *testing.T) {
+	if stdlib["db_query_page"] == nil {
+		buildStandardLib()
+	}
+	dir := t.TempDir()
+	dbpath := filepath.Join(dir, "page.db")
+	handle, err := stdlib["db_open"]("", 0, nil, "sqlite", dbpath)
+	if err != nil {
+		t.Fatalf("db_open: %v", err)
+	}
+	dbh := handle.(*sql.DB)
+	defer dbh.Close()
+	if _, err := stdlib["db_exec"]("", 0, nil, dbh, "create table items(id integer primary key, name text, qty int)"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 7; i++ {
+		if _, err := stdlib["db_exec"]("", 0, nil, dbh, "insert into items(id,name,qty) values(?,?,?)", map[string]any{"params": []any{i, "item-" + strconv.Itoa(i), i}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := func(q string, limit, offset int, opts map[string]any) map[string]any {
+		args := []any{dbh, q, limit, offset}
+		if opts != nil {
+			args = append(args, opts)
+		}
+		res, err := stdlib["db_query_page"]("", 0, nil, args...)
+		if err != nil {
+			t.Fatalf("db_query_page(limit=%d offset=%d): %v", limit, offset, err)
+		}
+		return res.(map[string]any)
+	}
+	asNum := func(v any) int {
+		n, _ := strconv.Atoi(fmt.Sprint(v))
+		return n
+	}
+	p1 := page("select id,name from items order by id;", 3, 0, nil)
+	if asNum(p1["row_count"]) != 3 || p1["truncated"] != true || p1["has_more"] != true || asNum(p1["offset"]) != 0 {
+		t.Fatalf("page 1 = %#v", p1)
+	}
+	rows1 := p1["rows"].([]any)
+	if asNum(rows1[0].([]any)[0]) != 1 || asNum(rows1[2].([]any)[0]) != 3 {
+		t.Fatalf("page 1 rows = %#v", rows1)
+	}
+	p2 := page("select id,name from items order by id", 3, 3, nil)
+	if asNum(p2["row_count"]) != 3 || p2["truncated"] != true || p2["has_more"] != true {
+		t.Fatalf("page 2 = %#v", p2)
+	}
+	if got := asNum(p2["rows"].([]any)[0].([]any)[0]); got != 4 {
+		t.Fatalf("page 2 first id = %#v, want 4", got)
+	}
+	p3 := page("select id,name from items order by id", 3, 6, nil)
+	if asNum(p3["row_count"]) != 1 || p3["truncated"] != false || p3["has_more"] != false {
+		t.Fatalf("page 3 = %#v", p3)
+	}
+	p4 := page("select id,name from items order by id", 3, 20, nil)
+	if asNum(p4["row_count"]) != 0 || p4["truncated"] != false || p4["has_more"] != false {
+		t.Fatalf("empty page = %#v", p4)
+	}
+	pf := page("select id,name from items where qty >= ? order by id", 2, 1, map[string]any{"params": []any{2}})
+	if asNum(pf["row_count"]) != 2 || pf["truncated"] != true {
+		t.Fatalf("filtered page = %#v", pf)
+	}
+	first := asNum(pf["rows"].([]any)[0].([]any)[0])
+	if first != 3 {
+		t.Fatalf("filtered page first id = %#v, want 3", first)
+	}
+	tx, err := dbh.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := stdlib["db_query_page"]("", 0, nil, tx, "select id from items order by id", 2, 1)
+	if err != nil {
+		t.Fatalf("db_query_page tx: %v", err)
+	}
+	txm := res.(map[string]any)
+	if asNum(txm["row_count"]) != 2 || asNum(txm["rows"].([]any)[0].([]any)[0]) != 2 {
+		t.Fatalf("tx page = %#v", txm)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdlib["db_query_page"]("", 0, nil, dbh, "select 1", 0, 0); err == nil {
+		t.Fatal("db_query_page accepted zero limit")
+	}
+	if _, err := stdlib["db_query_page"]("", 0, nil, dbh, "select 1", 1, -1); err == nil {
+		t.Fatal("db_query_page accepted negative offset")
+	}
+	if _, err := stdlib["db_query_page"]("", 0, nil, dbh, "   ;  ", 1, 0); err == nil {
+		t.Fatal("db_query_page accepted empty query")
 	}
 }

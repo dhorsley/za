@@ -798,3 +798,108 @@ func TestRTUIPollRejectsConcurrentConsumer(t *testing.T) {
 		t.Fatalf("poll after first consumer released = %#v, %v; want nil, nil", ev, err)
 	}
 }
+
+func TestRTUIFilterableMenu(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	menu, err := rtuiSessionCreateWidget("menu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(menu, map[string]any{
+		"x": 2, "y": 2, "width": 24, "height": 6,
+		"items":      []any{"alpha", "beta", "alphabet", "gamma"},
+		"filterable": true, "filter_mode": "prefix",
+		"filter_placeholder": "Type to filter...",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionAddWidget(0, menu); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := rtuiSessionFocus(menu); err != nil || !ok {
+		t.Fatalf("focus menu = %v, %v", ok, err)
+	}
+	_, _ = rtuiSessionPoll(0)
+
+	// Prefix filtering narrows incrementally and Enter returns filtered item.
+	fake.feedInput("a")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "change" || ev["widget"] != menu || ev["query"] != "a" || ev["count"] != 2 {
+		t.Fatalf("filter a = %#v, %v", ev, err)
+	}
+	fake.feedInput("l")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "change" || ev["query"] != "al" || ev["count"] != 2 {
+		t.Fatalf("filter al = %#v, %v", ev, err)
+	}
+	// Down moves across filtered items: alpha -> alphabet (original index 2).
+	fake.feedInput("\x1b[B")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 2 || ev["value"] != "alphabet" {
+		t.Fatalf("filtered down = %#v, %v", ev, err)
+	}
+	fake.feedInput("\r")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "activate" || ev["index"] != 2 || ev["value"] != "alphabet" || ev["query"] != "al" {
+		t.Fatalf("filtered activate = %#v, %v", ev, err)
+	}
+	// Backspace widens the filter again.
+	fake.feedInput("\x7f")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "change" || ev["query"] != "a" || ev["count"] != 2 {
+		t.Fatalf("filter backspace = %#v, %v", ev, err)
+	}
+	// Ctrl-U clears the filter.
+	fake.feedInput("\x15")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "change" || ev["query"] != "" || ev["count"] != 4 {
+		t.Fatalf("filter clear = %#v, %v", ev, err)
+	}
+	// Escape clears non-empty filter before the widget lets escape bubble.
+	fake.feedInput("b")
+	if ev, err = rtuiSessionPoll(100); err != nil || ev == nil || ev["type"] != "change" || ev["query"] != "b" {
+		t.Fatalf("filter b = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b")
+	ev, err = rtuiSessionPoll(150)
+	if err != nil || ev == nil || ev["type"] != "change" || ev["query"] != "" {
+		t.Fatalf("filter escape clear = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b")
+	ev, err = rtuiSessionPoll(150)
+	if err != nil || ev == nil || ev["type"] != "key" || ev["key"] != "escape" {
+		t.Fatalf("filter second escape = %#v, %v", ev, err)
+	}
+	// Mode changes and option introspection.
+	if err := rtuiSessionSetWidget(menu, map[string]any{"filter_mode": "fuzzy", "filter_text": "gm"}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := rtuiSessionGetWidget(menu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state["filterable"] != true || state["filter_text"] != "gm" || state["filter_mode"] != "fuzzy" || state["filtered_count"] != 1 || state["selected"] != 3 {
+		t.Fatalf("filter state = %#v", state)
+	}
+	fake.feedInput("\r")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "activate" || ev["value"] != "gamma" {
+		t.Fatalf("fuzzy activate = %#v, %v", ev, err)
+	}
+	if err := rtuiSessionSetWidget(menu, map[string]any{"filter_mode": "contains", "filter_text": "mm"}); err != nil {
+		t.Fatal(err)
+	}
+	state, _ = rtuiSessionGetWidget(menu)
+	if state["filtered_count"] != 1 || state["selected"] != 3 {
+		t.Fatalf("contains filter state = %#v", state)
+	}
+	if err := rtuiSessionSetWidget(menu, map[string]any{"filter_mode": "bogus"}); err == nil {
+		t.Fatal("invalid filter_mode accepted")
+	}
+}

@@ -1944,13 +1944,9 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 				}
 
 				parser.hard_fault = false
+				isRuntimeErr := false
 				if _, ok := r.(runtime.Error); ok {
-					parser.report(inbound.SourceLine, sf("\n%v\n", r))
-					if debugMode {
-						err := r.(error)
-						panic(err)
-					}
-					finish(false, ERR_EVAL)
+					isRuntimeErr = true
 				}
 
 				var err error
@@ -2048,11 +2044,18 @@ func Call(ctx context.Context, varmode uint8, ident *[]Variable, csloc uint32, r
 
 						// Set exception state for try/catch handling
 						callErr = nil
-						// Don't return here - let the execution loop reach C_Endtry
-						// so it can check activeException and set retvalues properly.
-						// This matches dparse() behaviour where panics are converted
-						// to exceptions and the function continues to the endtry.
+						return
 					}
+				}
+
+				if isRuntimeErr {
+					parser.report(inbound.SourceLine, sf("\n%v\n", r))
+					if debugMode {
+						err := r.(error)
+						panic(err)
+					}
+					finish(false, ERR_EVAL)
+					return
 				}
 
 				if enhancedErrorsEnabled {

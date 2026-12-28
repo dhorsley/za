@@ -402,3 +402,120 @@ func TestRTUIWidgetCustomThemeClearAndColorHandlers(t *testing.T) {
 		t.Fatal("out-of-range color index should fail")
 	}
 }
+
+func TestRTUIMicroCompatibleSyntaxHighlighting(t *testing.T) {
+	syntaxYAML := `
+filetype: sql
+rules:
+  - statement: "(?i)\\b(SELECT|FROM|WHERE)\\b"
+  - constant.string: "'[^']*'"
+  - comment: "--.*$"
+  - constant.number: "\\b\\d+\\b"
+`
+	rawSpec, err := rtuiCompileSyntaxSpec(map[string]any{
+		"filetype": "sql",
+		"rules": []any{
+			map[string]any{"statement": `(?i)\b(SELECT|FROM|WHERE)\b`},
+			map[string]any{"constant.string": `'[^']*'`},
+			map[string]any{"comment": `--.*$`},
+			map[string]any{"constant.number": `\b\d+\b`},
+		},
+	})
+	if err != nil {
+		t.Fatalf("compile map syntax: %v", err)
+	}
+	line := "SELECT 'FROM' 42 -- WHERE SELECT"
+	spans := rtuiSyntaxTokenizeFlatLine(rawSpec, line)
+	roles := map[string]string{}
+	for _, sp := range spans {
+		roles[string([]rune(line)[sp.start:sp.end])] = sp.role
+	}
+	if roles["SELECT"] != "accent" {
+		t.Fatalf("keyword role = %q, spans=%#v", roles["SELECT"], spans)
+	}
+	if roles["'FROM'"] != "warning" {
+		t.Fatalf("string overrides keyword: roles=%#v spans=%#v", roles, spans)
+	}
+	if roles["42"] != "warning" {
+		t.Fatalf("number role = %q, spans=%#v", roles["42"], spans)
+	}
+	if roles["-- WHERE SELECT"] != "muted" {
+		t.Fatalf("comment role = %q, spans=%#v", roles["-- WHERE SELECT"], spans)
+	}
+
+	// Region rules carry state across lines and nested rules override region style.
+	regionSpec, err := rtuiCompileSyntaxSpec(map[string]any{
+		"filetype": "test",
+		"rules": []any{
+			map[string]any{"statement": `(?i)\bSELECT\b|\bFROM\b`},
+			map[string]any{"constant.string": map[string]any{
+				"start": `"`,
+				"end":   `"`,
+				"rules": []any{
+					map[string]any{"constant.escape": `\\.`},
+				},
+			}},
+		},
+		"roles": map[string]any{"constant.escape": "error"},
+	})
+	if err != nil {
+		t.Fatalf("compile region syntax: %v", err)
+	}
+	text := "SELECT \"hello\\n\nworld\" FROM x"
+	lines := strings.Split(text, "\n")
+	docSpans := rtuiSyntaxTokenizeDocument(regionSpec, text, lines)
+	if got := rtuiSyntaxRoleAt(docSpans[0], 0); got != "accent" {
+		t.Fatalf("line1 SELECT role=%q spans=%#v", got, docSpans)
+	}
+	quotePos := strings.Index(lines[0], "\"")
+	if got := rtuiSyntaxRoleAt(docSpans[0], len([]rune(lines[0][:quotePos]))); got != "warning" {
+		t.Fatalf("line1 string region role=%q spans=%#v", got, docSpans[0])
+	}
+	if got := rtuiSyntaxRoleAt(docSpans[1], 0); got != "warning" {
+		t.Fatalf("line2 region continuation role=%q spans=%#v", got, docSpans[1])
+	}
+	if got := rtuiSyntaxRoleAt(docSpans[1], len([]rune("world\" FROM"))-2); got != "accent" {
+		t.Fatalf("line2 FROM after region role=%q spans=%#v", got, docSpans[1])
+	}
+
+	// Widget option accepts YAML directly, exposes metadata, and rejects bad regexes.
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	editor, _ := rtuiSessionCreateWidget("text_area")
+	if err := rtuiSessionSetWidget(editor, map[string]any{
+		"x": 2, "y": 2, "width": 30, "height": 6, "text": "SELECT 1 -- hi", "syntax": syntaxYAML,
+	}); err != nil {
+		t.Fatalf("set syntax yaml: %v", err)
+	}
+	if err := rtuiSessionAddWidget(0, editor); err != nil {
+		t.Fatal(err)
+	}
+	state, err := rtuiSessionGetWidget(editor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state["syntax_enabled"] != true || state["syntax_filetype"] != "sql" || state["syntax_rule_count"] != 4 {
+		t.Fatalf("syntax metadata = %#v", state)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionSetWidget(editor, map[string]any{"syntax": "filetype: bad\nrules:\n  - statement: '(?=bad)'\n"}); err == nil {
+		t.Fatal("invalid regex syntax was accepted")
+	}
+	if err := rtuiSessionSetWidget(editor, map[string]any{"syntax": "filetype: bad\nrules: not-an-array\n"}); err == nil {
+		t.Fatal("malformed syntax was accepted")
+	}
+	if err := rtuiSessionSetWidget(editor, map[string]any{"syntax": nil}); err != nil {
+		t.Fatalf("clear syntax: %v", err)
+	}
+	state, _ = rtuiSessionGetWidget(editor)
+	if state["syntax_enabled"] != false {
+		t.Fatalf("cleared syntax state = %#v", state)
+	}
+}

@@ -30,16 +30,24 @@ func rtuiFocusEvent(oldID, newID int) map[string]any {
 
 func rtuiSelectEvent(w *rtuiWidget) map[string]any {
 	var value any
-	if w.selected >= 0 && w.selected < len(w.items) {
+	idx := w.selected
+	if rtuiMenuFilterable(w) {
+		idx, value = rtuiMenuSelectedValue(w)
+	} else if w.selected >= 0 && w.selected < len(w.items) {
 		value = w.items[w.selected]
 	}
-	return map[string]any{
+	ev := map[string]any{
 		"type":     "select",
 		"widget":   w.id,
-		"index":    w.selected,
-		"selected": w.selected,
+		"index":    idx,
+		"selected": idx,
 		"value":    value,
 	}
+	if rtuiMenuFilterable(w) {
+		ev["query"] = w.menuFilterText
+		ev["count"] = len(rtuiMenuFilteredIndices(w))
+	}
+	return ev
 }
 
 func rtuiActivateEvent(w *rtuiWidget) map[string]any {
@@ -48,10 +56,21 @@ func rtuiActivateEvent(w *rtuiWidget) map[string]any {
 		"widget": w.id,
 	}
 	if w.kind == "radio_group" || w.kind == "select_list" || w.kind == "menu" || w.kind == "dropdown" {
-		ev["index"] = w.selected
-		ev["selected"] = w.selected
-		if w.selected >= 0 && w.selected < len(w.items) {
-			ev["value"] = w.items[w.selected]
+		idx := w.selected
+		var value any
+		if rtuiMenuFilterable(w) {
+			idx, value = rtuiMenuSelectedValue(w)
+		} else if w.selected >= 0 && w.selected < len(w.items) {
+			value = w.items[w.selected]
+		}
+		ev["index"] = idx
+		ev["selected"] = idx
+		if value != nil {
+			ev["value"] = value
+		}
+		if rtuiMenuFilterable(w) {
+			ev["query"] = w.menuFilterText
+			ev["count"] = len(rtuiMenuFilteredIndices(w))
 		}
 	}
 	return ev
@@ -1220,7 +1239,54 @@ func rtuiListOffset(w *rtuiWidget, height int) int {
 
 func (r *rtuiRenderer) drawListChoiceWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
 	content := rtuiIntersectRect(w.contentRect(theme), clip)
-	if content.w <= 0 || content.h <= 0 || len(w.items) == 0 {
+	if content.w <= 0 || content.h <= 0 {
+		return
+	}
+	if rtuiMenuFilterable(w) {
+		rtuiMenuEnsureFilterSelection(w)
+		filterText := w.menuFilterText
+		filterRole := w.styleRole
+		if filterText == "" && w.menuFilterPlaceholder != "" {
+			filterText = w.menuFilterPlaceholder
+			filterRole = "muted"
+		} else if w.id == r.focusID {
+			filterRole = "input"
+		}
+		filterStyle := theme.widgetStyle(w, filterRole)
+		r.putStyledTextClip(content.y, content.x, "> "+filterText, filterStyle, content.x, content.y, content.w, 1)
+		listH := content.h - 1
+		if listH <= 0 {
+			return
+		}
+		indices := rtuiMenuFilteredIndices(w)
+		if len(indices) == 0 {
+			r.putStyledTextClip(content.y+1, content.x, "  (no matches)", theme.widgetStyle(w, "muted"), content.x, content.y+1, content.w, 1)
+			return
+		}
+		offset := rtuiMenuListOffset(w, indices, listH)
+		selectionGlyph := theme.glyphs["selection"]
+		if selectionGlyph == "" {
+			selectionGlyph = ">"
+		}
+		for row := 0; row < listH && offset+row < len(indices); row++ {
+			idx := indices[offset+row]
+			selected := idx == w.selected
+			prefix := " "
+			if selected {
+				prefix = selectionGlyph
+			}
+			line := prefix + " " + rtuiMenuItemLabel(w.items[idx])
+			role := w.styleRole
+			if !w.enabled {
+				role = "disabled"
+			} else if selected {
+				role = r.selectionStyleRole(w)
+			}
+			r.putStyledTextClip(content.y+1+row, content.x, line, theme.widgetStyle(w, role), content.x, content.y+1+row, content.w, 1)
+		}
+		return
+	}
+	if len(w.items) == 0 {
 		return
 	}
 	offset := rtuiListOffset(w, content.h)
@@ -6115,6 +6181,125 @@ func (s *rtuiSession) handleAdvancedKeyLocked(w *rtuiWidget, ev map[string]any, 
 		page := content.h
 		if page < 1 {
 			page = 1
+		}
+		if rtuiMenuFilterable(w) {
+			listPage := page - 1
+			if listPage < 1 {
+				listPage = 1
+			}
+			indices := rtuiMenuFilteredIndices(w)
+			rtuiMenuEnsureFilterSelection(w)
+			pos := rtuiMenuFilterPosition(indices, w.selected)
+			if pos < 0 {
+				pos = 0
+			}
+			switch key {
+			case "char", "space":
+				alt, _ := ev["alt"].(bool)
+				ctrl, _ := ev["ctrl"].(bool)
+				if alt || ctrl {
+					return ev, false
+				}
+				typed := ch
+				if key == "space" && typed == "" {
+					typed = " "
+				}
+				cleaned := rtuiSanitizeSingleLine(typed)
+				if cleaned == "" {
+					return ev, true
+				}
+				w.menuFilterText += cleaned
+				indices = rtuiMenuFilteredIndices(w)
+				if len(indices) > 0 {
+					w.selected = indices[0]
+				} else {
+					w.selected = 0
+				}
+				s.renderDirty = true
+				return rtuiMenuFilterChangeEvent(w), true
+			case "backspace":
+				runes := []rune(w.menuFilterText)
+				if len(runes) > 0 {
+					w.menuFilterText = string(runes[:len(runes)-1])
+					indices = rtuiMenuFilteredIndices(w)
+					if len(indices) > 0 {
+						w.selected = indices[0]
+					} else {
+						w.selected = 0
+					}
+					s.renderDirty = true
+					return rtuiMenuFilterChangeEvent(w), true
+				}
+				return ev, true
+			case "ctrl_u":
+				if w.menuFilterText != "" {
+					w.menuFilterText = ""
+					indices = rtuiMenuFilteredIndices(w)
+					if len(indices) > 0 {
+						w.selected = indices[0]
+					} else {
+						w.selected = 0
+					}
+					s.renderDirty = true
+					return rtuiMenuFilterChangeEvent(w), true
+				}
+				return ev, true
+			case "escape":
+				if w.menuFilterText != "" {
+					w.menuFilterText = ""
+					indices = rtuiMenuFilteredIndices(w)
+					if len(indices) > 0 {
+						w.selected = indices[0]
+					} else {
+						w.selected = 0
+					}
+					s.renderDirty = true
+					return rtuiMenuFilterChangeEvent(w), true
+				}
+				return ev, false
+			case "up", "left", "down", "right", "home", "end", "page_up", "page_down":
+				if len(indices) > 0 {
+					newPos := pos
+					switch key {
+					case "up", "left":
+						newPos--
+						if newPos < 0 {
+							newPos = len(indices) - 1
+						}
+					case "down", "right":
+						newPos++
+						if newPos >= len(indices) {
+							newPos = 0
+						}
+					case "home":
+						newPos = 0
+					case "end":
+						newPos = len(indices) - 1
+					case "page_up":
+						newPos -= listPage
+						if newPos < 0 {
+							newPos = 0
+						}
+					case "page_down":
+						newPos += listPage
+						if newPos >= len(indices) {
+							newPos = len(indices) - 1
+						}
+					}
+					if newPos < 0 {
+						newPos = 0
+					}
+					if newPos >= len(indices) {
+						newPos = len(indices) - 1
+					}
+					if newPos != pos {
+						w.selected = indices[newPos]
+						s.renderDirty = true
+						return rtuiSelectEvent(w), true
+					}
+				}
+				return ev, true
+			}
 		}
 		if idx, moved := rtuiSelectionMove(w, key, page); moved {
 			if idx != w.selected {

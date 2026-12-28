@@ -8,6 +8,35 @@
 # per-user vault at ~/.zasql/vault.json (or %APPDATA%\za\zasql\vault.json on
 # Windows). XDG_CONFIG_HOME is intentionally not used.
 
+def zs_sql_syntax()
+    if sql_syntax_spec != nil
+        return sql_syntax_spec
+    endif
+    spec = nil
+    try
+        spec = yaml::parse(`filetype: sql
+detect:
+  filename: "(?i)\\.(sql|sqlite|sqlite3)$"
+rules:
+  - statement: "(?i)\\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|FULL|ON|USING|GROUP|BY|ORDER|HAVING|LIMIT|OFFSET|UNION|ALL|DISTINCT|AS|AND|OR|NOT|IN|IS|LIKE|GLOB|REGEXP|BETWEEN|EXISTS|CASE|WHEN|THEN|ELSE|END|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|ALTER|DROP|TABLE|VIEW|INDEX|TRIGGER|PRIMARY|FOREIGN|KEY|REFERENCES|UNIQUE|CHECK|DEFAULT|CONSTRAINT|AUTOINCREMENT|AUTO_INCREMENT|IF|BEGIN|COMMIT|ROLLBACK|TRANSACTION|SAVEPOINT|RELEASE|PRAGMA|ATTACH|DETACH|VACUUM|ANALYZE|REINDEX|EXPLAIN|WITH|RECURSIVE|RETURNING|REPLACE|CONFLICT|DO|NOTHING|CAST|COLLATE|ESCAPE|EXCEPT|INTERSECT|FETCH|FIRST|NEXT|ROWS|ONLY|OVER|PARTITION|WINDOW|FILTER|SHOW|DATABASES|TABLES|DESCRIBE|USE|TRUNCATE|RENAME|GRANT|REVOKE)\\b"
+  - type: "(?i)\\b(INTEGER|INT|TINYINT|SMALLINT|MEDIUMINT|BIGINT|UNSIGNED|TEXT|TINYTEXT|MEDIUMTEXT|LONGTEXT|VARCHAR|CHAR|CLOB|BLOB|TINYBLOB|MEDIUMBLOB|LONGBLOB|REAL|DOUBLE|FLOAT|DECIMAL|NUMERIC|BOOLEAN|BOOL|DATE|DATETIME|TIMESTAMP|TIME|YEAR|JSON|UUID|BINARY|VARBINARY|SERIAL|MONEY|ENUM)\\b"
+  - preproc: "(?i)^\\s*\\.\\w+"
+  - constant.bool: "(?i)\\b(NULL|TRUE|FALSE|ON|OFF)\\b"
+  - constant.number: "\\b(?:0x[0-9A-Fa-f]+|[0-9]+(?:\\.[0-9]+)?)\\b"
+  - symbol.operator: "[-+*/%=<>!|&^~]+"
+  - constant.string: "'(?:''|[^'])*'"
+  - comment:
+      start: "/\\*"
+      end: "\\*/"
+  - comment: "--.*$"
+`)
+    catch err
+        spec = nil
+    endtry
+    @sql_syntax_spec = spec
+    return spec
+end
+
 def zs_add(parent, kind, opts)
     handle = rt::create(kind)
     rt::set(handle, opts)
@@ -52,18 +81,87 @@ def zs_read_text(path)
     return $in path
 end
 
-def zs_write_vault_text(sealed)
-    on vault_file == "" do return map(.ok false, .error "vault path unavailable")
-    dir = vault_dir
-    tmp = vault_file + ".tmp"
-    try
-        if not is_dir(dir)
-            mkdir_p(dir, "700")
+def zs_recover_vault_path(vf)
+    on vf == "" do return
+    backup = vf + ".bak"
+    tmp = vf + ".tmp"
+    if not is_file(vf)
+        if is_file(backup)
+            try
+                rename(backup, vf)
+            catch err
+            endtry
+        else if is_file(tmp)
+            try
+                rename(tmp, vf)
+            catch err
+            endtry
         endif
+    else
+        if is_file(tmp)
+            try
+                delete(tmp)
+            catch err
+            endtry
+        endif
+        if is_file(backup)
+            try
+                delete(backup)
+            catch err
+            endtry
+        endif
+    endif
+end
+
+def zs_vault_lock_acquire()
+    lockpath = vault_file + ".lock"
+    fh = nil
+    try
+        fh = file::fopen(lockpath, "w")
         try
-            chmod(dir, "700")
+            chmod(lockpath, "600")
         catch err
         endtry
+    catch err
+        return map(.ok false, .handle nil, .error "could not create vault lock: " + err.as_string)
+    endtry
+    acquired = false
+    for i = 0 to 39
+        cannot = true
+        try
+            cannot = file::flock(fh, "w")
+        catch err
+            cannot = true
+        endtry
+        if not cannot
+            acquired = true
+            break
+        endif
+        pause 25
+    endfor
+    if not acquired
+        try
+            file::fclose(fh)
+        catch err
+        endtry
+        return map(.ok false, .handle nil, .error "vault is busy (another instance is saving)")
+    endif
+    return map(.ok true, .handle fh, .error "")
+end
+
+def zs_vault_lock_release(fh)
+    if fh != nil
+        try
+            file::fclose(fh)
+        catch err
+        endtry
+    endif
+end
+
+def zs_write_vault_unlocked(sealed)
+    tmp = vault_file + ".tmp"
+    backup = vault_file + ".bak"
+    try
         ok = file::write(tmp, sealed, "600")
         if not ok
             return map(.ok false, .error "could not write temporary vault")
@@ -79,32 +177,109 @@ def zs_write_vault_text(sealed)
             renamed = false
         endtry
         if not renamed
-            try
-                on is_file(vault_file) do delete(vault_file)
-            catch err
-            endtry
+            moved_backup = false
+            if is_file(vault_file)
+                try
+                    on is_file(backup) do delete(backup)
+                catch err
+                endtry
+                try
+                    moved_backup = rename(vault_file, backup)
+                catch err
+                    moved_backup = false
+                endtry
+                if not moved_backup
+                    try
+                        delete(tmp)
+                    catch err
+                    endtry
+                    return map(.ok false, .error "could not preserve existing vault before replacement")
+                endif
+            endif
             try
                 renamed = rename(tmp, vault_file)
             catch err
                 renamed = false
             endtry
-        endif
-        if not renamed
-            try
-                delete(tmp)
-            catch err
-            endtry
-            return map(.ok false, .error "could not replace vault file")
+            if not renamed
+                if moved_backup and is_file(backup)
+                    try
+                        rename(backup, vault_file)
+                    catch err
+                    endtry
+                endif
+                try
+                    delete(tmp)
+                catch err
+                endtry
+                return map(.ok false, .error "could not replace vault file")
+            endif
+            if moved_backup and is_file(backup)
+                try
+                    delete(backup)
+                catch err
+                endtry
+            endif
         endif
         return map(.ok true, .error "")
     catch err
-        write_err = err.as_string
         try
             delete(tmp)
         catch e2
         endtry
+        return map(.ok false, .error err.as_string)
     endtry
-    return map(.ok false, .error write_err)
+end
+
+def zs_write_vault_text(sealed)
+    on vault_file == "" do return map(.ok false, .error "vault path unavailable")
+    dir = vault_dir
+    try
+        if not is_dir(dir)
+            mkdir_p(dir, "700")
+        endif
+        try
+            chmod(dir, "700")
+        catch err
+        endtry
+    catch err
+        return map(.ok false, .error "could not prepare vault directory: " + err.as_string)
+    endtry
+    lock = zs_vault_lock_acquire()
+    if lock["ok"] != true
+        return map(.ok false, .error lock["error"].as_string)
+    endif
+    fh = lock["handle"]
+    res = map(.ok false, .error "unknown vault write failure")
+    try
+        if vault_raw_cache != ""
+            cur_ok = true
+            cur = ""
+            try
+                cur = zs_read_text(vault_file)
+            catch err
+                cur_ok = false
+            endtry
+            if not cur_ok or cur != vault_raw_cache
+                res = map(.ok false, .error "vault changed by another instance; lock and unlock to reload before saving")
+            else
+                res = zs_write_vault_unlocked(sealed)
+            endif
+        else
+            if is_file(vault_file)
+                res = map(.ok false, .error "vault already exists (concurrent creation)")
+            else
+                res = zs_write_vault_unlocked(sealed)
+            endif
+        endif
+    catch err
+        res = map(.ok false, .error err.as_string)
+    endtry
+    zs_vault_lock_release(fh)
+    if res["ok"] == true
+        @vault_raw_cache = sealed
+    endif
+    return res
 end
 
 def zs_is_mysql_engine(engine)
@@ -113,6 +288,305 @@ end
 
 def zs_is_mysql()
     return zs_is_mysql_engine(connected_engine)
+end
+
+def zs_rgb(r, g, b)
+    return rt::color_rgb(r, g, b)
+end
+
+def zs_idx(n)
+    return rt::color_index(n)
+end
+
+def zs_theme_names()
+    return ["default", "midnight", "paper", "amber", "mono", "nord", "dracula"]
+end
+
+def zs_theme_name_valid(name)
+    for i = 0 to zs_theme_names().len - 1
+        on zs_theme_names()[i] == name do return true
+    endfor
+    return false
+end
+
+def zs_theme_label(name)
+    on name == "midnight" do return "Midnight"
+    on name == "paper" do return "Paper"
+    on name == "amber" do return "Amber CRT"
+    on name == "mono" do return "Mono Slate"
+    on name == "nord" do return "Nord"
+    on name == "dracula" do return "Dracula"
+    return "Default"
+end
+
+def zs_theme_midnight()
+    return map(
+        .color_mode "truecolor",
+        .styles map(
+            .base map(.fg zs_rgb(216,222,233), .bg zs_rgb(24,28,38)),
+            .muted map(.fg zs_rgb(125,137,158), .bg zs_rgb(24,28,38)),
+            .accent map(.fg zs_rgb(122,162,247), .bg zs_rgb(34,48,78), .bold true),
+            .success map(.fg zs_rgb(158,206,106), .bg zs_rgb(24,28,38)),
+            .warning map(.fg zs_rgb(224,175,104), .bg zs_rgb(24,28,38)),
+            .error map(.fg zs_rgb(247,118,142), .bg zs_rgb(24,28,38)),
+            .marked map(.fg zs_rgb(187,154,247), .bg zs_rgb(24,28,38), .bold true),
+            .tooltip map(.fg zs_rgb(226,232,240), .bg zs_rgb(47,55,75)),
+            .tooltip_border map(.fg zs_rgb(122,162,247), .bg zs_rgb(47,55,75)),
+            .panel map(.fg zs_rgb(216,222,233), .bg zs_rgb(24,28,38)),
+            .panel_border map(.fg zs_rgb(72,82,110), .bg zs_rgb(24,28,38)),
+            .panel_title map(.fg zs_rgb(122,162,247), .bg zs_rgb(24,28,38), .bold true),
+            .focused map(.fg zs_rgb(24,28,38), .bg zs_rgb(122,162,247), .bold true),
+            .selected map(.fg zs_rgb(24,28,38), .bg zs_rgb(158,206,106), .bold true),
+            .input map(.fg zs_rgb(226,232,240), .bg zs_rgb(17,21,29)),
+            .cursor map(.fg zs_rgb(24,28,38), .bg zs_rgb(224,175,104), .bold true),
+            .button map(.fg zs_rgb(216,222,233), .bg zs_rgb(47,55,75)),
+            .hover map(.fg zs_rgb(226,232,240), .bg zs_rgb(65,75,100), .underline true),
+            .pressed map(.fg zs_rgb(24,28,38), .bg zs_rgb(122,162,247), .bold true),
+            .dragging map(.fg zs_rgb(24,28,38), .bg zs_rgb(187,154,247), .bold true),
+            .drop_target map(.fg zs_rgb(24,28,38), .bg zs_rgb(158,206,106), .bold true),
+            .button_focus map(.fg zs_rgb(24,28,38), .bg zs_rgb(224,175,104), .bold true),
+            .status map(.fg zs_rgb(216,222,233), .bg zs_rgb(43,52,73)),
+            .disabled map(.fg zs_rgb(92,102,124), .bg zs_rgb(24,28,38), .dim true),
+            .progress_fill map(.fg zs_rgb(158,206,106), .bg zs_rgb(24,28,38)),
+            .progress_empty map(.fg zs_rgb(58,66,88), .bg zs_rgb(24,28,38)),
+            .progress_label map(.fg zs_rgb(216,222,233), .bg zs_rgb(24,28,38))
+        )
+    )
+end
+
+def zs_theme_paper()
+    return map(
+        .color_mode "256",
+        .styles map(
+            .base map(.fg zs_idx(235), .bg zs_idx(230)),
+            .muted map(.fg zs_idx(243), .bg zs_idx(230)),
+            .accent map(.fg zs_idx(25), .bg zs_idx(230), .bold true),
+            .success map(.fg zs_idx(22), .bg zs_idx(194)),
+            .warning map(.fg zs_idx(94), .bg zs_idx(223)),
+            .error map(.fg zs_idx(88), .bg zs_idx(224), .bold true),
+            .marked map(.fg zs_idx(125), .bg zs_idx(230), .bold true),
+            .tooltip map(.fg zs_idx(235), .bg zs_idx(254)),
+            .tooltip_border map(.fg zs_idx(25), .bg zs_idx(254)),
+            .panel map(.fg zs_idx(235), .bg zs_idx(230)),
+            .panel_border map(.fg zs_idx(245), .bg zs_idx(230)),
+            .panel_title map(.fg zs_idx(25), .bg zs_idx(230), .bold true),
+            .focused map(.fg zs_idx(255), .bg zs_idx(25), .bold true),
+            .selected map(.fg zs_idx(230), .bg zs_idx(25), .bold true),
+            .input map(.fg zs_idx(235), .bg zs_idx(255)),
+            .cursor map(.fg zs_idx(230), .bg zs_idx(25)),
+            .button map(.fg zs_idx(235), .bg zs_idx(253)),
+            .hover map(.fg zs_idx(25), .bg zs_idx(254), .underline true),
+            .pressed map(.fg zs_idx(255), .bg zs_idx(25), .bold true),
+            .dragging map(.fg zs_idx(255), .bg zs_idx(125), .bold true),
+            .drop_target map(.fg zs_idx(230), .bg zs_idx(22), .bold true),
+            .button_focus map(.fg zs_idx(255), .bg zs_idx(25), .bold true),
+            .status map(.fg zs_idx(255), .bg zs_idx(24)),
+            .disabled map(.fg zs_idx(245), .bg zs_idx(230), .dim true),
+            .progress_fill map(.fg zs_idx(28), .bg zs_idx(230)),
+            .progress_empty map(.fg zs_idx(250), .bg zs_idx(230)),
+            .progress_label map(.fg zs_idx(235), .bg zs_idx(230))
+        ),
+        .borders map(.panel "dashed", .modal "double", .focused "heavy", .default "single"),
+        .glyphs map(.selection "→", .cursor "_")
+    )
+end
+
+def zs_theme_amber()
+    return map(
+        .color_mode "16",
+        .styles map(
+            .base map(.fg zs_idx(3), .bg zs_idx(0)),
+            .muted map(.fg zs_idx(8), .bg zs_idx(0)),
+            .accent map(.fg zs_idx(11), .bg zs_idx(4), .bold true),
+            .success map(.fg zs_idx(15), .bg zs_idx(2), .bold true),
+            .warning map(.fg zs_idx(0), .bg zs_idx(3), .underline true),
+            .error map(.fg zs_idx(15), .bg zs_idx(1), .bold true),
+            .marked map(.fg zs_idx(11), .bg zs_idx(0), .bold true),
+            .tooltip map(.fg zs_idx(3), .bg zs_idx(8)),
+            .tooltip_border map(.fg zs_idx(11), .bg zs_idx(8)),
+            .panel map(.fg zs_idx(3), .bg zs_idx(0)),
+            .panel_border map(.fg zs_idx(3), .bg zs_idx(0)),
+            .panel_title map(.fg zs_idx(11), .bg zs_idx(0), .bold true),
+            .focused map(.fg zs_idx(0), .bg zs_idx(3), .bold true),
+            .selected map(.fg zs_idx(0), .bg zs_idx(11), .bold true),
+            .input map(.fg zs_idx(11), .bg zs_idx(0)),
+            .cursor map(.fg zs_idx(0), .bg zs_idx(11)),
+            .button map(.fg zs_idx(3), .bg zs_idx(8)),
+            .hover map(.fg zs_idx(11), .bg zs_idx(8), .underline true),
+            .pressed map(.fg zs_idx(0), .bg zs_idx(3), .bold true),
+            .dragging map(.fg zs_idx(0), .bg zs_idx(11), .bold true),
+            .drop_target map(.fg zs_idx(0), .bg zs_idx(3), .bold true),
+            .button_focus map(.fg zs_idx(0), .bg zs_idx(3), .bold true),
+            .status map(.fg zs_idx(0), .bg zs_idx(3)),
+            .disabled map(.fg zs_idx(8), .bg zs_idx(0), .dim true),
+            .progress_fill map(.fg zs_idx(3), .bg zs_idx(0)),
+            .progress_empty map(.fg zs_idx(8), .bg zs_idx(0)),
+            .progress_label map(.fg zs_idx(3), .bg zs_idx(0))
+        ),
+        .borders map(.panel "dashed", .modal "double", .focused "heavy", .default "single"),
+        .glyphs map(.selection ">", .cursor "_", .arrow_up "^", .arrow_down "v", .arrow_left "<", .arrow_right ">")
+    )
+end
+
+def zs_theme_mono()
+    return map(
+        .color_mode "mono",
+        .styles map(
+            .base map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0)),
+            .muted map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .dim true),
+            .accent map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .bold true, .underline true),
+            .success map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .bold true),
+            .warning map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .underline true),
+            .error map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .reverse true, .bold true),
+            .marked map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .bold true),
+            .tooltip map(.fg zs_rgb(0,0,0), .bg zs_rgb(230,230,230)),
+            .tooltip_border map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .bold true),
+            .panel map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0)),
+            .panel_border map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .bold true),
+            .panel_title map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .bold true, .underline true),
+            .focused map(.fg zs_rgb(0,0,0), .bg zs_rgb(230,230,230), .reverse true, .bold true),
+            .selected map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .reverse true, .underline true),
+            .input map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .underline true),
+            .cursor map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .reverse true),
+            .button map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .underline true),
+            .hover map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .bold true, .underline true),
+            .pressed map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .reverse true, .bold true),
+            .dragging map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .reverse true, .bold true),
+            .drop_target map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .reverse true),
+            .button_focus map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .reverse true, .bold true),
+            .status map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .reverse true),
+            .disabled map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .dim true),
+            .progress_fill map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .bold true),
+            .progress_empty map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0), .dim true),
+            .progress_label map(.fg zs_rgb(230,230,230), .bg zs_rgb(0,0,0))
+        ),
+        .border_styles map(.blocks map(.tl "+", .tr "+", .bl "+", .br "+", .tm "=", .bm "=", .lm "|", .rm "|", .iv "+", .ih "+")),
+        .borders map(.panel "blocks", .modal "blocks", .focused "blocks", .default "blocks"),
+        .glyphs map(.selection ">", .cursor "_", .checkbox_checked "[x]", .arrow_up "^", .arrow_down "v", .arrow_left "<", .arrow_right ">")
+    )
+end
+
+def zs_theme_nord()
+    return map(
+        .color_mode "truecolor",
+        .styles map(
+            .base map(.fg zs_rgb(216,222,233), .bg zs_rgb(46,52,64)),
+            .muted map(.fg zs_rgb(143,154,173), .bg zs_rgb(46,52,64)),
+            .accent map(.fg zs_rgb(136,192,208), .bg zs_rgb(59,66,82), .bold true),
+            .success map(.fg zs_rgb(163,190,140), .bg zs_rgb(46,52,64)),
+            .warning map(.fg zs_rgb(235,203,139), .bg zs_rgb(46,52,64)),
+            .error map(.fg zs_rgb(191,97,106), .bg zs_rgb(46,52,64)),
+            .marked map(.fg zs_rgb(180,142,173), .bg zs_rgb(46,52,64), .bold true),
+            .tooltip map(.fg zs_rgb(236,239,244), .bg zs_rgb(67,76,94)),
+            .tooltip_border map(.fg zs_rgb(136,192,208), .bg zs_rgb(67,76,94)),
+            .panel map(.fg zs_rgb(216,222,233), .bg zs_rgb(46,52,64)),
+            .panel_border map(.fg zs_rgb(76,86,106), .bg zs_rgb(46,52,64)),
+            .panel_title map(.fg zs_rgb(136,192,208), .bg zs_rgb(46,52,64), .bold true),
+            .focused map(.fg zs_rgb(46,52,64), .bg zs_rgb(136,192,208), .bold true),
+            .selected map(.fg zs_rgb(236,239,244), .bg zs_rgb(67,76,94), .bold true),
+            .input map(.fg zs_rgb(236,239,244), .bg zs_rgb(35,40,50)),
+            .cursor map(.fg zs_rgb(46,52,64), .bg zs_rgb(235,203,139), .bold true),
+            .button map(.fg zs_rgb(216,222,233), .bg zs_rgb(59,66,82)),
+            .hover map(.fg zs_rgb(136,192,208), .bg zs_rgb(67,76,94), .underline true),
+            .pressed map(.fg zs_rgb(46,52,64), .bg zs_rgb(136,192,208), .bold true),
+            .dragging map(.fg zs_rgb(46,52,64), .bg zs_rgb(180,142,173), .bold true),
+            .drop_target map(.fg zs_rgb(46,52,64), .bg zs_rgb(163,190,140), .bold true),
+            .button_focus map(.fg zs_rgb(46,52,64), .bg zs_rgb(136,192,208), .bold true),
+            .status map(.fg zs_rgb(236,239,244), .bg zs_rgb(59,66,82)),
+            .disabled map(.fg zs_rgb(76,86,106), .bg zs_rgb(46,52,64), .dim true),
+            .progress_fill map(.fg zs_rgb(163,190,140), .bg zs_rgb(46,52,64)),
+            .progress_empty map(.fg zs_rgb(76,86,106), .bg zs_rgb(46,52,64)),
+            .progress_label map(.fg zs_rgb(216,222,233), .bg zs_rgb(46,52,64))
+        )
+    )
+end
+
+def zs_theme_dracula()
+    return map(
+        .color_mode "truecolor",
+        .styles map(
+            .base map(.fg zs_rgb(248,248,242), .bg zs_rgb(40,42,54)),
+            .muted map(.fg zs_rgb(98,114,164), .bg zs_rgb(40,42,54)),
+            .accent map(.fg zs_rgb(189,147,255), .bg zs_rgb(40,42,54), .bold true),
+            .success map(.fg zs_rgb(80,250,123), .bg zs_rgb(40,42,54)),
+            .warning map(.fg zs_rgb(241,250,140), .bg zs_rgb(40,42,54)),
+            .error map(.fg zs_rgb(255,85,85), .bg zs_rgb(40,42,54)),
+            .marked map(.fg zs_rgb(255,121,198), .bg zs_rgb(40,42,54), .bold true),
+            .tooltip map(.fg zs_rgb(248,248,242), .bg zs_rgb(68,71,90)),
+            .tooltip_border map(.fg zs_rgb(189,147,255), .bg zs_rgb(68,71,90)),
+            .panel map(.fg zs_rgb(248,248,242), .bg zs_rgb(40,42,54)),
+            .panel_border map(.fg zs_rgb(98,114,164), .bg zs_rgb(40,42,54)),
+            .panel_title map(.fg zs_rgb(189,147,255), .bg zs_rgb(40,42,54), .bold true),
+            .focused map(.fg zs_rgb(40,42,54), .bg zs_rgb(189,147,255), .bold true),
+            .selected map(.fg zs_rgb(248,248,242), .bg zs_rgb(68,71,90), .bold true),
+            .input map(.fg zs_rgb(248,248,242), .bg zs_rgb(33,34,44)),
+            .cursor map(.fg zs_rgb(40,42,54), .bg zs_rgb(241,250,140), .bold true),
+            .button map(.fg zs_rgb(248,248,242), .bg zs_rgb(68,71,90)),
+            .hover map(.fg zs_rgb(255,121,198), .bg zs_rgb(68,71,90), .underline true),
+            .pressed map(.fg zs_rgb(40,42,54), .bg zs_rgb(255,121,198), .bold true),
+            .dragging map(.fg zs_rgb(40,42,54), .bg zs_rgb(189,147,255), .bold true),
+            .drop_target map(.fg zs_rgb(40,42,54), .bg zs_rgb(80,250,123), .bold true),
+            .button_focus map(.fg zs_rgb(40,42,54), .bg zs_rgb(255,121,198), .bold true),
+            .status map(.fg zs_rgb(248,248,242), .bg zs_rgb(68,71,90)),
+            .disabled map(.fg zs_rgb(98,114,164), .bg zs_rgb(40,42,54), .dim true),
+            .progress_fill map(.fg zs_rgb(80,250,123), .bg zs_rgb(40,42,54)),
+            .progress_empty map(.fg zs_rgb(68,71,90), .bg zs_rgb(40,42,54)),
+            .progress_label map(.fg zs_rgb(248,248,242), .bg zs_rgb(40,42,54))
+        )
+    )
+end
+
+def zs_theme_map(name)
+    on name == "midnight" do return zs_theme_midnight()
+    on name == "paper" do return zs_theme_paper()
+    on name == "amber" do return zs_theme_amber()
+    on name == "mono" do return zs_theme_mono()
+    on name == "nord" do return zs_theme_nord()
+    on name == "dracula" do return zs_theme_dracula()
+    return map()
+end
+
+def zs_apply_theme_by_name(name, persist)
+    n = $lc zs_trim(name)
+    on not zs_theme_name_valid(n) do n = "default"
+    apply_ok = true
+    apply_err = ""
+    try
+        if n == "default"
+            rt::theme_default()
+        else
+            rt::theme_set(zs_theme_map(n))
+        endif
+    catch err
+        apply_ok = false
+        apply_err = err.as_string
+    endtry
+    if not apply_ok
+        msg = "Theme error: " + apply_err
+        if app_mode == "workspace"
+            zs_ws_status(msg, zs_ws_detail())
+        else if app_mode == "manager"
+            zs_manager_status(msg)
+        endif
+        zs_refresh_menu()
+        return false
+    endif
+    @active_theme = n
+    save_note = ""
+    if persist and (app_mode == "manager" or app_mode == "workspace")
+        res = zs_save_connections(connections)
+        if res["ok"] != true
+            save_note = " (preference not saved: " + res["error"].as_string + ")"
+        endif
+    endif
+    msg = "Theme: " + zs_theme_label(n) + save_note
+    if app_mode == "workspace"
+        zs_ws_status(msg, zs_ws_detail())
+    else if app_mode == "manager"
+        zs_manager_status(msg)
+    endif
+    zs_refresh_menu()
+    return true
 end
 
 def zs_parse_connections_plain(text)
@@ -135,7 +609,10 @@ def zs_parse_connections_plain(text)
         engine = $lc c["engine"].as_string
         if engine == "mysql" or engine == "mariadb"
             opts = c["options"]
-            if not (opts is map) or not key(ref opts, "host") or not key(ref opts, "user") or not key(ref opts, "database")
+            if not (opts is map) or not key(ref opts, "user") or not key(ref opts, "database")
+                throw "invalid mysql connection entry"
+            endif
+            if not key(ref opts, "host") and not key(ref opts, "socket")
                 throw "invalid mysql connection entry"
             endif
             c["engine"] = engine
@@ -152,17 +629,71 @@ def zs_parse_connections_plain(text)
         endif
         out = out.append(c)
     endfor
-    return out
+    theme = "default"
+    qlimit = 500
+    saved_history = []
+    saved_favorites = []
+    if key(ref data, "preferences")
+        prefs = data["preferences"]
+        on not (prefs is map) do throw "invalid vault preferences"
+        if key(ref prefs, "theme")
+            on not (prefs["theme"] is string) do throw "invalid vault theme preference"
+            tname = $lc zs_trim(prefs["theme"].as_string)
+            on tname != "" and zs_theme_name_valid(tname) do theme = tname
+        endif
+        if key(ref prefs, "query_limit")
+            lim = prefs["query_limit"].as_int
+            on lim >= 1 and lim <= 100000 do qlimit = lim
+        endif
+        if key(ref prefs, "query_history") and prefs["query_history"] is array
+            raw_hist = prefs["query_history"]
+            for i = 0 to raw_hist.len - 1
+                on i >= 100 do break
+                if raw_hist[i] is string
+                    qtxt = raw_hist[i].as_string
+                    on zs_trim(qtxt) != "" do saved_history = saved_history.append(qtxt)
+                endif
+            endfor
+        endif
+        if key(ref prefs, "query_favorites") and prefs["query_favorites"] is array
+            raw_fav = prefs["query_favorites"]
+            for i = 0 to raw_fav.len - 1
+                on i >= 50 do break
+                if raw_fav[i] is string
+                    ftxt = raw_fav[i].as_string
+                    on zs_trim(ftxt) != "" do saved_favorites = saved_favorites.append(ftxt)
+                endif
+            endfor
+        endif
+    endif
+    return map(
+        .connections out, .theme theme, .query_limit qlimit,
+        .query_history saved_history, .query_favorites saved_favorites
+    )
 end
 
 def zs_save_connections(new_conns)
     try
-        payload = json_encode(map(.version 1, .connections new_conns))
+        payload = json_encode(map(
+            .version 1,
+            .connections new_conns,
+            .preferences map(
+                .theme active_theme,
+                .query_limit query_limit,
+                .query_history query_history,
+                .query_favorites query_favorites
+            )
+        ))
         sealed = auth::seal_text(payload, master_password)
         return zs_write_vault_text(sealed)
     catch err
         return map(.ok false, .error err.as_string)
     endtry
+end
+
+def zs_persist_vault_preferences()
+    on master_password == "" do return map(.ok true, .error "")
+    return zs_save_connections(connections)
 end
 
 def zs_normalize_path(raw)
@@ -210,14 +741,15 @@ def zs_detail_value(v)
     return s
 end
 
-def zs_display_rows(rows)
+def zs_display_rows(rows, vis)
     out = []
     for i = 0 to rows.len - 1
         vals = rows[i]
         cells = []
         styles = []
-        for j = 0 to vals.len - 1
-            v = vals[j]
+        for j = 0 to vis.len - 1
+            idx = vis[j]
+            v = idx < vals.len ? vals[idx] : nil
             if type(v) == "nil"
                 cells = cells.append("NULL")
                 styles = styles.append("muted")
@@ -258,6 +790,7 @@ def zs_ws_update_header()
     rt::set(workspace_panel, map(.title "zasql — " + connected_name + " [" + mode + tx + "]"))
     rt::set(workspace_header, map(.text connected_name + "  ·  " + connected_engine + "  ·  " + connected_path + "  ·  " + ro + txdesc))
     zs_update_tx_controls()
+    zs_update_session_tabs_ui()
 end
 
 def zs_connection_target(c)
@@ -271,6 +804,10 @@ def zs_connection_target(c)
         port = key(ref opts, "port") ? opts["port"].as_string : "3306"
         user = key(ref opts, "user") ? opts["user"].as_string : ""
         db = key(ref opts, "database") ? opts["database"].as_string : ""
+        socket = key(ref opts, "socket") ? opts["socket"].as_string : ""
+        if socket != ""
+            return user + "@unix:" + socket + "/" + db
+        endif
         return user + "@" + host + ":" + port + "/" + db
     endif
     return key(ref opts, "path") ? opts["path"].as_string : ""
@@ -302,8 +839,10 @@ def zs_refresh_manager()
         .scroll 0,
         .scroll_x 0
     ))
-    rt::set(manager_header, map(.text "Encrypted connection vault  ·  " + rows.len.as_string + " saved connection(s)  ·  " + vault_file))
-    rt::set(manager_status, map(.text "Enter connect  ·  n new  ·  e edit  ·  d delete  ·  Ctrl-L lock  ·  F1 help  ·  Ctrl-Q quit"))
+    sess_note = workspace_sessions.len > 0 ? "  ·  " + workspace_sessions.len.as_string + " open session(s)" : ""
+    rt::set(manager_header, map(.text "Encrypted connection vault  ·  " + rows.len.as_string + " saved connection(s)" + sess_note + "  ·  " + vault_file))
+    ret_hint = workspace_sessions.len > 0 ? "  ·  Esc return" : ""
+    rt::set(manager_status, map(.text "Enter connect/switch  ·  n new  ·  e edit  ·  d delete  ·  Ctrl-L lock" + ret_hint + "  ·  F1 help  ·  Ctrl-Q quit"))
     zs_refresh_menu()
 end
 
@@ -318,6 +857,7 @@ def zs_hide_all_modals()
     rt::set(viewer_modal, map(.hidden true))
     rt::set(history_modal, map(.hidden true))
     rt::set(export_modal, map(.hidden true))
+    rt::set(columns_modal, map(.hidden true))
     rt::set(change_pw_modal, map(.hidden true))
     rt::set(context_modal, map(.hidden true))
     rt::set(context_backdrop, map(.hidden true))
@@ -326,6 +866,7 @@ end
 def zs_menu_items()
     in_manager = app_mode == "manager"
     in_workspace = app_mode == "workspace"
+    theme_enabled = in_manager or in_workspace
     has_conn = connections.len > 0 and manager_selected >= 0 and manager_selected < connections.len
     return [
         map(
@@ -337,6 +878,8 @@ def zs_menu_items()
                 map(.label "&Delete Connection", .command "delete", .enabled in_manager and has_conn),
                 map(.separator true),
                 map(.label "&Disconnect", .command "disconnect", .shortcut "Ctrl-O", .enabled in_workspace),
+                map(.label "Connection &Manager", .command "manager", .shortcut "Alt+M", .enabled in_workspace),
+                map(.label "S&essions", .items zs_session_menu_items(), .enabled in_workspace or (in_manager and workspace_sessions.len > 0)),
                 map(.label "&Lock Vault", .command "lock", .shortcut "Ctrl-L", .enabled in_manager or in_workspace),
                 map(.label "Change Vault &Password", .command "change_password", .enabled in_manager or in_workspace),
                 map(.separator true),
@@ -349,7 +892,9 @@ def zs_menu_items()
                 map(.label "Execute &All", .command "run", .shortcut "Ctrl-S/F5", .enabled in_workspace and not query_running),
                 map(.label "Execute &Selected", .command "run_selection", .shortcut "F6", .enabled in_workspace and not query_running),
                 map(.label "Execute S&tatement at Cursor", .command "run_statement", .shortcut "F7", .enabled in_workspace and not query_running),
-                map(.label "&Load More Rows", .command "load_more", .shortcut "F8", .enabled in_workspace and not query_running and result_truncated and last_read_sql != ""),
+                map(.label "Complete SQL &Keyword", .command "complete_keyword", .shortcut "Alt+C", .enabled in_workspace),
+                map(.label "Jump to Matching &Bracket", .command "bracket_match", .shortcut "Alt+B", .enabled in_workspace),
+                map(.label (last_read_paged ? "&Next Page" : "&Load More Rows"), .command "load_more", .shortcut "F8", .enabled in_workspace and not query_running and result_truncated and last_read_sql != ""),
                 map(.label "&Preview Selected Table", .command "preview_table", .shortcut "Ctrl-P", .enabled in_workspace and not query_running and schema_selected_text != ""),
                 map(.label "Result &Limit", .items [
                     map(.label "100 rows", .command "limit_100", .checked query_limit == 100),
@@ -361,8 +906,13 @@ def zs_menu_items()
                 ]),
                 map(.label "&Cancel", .command "cancel", .shortcut "Esc", .enabled in_workspace and query_running),
                 map(.label "&History", .command "history", .shortcut "F2", .enabled in_workspace),
+                map(.label "Save Current Query as &Favorite", .command "favorite_save", .shortcut "Ctrl-D", .enabled in_workspace),
+                map(.label "&Remove Current Query from Favorites", .command "favorite_remove", .enabled in_workspace),
+                map(.label "Result &Columns...", .command "columns_modal", .enabled in_workspace and result_columns.len > 0),
                 map(.label "&Export Results", .command "export", .shortcut "F3", .enabled in_workspace and result_columns.len > 0),
                 map(.label "Re&fresh Schema", .command "refresh_schema", .shortcut "F4", .enabled in_workspace),
+                map(.label "New Query &Tab", .command "new_tab", .shortcut "Ctrl-T", .enabled in_workspace),
+                map(.label "Close Query Ta&b", .command "close_tab", .shortcut "Ctrl-W", .enabled in_workspace),
                 map(.label "&Clear Editor", .command "clear_editor", .enabled in_workspace)
             ]
         ),
@@ -372,6 +922,23 @@ def zs_menu_items()
                 map(.label "&Begin", .command "tx_begin", .enabled in_workspace and not query_running and not meta_running and not tx_busy and not tx_launch_pending and tx_handle == nil),
                 map(.label "&Commit", .command "tx_commit", .enabled in_workspace and not query_running and not meta_running and not tx_busy and not tx_launch_pending and tx_handle != nil),
                 map(.label "&Rollback", .command "tx_rollback", .enabled in_workspace and not query_running and not meta_running and not tx_busy and not tx_launch_pending and tx_handle != nil)
+            ]
+        ),
+        map(
+            .label "&View",
+            .items [
+                map(
+                    .label "&Theme",
+                    .items [
+                        map(.label "&Default", .command "theme_default", .checked active_theme == "default", .enabled theme_enabled),
+                        map(.label "&Midnight", .command "theme_midnight", .checked active_theme == "midnight", .enabled theme_enabled),
+                        map(.label "Pa&per", .command "theme_paper", .checked active_theme == "paper", .enabled theme_enabled),
+                        map(.label "Amber &CRT", .command "theme_amber", .checked active_theme == "amber", .enabled theme_enabled),
+                        map(.label "Mono &Slate", .command "theme_mono", .checked active_theme == "mono", .enabled theme_enabled),
+                        map(.label "&Nord", .command "theme_nord", .checked active_theme == "nord", .enabled theme_enabled),
+                        map(.label "Dra&cula", .command "theme_dracula", .checked active_theme == "dracula", .enabled theme_enabled)
+                    ]
+                )
             ]
         ),
         map(
@@ -475,6 +1042,7 @@ def zs_submit_change_password()
         rt::set(cp_error, map(.text "Could not read vault."))
         return
     endif
+    @vault_raw_cache = content
     open_ok = true
     plain = ""
     try
@@ -557,6 +1125,17 @@ def zs_run_menu_command(cmd)
         on app_mode == "manager" do zs_request_delete_connection()
     else if cmd == "change_password"
         on app_mode == "manager" or app_mode == "workspace" do zs_show_change_password(false)
+    else if cmd == "manager"
+        if app_mode == "workspace"
+            zs_workspace_to_manager()
+        endif
+    else if cmd.has_start("session_")
+        sidx = cmd[8:].as_int
+        if app_mode == "manager"
+            zs_open_session_from_manager(sidx)
+        else if app_mode == "workspace"
+            zs_switch_session(sidx)
+        endif
     else if cmd == "run"
         on app_mode == "workspace" do zs_execute_current_query()
     else if cmd == "run_selection"
@@ -587,10 +1166,20 @@ def zs_run_menu_command(cmd)
         on app_mode == "workspace" do zs_preview_selected_table()
     else if cmd == "history"
         on app_mode == "workspace" do zs_open_history()
+    else if cmd == "favorite_save"
+        on app_mode == "workspace" do zs_save_current_favorite()
+    else if cmd == "favorite_remove"
+        on app_mode == "workspace" do zs_remove_current_favorite()
+    else if cmd == "columns_modal"
+        on app_mode == "workspace" do zs_open_columns_modal()
     else if cmd == "export"
         on app_mode == "workspace" do zs_open_export_modal()
     else if cmd == "refresh_schema"
         on app_mode == "workspace" do zs_load_schema()
+    else if cmd == "new_tab"
+        on app_mode == "workspace" do zs_new_query_tab()
+    else if cmd == "close_tab"
+        on app_mode == "workspace" do zs_close_query_tab()
     else if cmd == "clear_editor"
         if app_mode == "workspace"
             zs_editor_set_text("", 0)
@@ -601,6 +1190,8 @@ def zs_run_menu_command(cmd)
         zs_show_help()
     else if cmd == "about"
         zs_show_about()
+    else if cmd.has_start("theme_")
+        zs_apply_theme_by_name(cmd[6:], true)
     endif
     zs_refresh_menu()
 end
@@ -628,7 +1219,7 @@ def zs_layout_ui()
     rt::set(unlock_panel, map(.x ux, .y uy, .width uw, .height uh))
 
     mw = zs_clamp_int(cols - 4, 40, 58)
-    mh = zs_clamp_int(rows - 2, 8, 16)
+    mh = zs_clamp_int(rows - 2, 8, 20)
     mx = zs_clamp_int((cols - mw) / 2 + 1, 1, cols)
     my = zs_clamp_int((rows - mh) / 2 + 1, 1, rows)
     rt::set(conn_editor_modal, map(.x mx, .y my, .width mw, .height mh))
@@ -652,6 +1243,10 @@ def zs_layout_ui()
     ew = zs_clamp_int(cols - 4, 40, 62)
     eh = zs_clamp_int(rows - 2, 11, 14)
     rt::set(export_modal, map(.x zs_clamp_int((cols - ew) / 2 + 1, 1, cols), .y zs_clamp_int((rows - eh) / 2 + 1, 1, rows), .width ew, .height eh))
+
+    clw = zs_clamp_int(cols - 4, 40, 56)
+    clh = zs_clamp_int(result_columns.len + 5, 9, rows - 2)
+    rt::set(columns_modal, map(.x zs_clamp_int((cols - clw) / 2 + 1, 1, cols), .y zs_clamp_int((rows - clh) / 2 + 1, 1, rows), .width clw, .height clh))
 
     pw = zs_clamp_int(cols - 4, 40, 60)
     ph = zs_clamp_int(rows - 2, 10, 14)
@@ -687,6 +1282,9 @@ end
 def zs_enter_manager()
     zs_hide_all_modals()
     @active_modal = ""
+    @workspace_sessions = []
+    @active_session_idx = -1
+    @query_tabs = []
     @app_mode = "manager"
     rt::set(unlock_panel, map(.hidden true))
     rt::set(workspace_panel, map(.hidden true))
@@ -712,7 +1310,10 @@ def zs_attempt_vault_action()
             rt::focus(vault_confirm_input)
             return
         endif
-        payload = json_encode(map(.version 1, .connections []))
+        payload = json_encode(map(
+            .version 1, .connections [],
+            .preferences map(.theme "default", .query_limit 500, .query_history [], .query_favorites [])
+        ))
         seal_ok = true
         seal_err = ""
         sealed = ""
@@ -734,6 +1335,11 @@ def zs_attempt_vault_action()
         @master_password = pass
         @connections = []
         @manager_selected = -1
+        @query_limit = 500
+        @query_history = []
+        @query_favorites = []
+        @active_theme = "default"
+        zs_apply_theme_by_name("default", false)
         zs_enter_manager()
         zs_manager_status("Encrypted vault created at " + vault_file)
         return
@@ -755,11 +1361,12 @@ def zs_attempt_vault_action()
         zs_set_unlock_error("Cannot read vault: " + read_err)
         return
     endif
+    @vault_raw_cache = content
     unlock_ok = true
-    parsed = []
+    parsed_vault = map(.connections [], .theme "default")
     try
         plain = auth::open_text(content, pass)
-        parsed = zs_parse_connections_plain(plain)
+        parsed_vault = zs_parse_connections_plain(plain)
     catch err
         unlock_ok = false
     endtry
@@ -769,9 +1376,15 @@ def zs_attempt_vault_action()
         rt::focus(master_input)
         return
     endif
+    parsed = parsed_vault["connections"]
     @master_password = pass
     @connections = parsed
     @manager_selected = parsed.len > 0 ? 0 : -1
+    @query_limit = parsed_vault["query_limit"].as_int
+    @query_history = parsed_vault["query_history"]
+    @query_favorites = parsed_vault["query_favorites"]
+    @active_theme = parsed_vault["theme"].as_string
+    zs_apply_theme_by_name(active_theme, false)
     zs_enter_manager()
 end
 
@@ -792,6 +1405,24 @@ def zs_engine_index(engine)
     return 0
 end
 
+def zs_tls_modes()
+    return ["preferred", "true", "skip-verify", "false"]
+end
+
+def zs_tls_index(mode)
+    m = $lc zs_trim(mode)
+    on m == "true" or m == "verified" do return 1
+    on m == "skip-verify" do return 2
+    on m == "false" or m == "off" do return 3
+    return 0
+end
+
+def zs_tls_mode_from_index(sel)
+    modes = zs_tls_modes()
+    on sel < 0 or sel >= modes.len do return "preferred"
+    return modes[sel]
+end
+
 def zs_update_connection_engine_fields()
     sel = rt::get(engine_dropdown)["selected"].as_int
     engine = zs_engine_from_index(sel)
@@ -800,6 +1431,9 @@ def zs_update_connection_engine_fields()
     rt::set(conn_server_fields, map(.hidden is_sql))
     rt::set(conn_readonly, map(.hidden not is_sql))
     rt::set(conn_ro_note, map(.hidden is_sql))
+    rt::set(conn_tls_dropdown, map(.height 1))
+    rt::set(conn_tls_row, map(.height 1))
+    rt::set(conn_server_fields, map(.height 5))
 end
 
 def zs_open_connection_editor(idx)
@@ -813,6 +1447,9 @@ def zs_open_connection_editor(idx)
     user = ""
     pass = ""
     database = ""
+    socket = ""
+    tls_mode = "preferred"
+    tls_ca = ""
     title = "New Connection"
     if idx >= 0 and idx < connections.len
         c = connections[idx]
@@ -827,6 +1464,9 @@ def zs_open_connection_editor(idx)
             on key(ref opts, "user") do user = opts["user"].as_string
             on key(ref opts, "password") do pass = opts["password"].as_string
             on key(ref opts, "database") do database = opts["database"].as_string
+            on key(ref opts, "socket") do socket = opts["socket"].as_string
+            on key(ref opts, "tls") do tls_mode = opts["tls"].as_string
+            on key(ref opts, "tls_ca") do tls_ca = opts["tls_ca"].as_string
         endif
         title = "Edit Connection"
     endif
@@ -840,6 +1480,9 @@ def zs_open_connection_editor(idx)
     rt::set(conn_user_input, map(.text user))
     rt::set(conn_pass_input, map(.text pass))
     rt::set(conn_database_input, map(.text database))
+    rt::set(conn_socket_input, map(.text socket))
+    rt::set(conn_tls_dropdown, map(.items zs_tls_modes(), .selected zs_tls_index(tls_mode), .height 1))
+    rt::set(conn_tls_ca_input, map(.text tls_ca))
     rt::set(conn_readonly, map(.checked ro))
     rt::set(conn_error, map(.text ""))
     @active_modal = "conn_editor"
@@ -852,6 +1495,7 @@ def zs_show_connection_editor_only()
     rt::set(file_picker_modal, map(.hidden true))
     rt::set(conn_editor_modal, map(.hidden false))
     rt::set(engine_dropdown, map(.height 1))
+    rt::set(conn_tls_dropdown, map(.height 1))
     @active_modal = "conn_editor"
     zs_update_connection_engine_fields()
     zs_layout_ui()
@@ -877,20 +1521,16 @@ def zs_open_file_picker()
     rt::focus(file_selector)
 end
 
-def zs_save_connection_from_editor()
+def zs_connection_from_editor()
     name = zs_trim(rt::get(conn_name_input)["text"].as_string)
     sel = rt::get(engine_dropdown)["selected"].as_int
     engine = zs_engine_from_index(sel)
     if name == ""
-        rt::set(conn_error, map(.text "Name is required."))
-        rt::focus(conn_name_input)
-        return
+        return map(.ok false, .error "Name is required.", .focus conn_name_input)
     endif
     for i = 0 to connections.len - 1
         if i != editing_index and connections[i]["name"].as_string == name
-            rt::set(conn_error, map(.text "A connection with this name already exists."))
-            rt::focus(conn_name_input)
-            return
+            return map(.ok false, .error "A connection with this name already exists.", .focus conn_name_input)
         endif
     endfor
     ro = false
@@ -898,48 +1538,58 @@ def zs_save_connection_from_editor()
     if engine == "sqlite"
         raw_path = zs_trim(rt::get(conn_path_input)["text"].as_string)
         if raw_path == ""
-            rt::set(conn_error, map(.text "SQLite database file path is required."))
-            rt::focus(conn_path_input)
-            return
+            return map(.ok false, .error "SQLite database file path is required.", .focus conn_path_input)
         endif
         path = zs_normalize_path(raw_path)
         if not is_file(path)
-            rt::set(conn_error, map(.text "SQLite file not found: " + path))
-            rt::focus(conn_path_input)
-            return
+            return map(.ok false, .error "SQLite file not found: " + path, .focus conn_path_input)
         endif
         ro = rt::get(conn_readonly)["checked"] == true
         options = map(.path path)
     else
         host = zs_trim(rt::get(conn_host_input)["text"].as_string)
+        socket = zs_trim(rt::get(conn_socket_input)["text"].as_string)
         port = zs_trim(rt::get(conn_port_input)["text"].as_string)
         user = zs_trim(rt::get(conn_user_input)["text"].as_string)
         pass = rt::get(conn_pass_input)["text"].as_string
         database = zs_trim(rt::get(conn_database_input)["text"].as_string)
-        if host == ""
-            rt::set(conn_error, map(.text "Host is required."))
-            rt::focus(conn_host_input)
-            return
-        endif
         on port == "" do port = "3306"
-        on not (port ~ "^[0-9]+$") do port = "0"
-        pnum = port.as_int
-        if pnum < 1 or pnum > 65535
-            rt::set(conn_error, map(.text "Port must be an integer from 1 to 65535."))
-            rt::focus(conn_port_input)
-            return
+        if socket == "" and host == ""
+            return map(.ok false, .error "Host is required unless Unix socket is set.", .focus conn_host_input)
+        endif
+        if socket == ""
+            on not (port ~ "^[0-9]+$") do port = "0"
+            pnum = port.as_int
+            if pnum < 1 or pnum > 65535
+                return map(.ok false, .error "Port must be an integer from 1 to 65535.", .focus conn_port_input)
+            endif
         endif
         if user == ""
-            rt::set(conn_error, map(.text "User is required."))
-            rt::focus(conn_user_input)
-            return
+            return map(.ok false, .error "User is required.", .focus conn_user_input)
         endif
         if database == ""
-            rt::set(conn_error, map(.text "Database is required."))
-            rt::focus(conn_database_input)
-            return
+            return map(.ok false, .error "Database is required.", .focus conn_database_input)
         endif
-        options = map(.host host, .port port, .user user, .password pass, .database database)
+        tls_sel = rt::get(conn_tls_dropdown)["selected"].as_int
+        tls_mode = zs_tls_mode_from_index(tls_sel)
+        raw_ca = zs_trim(rt::get(conn_tls_ca_input)["text"].as_string)
+        ca_path = ""
+        if raw_ca != ""
+            if tls_mode != "true"
+                return map(.ok false, .error "TLS CA file requires TLS mode 'true' (verified).", .focus conn_tls_dropdown)
+            endif
+            ca_path = zs_normalize_path(raw_ca)
+            if not is_file(ca_path)
+                return map(.ok false, .error "TLS CA file not found: " + ca_path, .focus conn_tls_ca_input)
+            endif
+        endif
+        if socket != "" and (tls_mode == "true" or tls_mode == "skip-verify")
+            return map(.ok false, .error "TLS mode '" + tls_mode + "' requires TCP host/port; use preferred or false with Unix socket.", .focus conn_tls_dropdown)
+        endif
+        options = map(
+            .host host, .port port, .user user, .password pass, .database database,
+            .socket socket, .tls tls_mode, .tls_ca ca_path
+        )
     endif
     cid = ""
     if editing_index >= 0 and editing_index < connections.len
@@ -949,12 +1599,68 @@ def zs_save_connection_from_editor()
         cid = "conn_" + now().as_string + "_" + auth::random_token(6)
     endif
     entry = map(
-        .id cid,
-        .name name,
-        .engine engine,
-        .read_only ro,
-        .options options
+        .id cid, .name name, .engine engine, .read_only ro, .options options
     )
+    return map(.ok true, .entry entry, .error "", .focus 0)
+end
+
+def zs_show_connection_editor_error(res)
+    rt::set(conn_error, map(.text res["error"].as_string))
+    rt::focus(res["focus"].as_int)
+end
+
+def zs_test_connection_from_editor()
+    res = zs_connection_from_editor()
+    if res["ok"] != true
+        zs_show_connection_editor_error(res)
+        return
+    endif
+    entry = res["entry"]
+    opts = entry["options"]
+    engine = entry["engine"].as_string
+    h = nil
+    ok = true
+    test_err = ""
+    try
+        if engine == "sqlite"
+            h = db::open("sqlite", opts["path"].as_string, map(.read_only entry["read_only"] == true))
+        else
+            h = db::open(engine, "", map(
+                .host key(ref opts, "host") ? opts["host"].as_string : "",
+                .port key(ref opts, "port") ? opts["port"].as_string : "3306",
+                .user key(ref opts, "user") ? opts["user"].as_string : "",
+                .password key(ref opts, "password") ? opts["password"].as_string : "",
+                .database key(ref opts, "database") ? opts["database"].as_string : "",
+                .socket key(ref opts, "socket") ? opts["socket"].as_string : "",
+                .tls key(ref opts, "tls") ? opts["tls"].as_string : "preferred",
+                .tls_ca key(ref opts, "tls_ca") ? opts["tls_ca"].as_string : ""
+            ))
+        endif
+    catch err
+        ok = false
+        test_err = err.as_string
+    endtry
+    if h != nil
+        try
+            db::close(h)
+        catch err
+        endtry
+    endif
+    if ok
+        rt::set(conn_error, map(.text "Connection successful."))
+    else
+        rt::set(conn_error, map(.text "Connection failed: " + test_err))
+    endif
+end
+
+def zs_save_connection_from_editor()
+    res = zs_connection_from_editor()
+    if res["ok"] != true
+        zs_show_connection_editor_error(res)
+        return
+    endif
+    entry = res["entry"]
+    name = entry["name"].as_string
     new_conns = []
     placed = false
     for i = 0 to connections.len - 1
@@ -986,6 +1692,10 @@ def zs_request_delete_connection()
         return
     endif
     c = connections[manager_selected]
+    if zs_find_session_by_conn_id(c["id"].as_string) >= 0
+        zs_manager_status("Connection is open in a session; disconnect it before deleting.")
+        return
+    endif
     zs_show_confirm("delete_connection", manager_selected, "Delete connection", "Delete saved connection '" + c["name"].as_string + "'?\nThe underlying database is not deleted.", "Delete")
 end
 
@@ -1018,7 +1728,7 @@ def zs_handle_confirm_yes()
         @tx_busy = false
         @tx_launch_pending = false
         if action == "tx_discard_disconnect"
-            zs_disconnect_to_manager()
+            zs_close_active_session_and_switch()
         else
             zs_lock_app()
         endif
@@ -1033,9 +1743,14 @@ def zs_handle_confirm_yes()
             on is_file(vault_file + ".tmp") do delete(vault_file + ".tmp")
         catch err
         endtry
+        try
+            on is_file(vault_file + ".bak") do delete(vault_file + ".bak")
+        catch err
+        endtry
         @connections = []
         @manager_selected = -1
         @master_password = ""
+        @vault_raw_cache = ""
         zs_show_vault_screen(true)
         zs_set_unlock_error("Vault reset. Create a new master password.")
         return
@@ -1073,6 +1788,7 @@ def zs_close_modal()
     if active_modal == "context"
         rt::set(context_modal, map(.hidden true))
         rt::set(context_backdrop, map(.hidden true))
+        @context_action_mode = ""
         @active_modal = ""
         if context_focus == schema_tree
             rt::focus(schema_tree)
@@ -1104,6 +1820,16 @@ def zs_close_connection()
     @query_cancel_requested = false
     @query_launch_pending = false
     @query_active_load_more = false
+    @query_active_is_write = false
+    if export_running
+        try
+            cancel("query_tasks", "export_" + export_req_id.as_string)
+        catch err
+        endtry
+    endif
+    @export_running = false
+    @export_launch_pending = false
+    @export_req_id = export_req_id + 1
     @meta_running = false
     @meta_launch_pending = false
     @meta_req_id = meta_req_id + 1
@@ -1139,45 +1865,54 @@ def zs_close_connection()
 end
 
 def zs_disconnect_to_manager()
-    zs_close_connection()
-    zs_hide_all_modals()
-    @active_modal = ""
-    @app_mode = "manager"
-    rt::set(workspace_panel, map(.hidden true))
-    rt::set(unlock_panel, map(.hidden true))
-    rt::set(manager_panel, map(.hidden false))
-    zs_refresh_manager()
-    zs_manager_status("Disconnected.")
-    zs_layout_ui()
-    zs_refresh_menu()
-    rt::focus(conn_table)
+    zs_close_active_session_and_switch()
 end
 
 def zs_lock_app()
-    zs_close_connection()
+    zs_persist_vault_preferences()
+    zs_close_all_connections()
+    @workspace_sessions = []
+    @active_session_idx = -1
+    @query_tabs = []
     @master_password = ""
     @connections = []
     @manager_selected = -1
     @schema_tables = []
+    @schema_expanded = map()
+    @schema_filter = ""
+    @schema_selected_text = ""
     @result_columns = []
     @result_rows = []
+    @result_original_rows = []
+    @result_hidden_cols = []
+    @result_display_indices = []
+    @result_filter = ""
+    @result_sort_col = -1
+    @result_sort_desc = false
+    @result_summary_base = ""
     @result_truncated = false
+    @last_read_sql = ""
+    @last_read_limit = 0
+    @last_read_paged = false
     @query_history = []
+    @query_favorites = []
+    @active_theme = "default"
+    zs_apply_theme_by_name("default", false)
     zs_show_vault_screen(false)
 end
 
 def zs_request_disconnect()
     on app_mode != "workspace" do return
     if tx_handle != nil
-        zs_show_confirm("tx_discard_disconnect", 0, "Uncommitted transaction", "There is an active uncommitted transaction.\nRoll back and disconnect?", "Rollback & Disconnect")
+        zs_show_confirm("tx_discard_disconnect", 0, "Uncommitted transaction", "There is an active uncommitted transaction.\nRoll back and close this session?", "Rollback & Disconnect")
         return
     endif
-    zs_disconnect_to_manager()
+    zs_close_active_session_and_switch()
 end
 
 def zs_request_lock()
-    if app_mode == "workspace" and tx_handle != nil
-        zs_show_confirm("tx_discard_lock", 0, "Uncommitted transaction", "There is an active uncommitted transaction.\nRoll back and lock the vault?", "Rollback & Lock")
+    if zs_any_transaction_active()
+        zs_show_confirm("tx_discard_lock", 0, "Uncommitted transaction", "One or more open sessions have uncommitted transactions.\nRoll back all and lock the vault?", "Rollback & Lock")
         return
     endif
     zs_lock_app()
@@ -1441,6 +2176,14 @@ def zs_handle_schema_cols_result(ev)
             zs_ws_status("Template cancelled: could not load columns for " + name + ".", zs_ws_detail())
         endif
     endif
+    if completion_pending
+        cinfo = rt::get(sql_editor)
+        if cinfo["text"].as_string == completion_pending_text and cinfo["cursor"].as_int == completion_pending_cursor and active_modal == ""
+            zs_open_completion_menu_safe()
+        else
+            @completion_pending = false
+        endif
+    endif
     zs_refresh_menu()
 end
 
@@ -1476,11 +2219,13 @@ end
 def zs_update_result_more_control()
     on result_more_btn == 0 do return
     show = result_truncated and last_read_sql != "" and not query_running
-    rt::set(result_more_btn, map(.hidden not show, .enabled show))
+    lbl = last_read_paged ? "Next Page" : "Load More"
+    rt::set(result_more_btn, map(.hidden not show, .enabled show, .text lbl))
 end
 
 def zs_cancel_running_query(show_status)
     on not query_running do return
+    was_write = query_active_is_write or (query_launch_pending and query_launch_write)
     old_req = query_req_id
     try
         cancel("query_tasks", old_req.as_string)
@@ -1489,9 +2234,15 @@ def zs_cancel_running_query(show_status)
     @query_req_id = old_req + 1
     @query_running = false
     @query_cancel_requested = false
+    @query_active_is_write = false
     if show_status
-        rt::set(result_summary, map(.text "Query cancelled"))
-        zs_ws_status("Query cancelled.", zs_ws_detail())
+        if was_write
+            rt::set(result_summary, map(.text "Write cancel requested"))
+            zs_ws_status("Write cancellation requested; verify server state (outcome may be uncertain).", zs_ws_detail())
+        else
+            rt::set(result_summary, map(.text "Query cancelled"))
+            zs_ws_status("Query cancelled.", zs_ws_detail())
+        endif
     endif
     zs_update_result_more_control()
     zs_refresh_menu()
@@ -1499,15 +2250,37 @@ end
 
 def zs_set_query_limit(n)
     @query_limit = n
+    res = zs_persist_vault_preferences()
+    msg = "Result limit set to " + n.as_string + " rows."
+    if res["ok"] != true
+        msg += " (not saved: " + res["error"].as_string + ")"
+    endif
     if app_mode == "workspace"
-        zs_ws_status("Result limit set to " + n.as_string + " rows.", zs_ws_detail())
+        zs_ws_status(msg, zs_ws_detail())
+    else if app_mode == "manager"
+        zs_manager_status(msg)
     endif
     zs_refresh_menu()
+end
+
+def zs_is_pageable_query(sql)
+    t = zs_trim(sql)
+    on t == "" do return false
+    u = $uc t
+    if u.has_start("WITH")
+        on u ~i "insert|update|delete|replace" do return false
+        return true
+    endif
+    return u.has_start("SELECT")
 end
 
 def zs_start_query_async_limit(sql, is_write, limit, is_load_more)
     if query_running
         zs_ws_status("A query is already running. Press Esc to cancel.", zs_ws_detail())
+        return
+    endif
+    if export_running
+        zs_ws_status("A streaming export is in progress. Press Esc to cancel it first.", zs_ws_detail())
         return
     endif
     if tx_busy or tx_launch_pending
@@ -1523,6 +2296,7 @@ def zs_start_query_async_limit(sql, is_write, limit, is_load_more)
     @query_cancel_requested = false
     @query_started = now()
     @query_active_load_more = is_load_more
+    @query_active_is_write = is_write
     msg = is_write ? "Executing write..." : (is_load_more ? "Loading more rows..." : "Running query...")
     rt::set(result_summary, map(.text msg))
     zs_ws_status(msg, zs_ws_detail())
@@ -1534,6 +2308,20 @@ def zs_start_query_async_limit(sql, is_write, limit, is_load_more)
     @query_launch_write = is_write
     @query_launch_limit = limit
     @query_launch_load_more = is_load_more
+    paged = false
+    offset = 0
+    if not is_write
+        if is_load_more
+            paged = last_read_paged
+            if paged
+                offset = result_original_rows.len
+            endif
+        else
+            paged = zs_is_pageable_query(sql)
+        endif
+    endif
+    @query_launch_paged = paged
+    @query_launch_offset = offset
 end
 
 def zs_start_query_async(sql, is_write)
@@ -1545,12 +2333,33 @@ def zs_load_more_results()
         zs_ws_status("Wait for the current operation to finish.", zs_ws_detail())
         return
     endif
+    if export_running
+        zs_ws_status("A streaming export is in progress. Press Esc to cancel it first.", zs_ws_detail())
+        return
+    endif
     if meta_running
         zs_ws_status("Schema inspection is still loading; try again in a moment.", zs_ws_detail())
         return
     endif
     if last_read_sql == "" or not result_truncated
-        zs_ws_status("No truncated result to extend.", zs_ws_detail())
+        zs_ws_status("No more result rows available.", zs_ws_detail())
+        return
+    endif
+    if last_read_paged
+        offset = result_original_rows.len
+        if offset >= 100000
+            zs_ws_status("Already at the maximum 100000-row limit; refine the query.", zs_ws_detail())
+            return
+        endif
+        page = query_limit
+        if offset + page > 100000
+            page = 100000 - offset
+        endif
+        if page < 1
+            zs_ws_status("Already at the maximum row limit.", zs_ws_detail())
+            return
+        endif
+        zs_start_query_async_limit(last_read_sql, false, page, true)
         return
     endif
     if last_read_limit >= 100000
@@ -1566,7 +2375,7 @@ def zs_load_more_results()
     zs_start_query_async_limit(last_read_sql, false, nxt, true)
 end
 
-def zs_run_sql_task(req_id, handle, sql, is_write, limit, is_load_more)
+def zs_run_sql_task(req_id, handle, sql, is_write, limit, is_load_more, page_offset, paged)
     try
         if is_write
             r = db::execute(handle, sql)
@@ -1581,12 +2390,18 @@ def zs_run_sql_task(req_id, handle, sql, is_write, limit, is_load_more)
                     .affected r["rows_affected"],
                     .last_insert_id r["last_insert_id"],
                     .limit limit,
+                    .offset page_offset,
+                    .paged paged,
                     .load_more false
                 ))
             catch err
             endtry
         else
-            r = db::query(handle, sql, map(.format "grid", .limit limit))
+            if paged
+                r = db::query_page(handle, sql, limit, page_offset)
+            else
+                r = db::query(handle, sql, map(.format "grid", .limit limit))
+            endif
             try
                 rt::post(map(
                     .type "sql_result",
@@ -1598,6 +2413,8 @@ def zs_run_sql_task(req_id, handle, sql, is_write, limit, is_load_more)
                     .affected 0,
                     .last_insert_id 0,
                     .limit limit,
+                    .offset page_offset,
+                    .paged paged,
                     .load_more is_load_more
                 ))
             catch err
@@ -1615,6 +2432,8 @@ def zs_run_sql_task(req_id, handle, sql, is_write, limit, is_load_more)
                 .affected 0,
                 .last_insert_id 0,
                 .limit limit,
+                .offset page_offset,
+                .paged paged,
                 .load_more is_load_more
             ))
         catch e2
@@ -1624,7 +2443,7 @@ end
 
 def zs_start_tx_action(action)
     on app_mode != "workspace" do return
-    if query_running or meta_running or tx_busy or tx_launch_pending
+    if query_running or meta_running or tx_busy or tx_launch_pending or export_running
         zs_ws_status("Wait for the current operation to finish.", zs_ws_detail())
         return
     endif
@@ -1767,9 +2586,12 @@ def zs_help_lines()
     return [
         "zasql keys",
         "",
-        "Menu bar: File / Query / Transaction / Help; Alt+mnemonic or F10 opens menus.",
+        "Menu bar: File / Query / Transaction / View / Help; Alt+mnemonic or F10 opens menus.",
+        "Themes: View -> Theme (saved in encrypted vault preferences).",
         "",
         "Connection manager:",
+        "  Engines                 sqlite, mysql, mariadb; MySQL TLS modes: preferred/true/skip-verify/false",
+        "  Connection editor       Test button plus optional Unix socket path for MySQL/MariaDB",
         "  Enter / Connect button  connect to selected saved connection",
         "  n                       new connection",
         "  e                       edit selected connection",
@@ -1791,26 +2613,32 @@ def zs_help_lines()
         "  Ctrl-S / F5             execute all SQL in the editor",
         "  F6 / Shift-F5           execute selected SQL only (selection stays intact)",
         "  F7                      execute SQL statement at editor cursor",
-        "  F8 / Load More          fetch more rows when result is truncated",
+        "  F8 / Next Page          fetch next server-side page (use ORDER BY for stable pages)",
         "  Ctrl-P / Preview button preview selected table/view using current result limit",
+        "  Ctrl-T / Ctrl-W         open new query tab / close active query tab (per-tab results)",
+        "  Alt+M / session tabs    connection manager / switch open connection sessions",
+        "  Ctrl-D                  save current editor SQL as a favorite",
+        "  Alt+C / Alt+B           context-aware keyword/table/column completion / matching bracket",
         "  Alt+S / Alt+E / Alt+R   focus Schema / Editor / Results (F9 cycles; Shift-F9 reverse)",
+        "  Ctrl-F                  focus results filter box",
         "  Schema tree             navigation is query-free; columns load lazily on expand/use",
         "  Schema right-click      Preview, INSERT SELECT, Columns, DDL, Indexes, FKs, Copy",
-        "  Editor right-click      Execute All/Selected/Statement; SQL templates",
+        "  Editor right-click      Execute, complete, bracket jump, templates",
         "  Esc                     cancel running query / close menu or modal",
-        "  F2                      query history",
-        "  F3                      export current loaded result set (warns if truncated)",
+        "  F2                      favorites and query history (history persists in vault)",
+        "  F3                      export loaded rows or stream full query result to CSV/JSON",
         "  F4                      refresh schema asynchronously",
         "  Ctrl-L                  lock vault (confirms uncommitted transaction rollback)",
-        "  Ctrl-O / Disconnect     close DB and return to connections (confirms TX rollback)",
+        "  Ctrl-O / Disconnect     close active session (switch to next open session; confirms TX rollback)",
         "  Ctrl-Q / Quit           exit program",
         "  F1                      help",
-        "  Results table           Enter opens row details; Ctrl-C copies",
-        "  Query -> Result Limit   choose 100/250/500/1000/2000/5000 row limit",
+        "  Results table           Enter details; header sort; right-click Columns/CSV/TSV/SQL copies",
+        "  Query -> Result Limit   choose 100/250/500/1000/2000/5000 page/result limit (persisted)",
         "  Transaction menu        explicit Begin / Commit / Rollback (also toolbar buttons)",
         "",
         "Templates only insert editable SQL; they never execute automatically.",
-        "SQLite read-only connections enforce PRAGMA query_only and block writes.",
+        "SQLite read-only connections use native mode=ro plus PRAGMA query_only.",
+        "MySQL/MariaDB TLS: preferred, true (verified), skip-verify, false (unencrypted).",
         "MySQL/MariaDB connections should use a read-only DB account to restrict writes.",
         "Writes on writable connections require confirmation before execution."
     ]
@@ -1825,8 +2653,70 @@ def zs_show_help()
     zs_open_viewer("zasql Help", lines, text)
 end
 
+def zs_save_current_favorite()
+    sql = zs_trim(rt::get(sql_editor)["text"].as_string)
+    if sql == ""
+        zs_ws_status("Enter SQL before saving a favorite.", zs_ws_detail())
+        return
+    endif
+    for i = 0 to query_favorites.len - 1
+        if query_favorites[i] == sql
+            zs_ws_status("Query is already in favorites.", zs_ws_detail())
+            return
+        endif
+    endfor
+    new_favs = [sql]
+    lim = query_favorites.len < 49 ? query_favorites.len : 49
+    for i = 0 to lim - 1
+        new_favs = new_favs.append(query_favorites[i])
+    endfor
+    @query_favorites = new_favs
+    res = zs_persist_vault_preferences()
+    msg = "Saved query to favorites."
+    if res["ok"] != true
+        msg += " (preference not saved: " + res["error"].as_string + ")"
+    endif
+    zs_ws_status(msg, zs_ws_detail())
+    zs_refresh_menu()
+end
+
+def zs_remove_current_favorite()
+    sql = zs_trim(rt::get(sql_editor)["text"].as_string)
+    if sql == ""
+        zs_ws_status("Enter SQL to remove from favorites.", zs_ws_detail())
+        return
+    endif
+    new_favs = []
+    removed = false
+    for i = 0 to query_favorites.len - 1
+        if query_favorites[i] == sql
+            removed = true
+        else
+            new_favs = new_favs.append(query_favorites[i])
+        endif
+    endfor
+    if not removed
+        zs_ws_status("Query is not in favorites.", zs_ws_detail())
+        return
+    endif
+    @query_favorites = new_favs
+    res = zs_persist_vault_preferences()
+    msg = "Removed query from favorites."
+    if res["ok"] != true
+        msg += " (preference not saved: " + res["error"].as_string + ")"
+    endif
+    zs_ws_status(msg, zs_ws_detail())
+    zs_refresh_menu()
+end
+
 def zs_open_history()
     items = []
+    for i = 0 to query_favorites.len - 1
+        q = query_favorites[i]
+        label = "★ " + $st q.replace("\n", " ")
+        on label.len > 72 do label = label[0:72] + "..."
+        items = items.append(map(.label label, .command q))
+    endfor
     for i = 0 to query_history.len - 1
         q = query_history[i]
         label = $st q.replace("\n", " ")
@@ -1838,8 +2728,9 @@ def zs_open_history()
         return
     endif
     zs_hide_all_modals()
+    rt::set(history_modal, map(.title "Favorites / Query History", .hidden false))
     rt::set(history_palette, map(.items items, .text "", .selected 0))
-    rt::set(history_modal, map(.hidden false))
+    rt::set(history_hint, map(.text "★ favorites  ·  Type to filter  ·  Enter load  ·  Esc close"))
     @active_modal = "history"
     zs_layout_ui()
     rt::focus(history_palette)
@@ -1926,12 +2817,157 @@ def zs_execute_selection()
     zs_execute_sql_text(info["selection_text"].as_string, true)
 end
 
+def zs_is_column_hidden(idx)
+    for i = 0 to result_hidden_cols.len - 1
+        on result_hidden_cols[i] == idx do return true
+    endfor
+    return false
+end
+
+def zs_result_visible_indices()
+    out = []
+    for i = 0 to result_columns.len - 1
+        if not zs_is_column_hidden(i)
+            out = out.append(i)
+        endif
+    endfor
+    return out
+end
+
+def zs_result_row_matches(vals, needle, vis)
+    on needle == "" do return true
+    for j = 0 to vis.len - 1
+        idx = vis[j]
+        v = idx < vals.len ? vals[idx] : nil
+        on strpos($lc zs_cell_text(v), needle) >= 0 do return true
+    endfor
+    return false
+end
+
+def zs_result_compare_rows(a, b, col)
+    va = col < a.len ? a[col] : nil
+    vb = col < b.len ? b[col] : nil
+    ta = type(va)
+    tb = type(vb)
+    on ta == "nil" and tb == "nil" do return 0
+    on ta == "nil" do return -1
+    on tb == "nil" do return 1
+    if (ta == "int" or ta == "float" or ta == "number" or ta == "int64" or ta == "uint64") and (tb == "int" or tb == "float" or tb == "number" or tb == "int64" or tb == "uint64")
+        fa = va.as_float
+        fb = vb.as_float
+        on fa < fb do return -1
+        on fa > fb do return 1
+        return 0
+    endif
+    sa = $lc zs_cell_text(va)
+    sb = $lc zs_cell_text(vb)
+    on sa < sb do return -1
+    on sa > sb do return 1
+    return 0
+end
+
+def zs_sort_result_rows(rows, col, desc)
+    on rows.len <= 1 do return rows
+    mid = rows.len / 2
+    left = zs_sort_result_rows(rows[0:mid], col, desc)
+    right = zs_sort_result_rows(rows[mid:rows.len], col, desc)
+    out = []
+    i = 0
+    j = 0
+    while i < left.len and j < right.len
+        cmp = zs_result_compare_rows(left[i], right[j], col)
+        on desc do cmp = -cmp
+        if cmp <= 0
+            out = out.append(left[i])
+            i += 1
+        else
+            out = out.append(right[j])
+            j += 1
+        endif
+    endwhile
+    while i < left.len
+        out = out.append(left[i])
+        i += 1
+    endwhile
+    while j < right.len
+        out = out.append(right[j])
+        j += 1
+    endwhile
+    return out
+end
+
+def zs_apply_result_sort(col, desc)
+    vis = zs_result_visible_indices()
+    if col < 0 or col >= vis.len
+        zs_ws_status("Invalid sort column.", zs_ws_detail())
+        return
+    endif
+    orig_col = vis[col]
+    @result_sort_col = orig_col
+    @result_sort_desc = desc
+    @result_rows = zs_sort_result_rows(result_original_rows, orig_col, desc)
+    zs_refresh_result_table()
+    zs_ws_status("Sorted by " + result_columns[orig_col].as_string + (desc ? " descending." : " ascending."), zs_ws_detail())
+end
+
+def zs_refresh_result_table()
+    needle = $lc zs_trim(result_filter)
+    vis = zs_result_visible_indices()
+    headers = []
+    for i = 0 to vis.len - 1
+        headers = headers.append(result_columns[vis[i]].as_string)
+    endfor
+    shown_idx = []
+    shown_vals = []
+    for i = 0 to result_rows.len - 1
+        if zs_result_row_matches(result_rows[i], needle, vis)
+            shown_idx = shown_idx.append(i)
+            shown_vals = shown_vals.append(result_rows[i])
+        endif
+    endfor
+    @result_display_indices = shown_idx
+    display = zs_display_rows(shown_vals, vis)
+    sort_vis = -1
+    if result_sort_col >= 0
+        for i = 0 to vis.len - 1
+            if vis[i] == result_sort_col
+                sort_vis = i
+            endif
+        endfor
+    endif
+    rt::set(result_table, map(
+        .headers headers,
+        .rows display,
+        .selected 0,
+        .scroll 0,
+        .scroll_x 0,
+        .column_widths [],
+        .sortable true,
+        .sort_column sort_vis,
+        .sort_desc result_sort_desc
+    ))
+    if result_summary_base != ""
+        if needle != ""
+            rt::set(result_summary, map(.text result_summary_base + "  ·  filtered " + shown_idx.len.as_string + "/" + result_rows.len.as_string))
+        else
+            rt::set(result_summary, map(.text result_summary_base))
+        endif
+    endif
+    zs_update_result_more_control()
+end
+
 def zs_open_row_details(index)
+    display_index = index
+    if display_index >= 0 and display_index < result_display_indices.len
+        index = result_display_indices[display_index]
+    endif
     on index < 0 or index >= result_rows.len do return
     vals = result_rows[index]
+    vis = zs_result_visible_indices()
     lines = []
     text = ""
-    for i = 0 to result_columns.len - 1
+    for j = 0 to vis.len - 1
+        i = vis[j]
         name = result_columns[i].as_string
         v = i < vals.len ? vals[i] : nil
         valtxt = zs_detail_value(v)
@@ -1940,13 +2976,18 @@ def zs_open_row_details(index)
             lines = lines.append(name + " =")
         else
             lines = lines.append(name + " = " + vlines[0])
-            for j = 1 to vlines.len - 1
-                lines = lines.append("    " + vlines[j])
+            for k = 1 to vlines.len - 1
+                lines = lines.append("    " + vlines[k])
             endfor
         endif
         text += name + " = " + valtxt + "\n"
     endfor
-    zs_open_viewer("Row Details — row " + (index + 1).as_string, lines, text)
+    title = "Row Details — row " + (index + 1).as_string
+    hidden_count = result_columns.len - vis.len
+    if hidden_count > 0
+        title += " (" + hidden_count.as_string + " hidden column(s))"
+    endif
+    zs_open_viewer(title, zs_wrap_viewer_lines(lines), text)
 end
 
 def zs_csv_quote(s)
@@ -1954,19 +2995,21 @@ def zs_csv_quote(s)
 end
 
 def zs_export_csv_text()
+    vis = zs_result_visible_indices()
     out = ""
     head = ""
-    for i = 0 to result_columns.len - 1
-        on i > 0 do head += ","
-        head += zs_csv_quote(result_columns[i].as_string)
+    for j = 0 to vis.len - 1
+        on j > 0 do head += ","
+        head += zs_csv_quote(result_columns[vis[j]].as_string)
     endfor
     out += head + "\n"
     for r = 0 to result_rows.len - 1
         vals = result_rows[r]
         line = ""
-        for i = 0 to result_columns.len - 1
-            on i > 0 do line += ","
-            v = i < vals.len ? vals[i] : nil
+        for j = 0 to vis.len - 1
+            on j > 0 do line += ","
+            idx = vis[j]
+            v = idx < vals.len ? vals[idx] : nil
             line += zs_csv_quote(zs_cell_text(v))
         endfor
         out += line + "\n"
@@ -1975,23 +3018,217 @@ def zs_export_csv_text()
 end
 
 def zs_export_json_text()
+    vis = zs_result_visible_indices()
+    vis_cols = []
+    for j = 0 to vis.len - 1
+        vis_cols = vis_cols.append(result_columns[vis[j]])
+    endfor
     out_rows = []
     for r = 0 to result_rows.len - 1
         vals = result_rows[r]
         m = map()
-        for i = 0 to result_columns.len - 1
-            keyname = result_columns[i].as_string
-            m[keyname] = i < vals.len ? vals[i] : nil
+        for j = 0 to vis.len - 1
+            idx = vis[j]
+            keyname = result_columns[idx].as_string
+            m[keyname] = idx < vals.len ? vals[idx] : nil
         endfor
         out_rows = out_rows.append(m)
     endfor
-    encoded = json_encode(map(.columns result_columns, .rows out_rows))
+    encoded = json_encode(map(.columns vis_cols, .rows out_rows))
     try
         pretty = json_format(encoded)
         on pretty != "" do return pretty + "\n"
     catch err
     endtry
     return encoded + "\n"
+end
+
+def zs_sql_literal(v)
+    t = type(v)
+    on t == "nil" do return "NULL"
+    on t == "bool" do return v ? "TRUE" : "FALSE"
+    if t == "int" or t == "uint" or t == "float" or t == "number" or t == "int64" or t == "uint64"
+        return v.as_string
+    endif
+    return "'" + v.as_string.replace("'", "''") + "'"
+end
+
+def zs_result_tsv_row(vals, vis)
+    line = ""
+    for j = 0 to vis.len - 1
+        on j > 0 do line += "\t"
+        idx = vis[j]
+        v = idx < vals.len ? vals[idx] : nil
+        cell = zs_cell_text(v).replace("\t", " ").replace("\r", " ").replace("\n", "\\n")
+        line += cell
+    endfor
+    return line
+end
+
+def zs_result_csv_row(vals, vis)
+    line = ""
+    for j = 0 to vis.len - 1
+        on j > 0 do line += ","
+        idx = vis[j]
+        v = idx < vals.len ? vals[idx] : nil
+        line += zs_csv_quote(zs_cell_text(v))
+    endfor
+    return line
+end
+
+def zs_result_sql_row(vals, vis)
+    cols = ""
+    values = ""
+    for j = 0 to vis.len - 1
+        on j > 0 do cols += ", "
+        on j > 0 do values += ", "
+        idx = vis[j]
+        cols += zs_quote_ident(result_columns[idx].as_string)
+        v = idx < vals.len ? vals[idx] : nil
+        values += zs_sql_literal(v)
+    endfor
+    return "INSERT INTO " + zs_quote_ident("table_name") + " (" + cols + ") VALUES (" + values + ");"
+end
+
+def zs_copy_results(fmt, all_visible)
+    rows = []
+    if all_visible
+        for i = 0 to result_display_indices.len - 1
+            rows = rows.append(result_rows[result_display_indices[i]])
+        endfor
+    else
+        if context_result_row >= 0 and context_result_row < result_rows.len
+            rows = rows.append(result_rows[context_result_row])
+        endif
+    endif
+    if rows.len == 0
+        zs_ws_status("No result row selected.", zs_ws_detail())
+        return
+    endif
+    vis = zs_result_visible_indices()
+    lines = []
+    if fmt == "tsv"
+        if all_visible
+            head = ""
+            for j = 0 to vis.len - 1
+                on j > 0 do head += "\t"
+                head += result_columns[vis[j]].as_string
+            endfor
+            lines = lines.append(head)
+        endif
+        for i = 0 to rows.len - 1
+            lines = lines.append(zs_result_tsv_row(rows[i], vis))
+        endfor
+    else if fmt == "csv"
+        if all_visible
+            head = ""
+            for j = 0 to vis.len - 1
+                on j > 0 do head += ","
+                head += zs_csv_quote(result_columns[vis[j]].as_string)
+            endfor
+            lines = lines.append(head)
+        endif
+        for i = 0 to rows.len - 1
+            lines = lines.append(zs_result_csv_row(rows[i], vis))
+        endfor
+    else
+        for i = 0 to rows.len - 1
+            lines = lines.append(zs_result_sql_row(rows[i], vis))
+        endfor
+    endif
+    content = ""
+    for i = 0 to lines.len - 1
+        on i > 0 do content += "\n"
+        content += lines[i]
+    endfor
+    try
+        rt::clipboard_set(content)
+        zs_ws_status("Copied " + rows.len.as_string + " row(s) as " + $uc fmt + ".", zs_ws_detail())
+    catch err
+        zs_ws_status("Clipboard copy failed: " + err.as_string, zs_ws_detail())
+    endtry
+end
+
+def zs_columns_checklist_items()
+    items = []
+    for i = 0 to result_columns.len - 1
+        hidden = zs_is_column_hidden(i)
+        items = items.append(map(.label result_columns[i].as_string, .checked not hidden))
+    endfor
+    return items
+end
+
+def zs_update_columns_modal_summary()
+    viscount = result_columns.len - result_hidden_cols.len
+    rt::set(columns_modal, map(.title "Result Columns — " + viscount.as_string + " of " + result_columns.len.as_string + " visible"))
+    rt::set(columns_hint, map(.text "Space toggles · Esc closes · loaded exports only"))
+end
+
+def zs_set_columns_modal_items(sel)
+    n = result_columns.len
+    if sel < 0 or sel >= n
+        sel = 0
+    endif
+    items = zs_columns_checklist_items()
+    rt::set(columns_checklist, map(.items items))
+    rt::set(columns_checklist, map(.selected sel))
+end
+
+def zs_open_columns_modal()
+    if result_columns.len == 0
+        zs_ws_status("No result columns to configure.", zs_ws_detail())
+        return
+    endif
+    zs_hide_all_modals()
+    rt::set(columns_modal, map(.hidden false))
+    zs_set_columns_modal_items(0)
+    zs_update_columns_modal_summary()
+    @active_modal = "columns"
+    zs_layout_ui()
+    rt::focus(columns_checklist)
+end
+
+def zs_columns_toggle(idx, checked)
+    if idx < 0 or idx >= result_columns.len
+        return
+    endif
+    name = result_columns[idx].as_string
+    if checked
+        newh = []
+        for i = 0 to result_hidden_cols.len - 1
+            if result_hidden_cols[i] != idx
+                newh = newh.append(result_hidden_cols[i])
+            endif
+        endfor
+        @result_hidden_cols = newh
+        zs_refresh_result_table()
+        zs_update_columns_modal_summary()
+        zs_ws_status("Showing column " + name + ".", zs_ws_detail())
+    else
+        visible = result_columns.len - result_hidden_cols.len
+        if visible <= 1
+            zs_set_columns_modal_items(idx)
+            zs_ws_status("At least one result column must remain visible.", zs_ws_detail())
+            return
+        endif
+        if not zs_is_column_hidden(idx)
+            @result_hidden_cols = result_hidden_cols.append(idx)
+        endif
+        sort_cleared = false
+        if result_sort_col == idx
+            @result_sort_col = -1
+            @result_sort_desc = false
+            @result_rows = result_original_rows
+            sort_cleared = true
+        endif
+        zs_refresh_result_table()
+        zs_update_columns_modal_summary()
+        if sort_cleared
+            zs_ws_status("Hidden column " + name + "; sort cleared and original row order restored.", zs_ws_detail())
+        else
+            zs_ws_status("Hidden column " + name + ".", zs_ws_detail())
+        endif
+    endif
 end
 
 def zs_open_export_modal()
@@ -2004,16 +3241,96 @@ def zs_open_export_modal()
     @export_path = home + "/zasql-export-" + now().as_string + ".csv"
     zs_hide_all_modals()
     rt::set(export_path_input, map(.text export_path))
+    loaded_n = result_original_rows.len
     if result_truncated
-        rt::set(export_help, map(.text "Truncated at " + last_read_limit.as_string + " rows: export has loaded rows only.\nUse Load More (F8) for more rows."))
+        rt::set(export_help, map(.text "Loaded " + loaded_n.as_string + " row(s); more available via F8.\nLoaded CSV/JSON: visible columns; All: full query"))
     else
-        rt::set(export_help, map(.text "Export includes all " + result_rows.len.as_string + " loaded result row(s)."))
+        rt::set(export_help, map(.text "Loaded export has " + loaded_n.as_string + " row(s).\nLoaded CSV/JSON: visible columns; All: full query"))
     endif
     rt::set(export_error, map(.text ""))
     rt::set(export_modal, map(.hidden false))
     @active_modal = "export"
     zs_layout_ui()
     rt::focus(export_path_input)
+end
+
+def zs_start_streaming_export(fmt)
+    path = zs_trim(rt::get(export_path_input)["text"].as_string)
+    if path == ""
+        rt::set(export_error, map(.text "Export path is required."))
+        return
+    endif
+    if last_read_sql == ""
+        rt::set(export_error, map(.text "Run a read query first; no reusable query is available."))
+        return
+    endif
+    if query_running or meta_running or tx_busy or export_running
+        rt::set(export_error, map(.text "Wait for the current operation to finish."))
+        return
+    endif
+    @export_req_id = export_req_id + 1
+    @export_running = true
+    @export_launch_pending = true
+    @export_launch_req = export_req_id
+    @export_launch_sql = last_read_sql
+    @export_launch_path = path
+    @export_launch_format = fmt
+    @export_launch_max_rows = 1000000
+    zs_hide_all_modals()
+    @active_modal = ""
+    rt::focus(sql_editor)
+    zs_ws_status("Streaming full result as " + $uc fmt + " to " + path + "... (Esc to cancel)", zs_ws_detail())
+    zs_refresh_menu()
+end
+
+def zs_run_export_task(req_id, handle, sql, path, fmt, max_rows)
+    try
+        r = db::export(handle, sql, path, map(.format fmt, .max_rows max_rows))
+        try
+            rt::post(map(.type "export_result", .request req_id, .ok true, .result r, .error ""))
+        catch err
+        endtry
+    catch err
+        try
+            rt::post(map(.type "export_result", .request req_id, .ok false, .result nil, .error err.as_string))
+        catch e2
+        endtry
+    endtry
+end
+
+def zs_cancel_export(show_status)
+    on not export_running do return
+    old_req = export_req_id
+    try
+        cancel("query_tasks", "export_" + old_req.as_string)
+    catch err
+    endtry
+    @export_req_id = old_req + 1
+    @export_running = false
+    @export_launch_pending = false
+    if show_status
+        zs_ws_status("Streaming export cancelled.", zs_ws_detail())
+    endif
+    zs_refresh_menu()
+end
+
+def zs_handle_export_result(ev)
+    on app_mode != "workspace" do return
+    on ev["request"].as_int != export_req_id do return
+    @export_running = false
+    if ev["ok"] == true
+        r = ev["result"]
+        msg = "Exported " + r["rows"].as_string + " row(s) to " + r["path"].as_string
+        if r["truncated"] == true
+            msg += " (truncated at " + export_launch_max_rows.as_string + " max rows)"
+        endif
+        zs_ws_status(msg, zs_ws_detail())
+    else
+        err = ev["error"].as_string
+        zs_ws_status("Streaming export failed: " + err, zs_ws_detail())
+        zs_open_viewer("Export Error", err.split("\n"), err)
+    endif
+    zs_refresh_menu()
 end
 
 def zs_do_export(fmt)
@@ -2057,15 +3374,22 @@ def zs_find_schema_table(name)
     return nil
 end
 
+def zs_utf8_width(text, byte_pos)
+    rem = text.len - byte_pos
+    on rem <= 0 do return 1
+    take = rem < 4 ? rem : 4
+    w = is_utf8(substr(text, byte_pos, take))
+    on w < 1 do w = 1
+    return w
+end
+
 def zs_rune_to_byte_index(text, rune_idx)
     on rune_idx <= 0 do return 0
     i = 0
     r = 0
     n = text.len
     while i < n and r < rune_idx
-        w = is_utf8(substr(text, i, 4))
-        on w < 1 do w = 1
-        i += w
+        i += zs_utf8_width(text, i)
         r += 1
     endwhile
     on i > n do i = n
@@ -2083,9 +3407,7 @@ def zs_line_col_from_rune(text, cursor)
             col = 0
             i += 1
         else
-            w = is_utf8(substr(text, i, 4))
-            on w < 1 do w = 1
-            i += w
+            i += zs_utf8_width(text, i)
             col += 1
         endif
     endwhile
@@ -2112,6 +3434,219 @@ end
 def zs_editor_set_text(text, cursor)
     rt::set(sql_editor, map(.text text, .cursor cursor))
     zs_refresh_editor_cursor_label()
+end
+
+def zs_empty_result_state()
+    return map(
+        .columns [], .rows [], .original_rows [], .hidden_cols [],
+        .display_indices [], .filter "", .sort_col -1, .sort_desc false,
+        .summary_base "", .truncated false, .last_read_sql "",
+        .last_read_limit 0, .last_read_paged false
+    )
+end
+
+def zs_capture_result_state()
+    return map(
+        .columns result_columns,
+        .rows result_rows,
+        .original_rows result_original_rows,
+        .hidden_cols result_hidden_cols,
+        .display_indices result_display_indices,
+        .filter result_filter,
+        .sort_col result_sort_col,
+        .sort_desc result_sort_desc,
+        .summary_base result_summary_base,
+        .truncated result_truncated,
+        .last_read_sql last_read_sql,
+        .last_read_limit last_read_limit,
+        .last_read_paged last_read_paged
+    )
+end
+
+def zs_apply_result_state(st)
+    @result_columns = key(ref st, "columns") ? st["columns"] : []
+    @result_rows = key(ref st, "rows") ? st["rows"] : []
+    @result_original_rows = key(ref st, "original_rows") ? st["original_rows"] : []
+    @result_hidden_cols = key(ref st, "hidden_cols") ? st["hidden_cols"] : []
+    @result_display_indices = key(ref st, "display_indices") ? st["display_indices"] : []
+    @result_filter = key(ref st, "filter") ? st["filter"].as_string : ""
+    @result_sort_col = key(ref st, "sort_col") ? st["sort_col"].as_int : -1
+    @result_sort_desc = key(ref st, "sort_desc") and st["sort_desc"] == true
+    @result_summary_base = key(ref st, "summary_base") ? st["summary_base"].as_string : ""
+    @result_truncated = key(ref st, "truncated") and st["truncated"] == true
+    @last_read_sql = key(ref st, "last_read_sql") ? st["last_read_sql"].as_string : ""
+    @last_read_limit = key(ref st, "last_read_limit") ? st["last_read_limit"].as_int : 0
+    @last_read_paged = key(ref st, "last_read_paged") and st["last_read_paged"] == true
+    rt::set(result_filter_input, map(.text result_filter))
+    zs_refresh_result_table()
+    if result_summary_base == ""
+        rt::set(result_summary, map(.text "Ready"))
+    endif
+    zs_update_result_more_control()
+end
+
+def zs_make_tab_state(text, cursor)
+    return map(.text text, .cursor cursor, .result zs_empty_result_state())
+end
+
+def zs_editor_tab_labels()
+    out = []
+    for i = 0 to query_editor_handles.len - 1
+        out = out.append("Query " + (i + 1).as_string)
+    endfor
+    return out
+end
+
+def zs_set_tab_state_at(idx, tab)
+    out = []
+    for i = 0 to query_tabs.len - 1
+        if i == idx
+            out = out.append(tab)
+        else
+            out = out.append(query_tabs[i])
+        endif
+    endfor
+    @query_tabs = out
+end
+
+def zs_save_active_tab_state()
+    if active_query_tab < 0 or active_query_tab >= query_tabs.len or sql_editor == 0
+        return
+    endif
+    tab = query_tabs[active_query_tab]
+    info = rt::get(sql_editor)
+    tab["text"] = info["text"].as_string
+    tab["cursor"] = info["cursor"].as_int
+    tab["result"] = zs_capture_result_state()
+    zs_set_tab_state_at(active_query_tab, tab)
+end
+
+def zs_rebuild_editor_handles_from_tabs()
+    old_handles = query_editor_handles
+    for i = 0 to old_handles.len - 1
+        rt::add(editor_tab_stash, old_handles[i])
+    endfor
+    handles = []
+    for i = 0 to query_tabs.len - 1
+        tab = query_tabs[i]
+        txt = key(ref tab, "text") ? tab["text"].as_string : ""
+        cur = key(ref tab, "cursor") ? tab["cursor"].as_int : 0
+        ed = zs_add(editor_tabs, "text_area", map(.expand true, .syntax zs_sql_syntax()))
+        rt::set(ed, map(.text txt))
+        if cur > 0
+            rt::set(ed, map(.cursor cur))
+        endif
+        handles = handles.append(ed)
+    endfor
+    @query_editor_handles = handles
+    if query_editor_handles.len == 0
+        ed = zs_add(editor_tabs, "text_area", map(.expand true, .text "", .syntax zs_sql_syntax()))
+        @query_editor_handles = [ed]
+        @query_tabs = [zs_make_tab_state("", 0)]
+    endif
+    if active_query_tab < 0 or active_query_tab >= query_editor_handles.len
+        @active_query_tab = 0
+    endif
+    @sql_editor = query_editor_handles[active_query_tab]
+    rt::set(editor_tabs, map(.items zs_editor_tab_labels()))
+    rt::set(editor_tabs, map(.selected active_query_tab))
+    zs_refresh_editor_cursor_label()
+end
+
+def zs_reset_query_tabs()
+    @query_tabs = [zs_make_tab_state("", 0)]
+    @active_query_tab = 0
+    zs_rebuild_editor_handles_from_tabs()
+    zs_apply_result_state(zs_empty_result_state())
+end
+
+def zs_switch_query_tab(index)
+    if query_running or export_running or meta_running or tx_busy or tx_launch_pending
+        rt::set(editor_tabs, map(.selected active_query_tab))
+        zs_ws_status("Wait for the current operation to finish before switching query tabs.", zs_ws_detail())
+        return
+    endif
+    if index < 0 or index >= query_editor_handles.len
+        rt::set(editor_tabs, map(.selected active_query_tab))
+        return
+    endif
+    if index == active_query_tab
+        rt::focus(sql_editor)
+        return
+    endif
+    zs_save_active_tab_state()
+    @active_query_tab = index
+    @sql_editor = query_editor_handles[index]
+    rt::set(editor_tabs, map(.selected index))
+    zs_refresh_editor_cursor_label()
+    tab = query_tabs[index]
+    st = key(ref tab, "result") ? tab["result"] : zs_empty_result_state()
+    zs_apply_result_state(st)
+    rt::focus(sql_editor)
+    zs_refresh_menu()
+end
+
+def zs_new_query_tab()
+    if query_running or export_running or meta_running or tx_busy or tx_launch_pending
+        zs_ws_status("Wait for the current operation to finish before adding a query tab.", zs_ws_detail())
+        return
+    endif
+    zs_save_active_tab_state()
+    @query_tabs = query_tabs.append(zs_make_tab_state("", 0))
+    ed = zs_add(editor_tabs, "text_area", map(.expand true, .text "", .syntax zs_sql_syntax()))
+    @query_editor_handles = query_editor_handles.append(ed)
+    idx = query_editor_handles.len - 1
+    rt::set(editor_tabs, map(.items zs_editor_tab_labels()))
+    rt::set(editor_tabs, map(.selected idx))
+    @active_query_tab = idx
+    @sql_editor = ed
+    zs_refresh_editor_cursor_label()
+    zs_apply_result_state(zs_empty_result_state())
+    rt::focus(ed)
+    zs_ws_status("Opened query tab " + (idx + 1).as_string + ".", zs_ws_detail())
+end
+
+def zs_close_query_tab()
+    if query_running or export_running or meta_running or tx_busy or tx_launch_pending
+        zs_ws_status("Wait for the current operation to finish before closing a query tab.", zs_ws_detail())
+        return
+    endif
+    if query_editor_handles.len <= 1
+        zs_editor_set_text("", 0)
+        zs_ws_status("Cleared the only query tab.", zs_ws_detail())
+        return
+    endif
+    zs_save_active_tab_state()
+    idx = active_query_tab
+    old = query_editor_handles[idx]
+    next_handles = []
+    for i = 0 to query_editor_handles.len - 1
+        if i != idx
+            next_handles = next_handles.append(query_editor_handles[i])
+        endif
+    endfor
+    next_tabs = []
+    for i = 0 to query_tabs.len - 1
+        if i != idx
+            next_tabs = next_tabs.append(query_tabs[i])
+        endif
+    endfor
+    @query_editor_handles = next_handles
+    @query_tabs = next_tabs
+    rt::add(editor_tab_stash, old)
+    if idx >= query_editor_handles.len
+        idx = query_editor_handles.len - 1
+    endif
+    @active_query_tab = idx
+    @sql_editor = query_editor_handles[idx]
+    rt::set(editor_tabs, map(.items zs_editor_tab_labels()))
+    rt::set(editor_tabs, map(.selected idx))
+    zs_refresh_editor_cursor_label()
+    tab = query_tabs[idx]
+    st = key(ref tab, "result") ? tab["result"] : zs_empty_result_state()
+    zs_apply_result_state(st)
+    rt::focus(sql_editor)
+    zs_ws_status("Closed query tab; " + query_editor_handles.len.as_string + " remaining.", zs_ws_detail())
 end
 
 def zs_insert_editor_text(text)
@@ -2211,6 +3746,704 @@ def zs_execute_statement_at_cursor()
         return
     endif
     zs_execute_sql_text(stmt, false)
+end
+
+def zs_byte_to_rune_index(text, byte_end)
+    i = 0
+    r = 0
+    n = text.len
+    while i < byte_end and i < n
+        i += zs_utf8_width(text, i)
+        r += 1
+    endwhile
+    return r
+end
+
+def zs_sql_keywords()
+    return [
+        "ALL", "ALTER", "AND", "AS", "ASC", "BEGIN", "BETWEEN", "BY", "CASCADE", "CASE",
+        "COMMIT", "CONSTRAINT", "CREATE", "DEFAULT", "DELETE", "DESC", "DISTINCT", "DROP",
+        "ELSE", "END", "EXISTS", "EXPLAIN", "FOREIGN", "FROM", "GROUP", "HAVING", "IN",
+        "INDEX", "INNER", "INSERT", "INTO", "IS", "JOIN", "KEY", "LEFT", "LIKE", "LIMIT",
+        "NOT", "NULL", "OFFSET", "ON", "OR", "ORDER", "OUTER", "PRIMARY", "PRAGMA",
+        "RECURSIVE", "REFERENCES", "RIGHT", "ROLLBACK", "SELECT", "SET", "TABLE", "THEN",
+        "TRANSACTION", "UNION", "UNIQUE", "UPDATE", "VALUES", "VIEW", "WHEN", "WHERE", "WITH"
+    ]
+end
+
+def zs_is_word_char(ch)
+    return ch ~ "^[A-Za-z0-9_]$"
+end
+
+def zs_sql_functions()
+    return [
+        "COUNT(", "SUM(", "AVG(", "MIN(", "MAX(", "COALESCE(", "IFNULL(", "NULLIF(",
+        "LOWER(", "UPPER(", "LENGTH(", "SUBSTR(", "TRIM(", "REPLACE(", "ROUND(",
+        "CAST(", "DATE(", "DATETIME(", "STRFTIME(", "NOW(", "RANDOM("
+    ]
+end
+
+def zs_sql_words_range(text, byte_start, byte_end)
+    words = []
+    i = byte_start
+    n = byte_end
+    if n > text.len
+        n = text.len
+    endif
+    if i < 0
+        i = 0
+    endif
+    if i > n
+        i = n
+    endif
+    quote = ""
+    line_comment = false
+    block_comment = false
+    while i < n
+        ch = text[i]
+        if line_comment
+            on ch == "\n" do line_comment = false
+            i += 1
+        else if block_comment
+            if ch == "*" and i + 1 < n and text[i + 1] == "/"
+                block_comment = false
+                i += 2
+            else
+                i += 1
+            endif
+        else if quote != ""
+            if ch == "\\" and zs_is_mysql()
+                i += 2
+            else if ch == quote
+                if i + 1 < n and text[i + 1] == quote
+                    i += 2
+                else
+                    quote = ""
+                    i += 1
+                endif
+            else
+                i += 1
+            endif
+        else
+            if ch == "-" and i + 1 < n and text[i + 1] == "-"
+                line_comment = true
+                i += 2
+            else if ch == "#" and zs_is_mysql()
+                line_comment = true
+                i += 1
+            else if ch == "/" and i + 1 < n and text[i + 1] == "*"
+                block_comment = true
+                i += 2
+            else if ch == "'" or ch == "\"" or ch == "`"
+                quote = ch
+                i += 1
+            else if zs_is_word_char(ch)
+                j = i + 1
+                while j < n and zs_is_word_char(text[j])
+                    j += 1
+                endwhile
+                if j > i
+                    words = words.append($uc zs_safe_slice(text, i, j))
+                endif
+                i = j
+            else
+                i += 1
+            endif
+        endif
+    endwhile
+    return words
+end
+
+def zs_sql_statement_bounds(text, byte_pos)
+    start = 0
+    end_byte = text.len
+    quote = ""
+    line_comment = false
+    block_comment = false
+    i = 0
+    n = text.len
+    while i < n
+        ch = text[i]
+        if line_comment
+            on ch == "\n" do line_comment = false
+            i += 1
+        else if block_comment
+            if ch == "*" and i + 1 < n and text[i + 1] == "/"
+                block_comment = false
+                i += 2
+            else
+                i += 1
+            endif
+        else if quote != ""
+            if ch == "\\" and zs_is_mysql()
+                i += 2
+            else if ch == quote
+                if i + 1 < n and text[i + 1] == quote
+                    i += 2
+                else
+                    quote = ""
+                    i += 1
+                endif
+            else
+                i += 1
+            endif
+        else
+            if ch == "-" and i + 1 < n and text[i + 1] == "-"
+                line_comment = true
+                i += 2
+            else if ch == "#" and zs_is_mysql()
+                line_comment = true
+                i += 1
+            else if ch == "/" and i + 1 < n and text[i + 1] == "*"
+                block_comment = true
+                i += 2
+            else if ch == "'" or ch == "\"" or ch == "`"
+                quote = ch
+                i += 1
+            else if ch == ";"
+                if i < byte_pos
+                    start = i + 1
+                    i += 1
+                else
+                    end_byte = i
+                    break
+                endif
+            else
+                i += 1
+            endif
+        endif
+    endwhile
+    return [start, end_byte]
+end
+
+def zs_sql_paren_balance(text, byte_start, byte_end)
+    depth = 0
+    quote = ""
+    line_comment = false
+    block_comment = false
+    i = byte_start
+    n = byte_end
+    if n > text.len
+        n = text.len
+    endif
+    if i < 0
+        i = 0
+    endif
+    if i > n
+        i = n
+    endif
+    while i < n
+        ch = text[i]
+        if line_comment
+            on ch == "\n" do line_comment = false
+            i += 1
+        else if block_comment
+            if ch == "*" and i + 1 < n and text[i + 1] == "/"
+                block_comment = false
+                i += 2
+            else
+                i += 1
+            endif
+        else if quote != ""
+            if ch == "\\" and zs_is_mysql()
+                i += 2
+            else if ch == quote
+                if i + 1 < n and text[i + 1] == quote
+                    i += 2
+                else
+                    quote = ""
+                    i += 1
+                endif
+            else
+                i += 1
+            endif
+        else
+            if ch == "-" and i + 1 < n and text[i + 1] == "-"
+                line_comment = true
+                i += 2
+            else if ch == "#" and zs_is_mysql()
+                line_comment = true
+                i += 1
+            else if ch == "/" and i + 1 < n and text[i + 1] == "*"
+                block_comment = true
+                i += 2
+            else if ch == "'" or ch == "\"" or ch == "`"
+                quote = ch
+                i += 1
+            else if ch == "("
+                depth += 1
+                i += 1
+            else if ch == ")"
+                if depth > 0
+                    depth -= 1
+                endif
+                i += 1
+            else
+                i += 1
+            endif
+        endif
+    endwhile
+    return depth
+end
+
+def zs_sql_clause_context(before_words, text, stmt_start, prefix_start)
+    if before_words.len == 0
+        return "starter"
+    endif
+    table_clauses = ["FROM", "JOIN", "INTO", "UPDATE", "TABLE", "VIEW", "INDEX"]
+    column_clauses = ["SELECT", "WHERE", "ON", "SET", "BY", "HAVING", "WHEN", "THEN", "ELSE", "AND", "OR", "DISTINCT", "VALUES", "RETURNING"]
+    idx = before_words.len - 1
+    while idx >= 0
+        w = before_words[idx]
+        if zs_list_has_word(table_clauses, w)
+            if w == "INTO" and zs_sql_paren_balance(text, stmt_start, prefix_start) > 0
+                return "column"
+            endif
+            return "table"
+        endif
+        if zs_list_has_word(column_clauses, w)
+            return "column"
+        endif
+        idx -= 1
+    endwhile
+    return "keyword"
+end
+
+def zs_find_schema_table_ci(name)
+    needle = $lc zs_trim(name)
+    for i = 0 to schema_tables.len - 1
+        t = schema_tables[i]
+        if key(ref t, "name") and $lc t["name"].as_string == needle
+            return t
+        endif
+    endfor
+    return nil
+end
+
+def zs_list_has_word(list, word)
+    for i = 0 to list.len - 1
+        if list[i] == word
+            return true
+        endif
+    endfor
+    return false
+end
+
+def zs_prev_nonspace_is_semicolon(text, byte_limit)
+    i = byte_limit - 1
+    while i >= 0
+        ch = zs_safe_char(text, i)
+        if ch != " " and ch != "\t" and ch != "\r" and ch != "\n"
+            return ch == ";"
+        endif
+        i -= 1
+    endwhile
+    return true
+end
+
+def zs_safe_char(text, idx)
+    if idx < 0 or idx >= text.len
+        return ""
+    endif
+    return substr(text, idx, 1)
+end
+
+def zs_safe_slice(text, start_byte, end_byte)
+    n = text.len
+    start = start_byte
+    stop = end_byte
+    if start < 0
+        start = 0
+    endif
+    if stop < start
+        stop = start
+    endif
+    if stop > n
+        stop = n
+    endif
+    if start >= n
+        return ""
+    endif
+    if stop <= start
+        return ""
+    endif
+    return substr(text, start, stop - start)
+end
+
+def zs_completion_add(items, seen, label, command)
+    norm = $lc label
+    on key(ref seen, norm) do return items
+    seen[norm] = true
+    return items.append(map(.label label, .command command))
+end
+
+def zs_open_completion_menu()
+    info = rt::get(sql_editor)
+    text = info["text"].as_string
+    cursor = info["cursor"].as_int
+    byte_pos = zs_rune_to_byte_index(text, cursor)
+    on byte_pos > text.len do byte_pos = text.len
+    start = byte_pos
+    while start > 0
+        ch = zs_safe_char(text, start - 1)
+        on not zs_is_word_char(ch) do break
+        start -= 1
+    endwhile
+    prefix = ""
+    if start < byte_pos
+        prefix = zs_safe_slice(text, start, byte_pos)
+    endif
+    bounds = zs_sql_statement_bounds(text, byte_pos)
+    stmt_start = bounds[0].as_int
+    stmt_end = bounds[1].as_int
+    before_words = zs_sql_words_range(text, stmt_start, start)
+    all_words = zs_sql_words_range(text, stmt_start, stmt_end)
+    refs = []
+    missing_cols = false
+    waiting_cols = false
+    alias_map = map()
+    ref_seen = map()
+    in_from = false
+    prev_table = nil
+    skip_terms = ["WHERE", "ON", "SET", "VALUES", "ORDER", "GROUP", "HAVING", "LIMIT", "OFFSET", "UNION", "SELECT", "INSERT", "DELETE", "RETURNING", "WINDOW", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "NATURAL", "FULL"]
+    for i = 0 to all_words.len - 1
+        w = all_words[i]
+        if w == "FROM" or w == "JOIN" or w == "UPDATE" or w == "INTO"
+            in_from = true
+            prev_table = nil
+        else if in_from
+            if zs_list_has_word(skip_terms, w)
+                if w == "JOIN"
+                    in_from = true
+                    prev_table = nil
+                else
+                    in_from = false
+                    prev_table = nil
+                endif
+            else if w == "AS"
+                # keep prev_table for the alias token that follows
+            else
+                t = zs_find_schema_table_ci(w)
+                if t != nil
+                    tn = t["name"].as_string
+                    tkey = $lc tn
+                    if not key(ref ref_seen, tkey)
+                        ref_seen[tkey] = true
+                        loaded = key(ref t, "columns_loaded") and t["columns_loaded"] == true
+                        loading = key(ref t, "columns_loading") and t["columns_loading"] == true
+                        cerr = key(ref t, "columns_error") ? t["columns_error"].as_string : ""
+                        if not loaded
+                            missing_cols = true
+                            if not loading and cerr == ""
+                                zs_request_schema_columns(tn, false)
+                                waiting_cols = true
+                            else if loading
+                                waiting_cols = true
+                            endif
+                        endif
+                        refs = refs.append(t)
+                    endif
+                    alias_map[tkey] = t
+                    alias_map[$lc w] = t
+                    prev_table = t
+                else if prev_table != nil
+                    alias_map[$lc w] = prev_table
+                    prev_table = nil
+                endif
+            endif
+        endif
+    endfor
+    alias_table = nil
+    if start > 0 and zs_safe_char(text, start - 1) == "."
+        alias_end = start - 1
+        k = alias_end
+        while k > 0 and zs_is_word_char(zs_safe_char(text, k - 1))
+            k -= 1
+        endwhile
+        if k < alias_end
+            alias = zs_safe_slice(text, k, alias_end)
+            alias_key = $lc alias
+            if key(ref alias_map, alias_key)
+                alias_table = alias_map[alias_key]
+            endif
+            on alias_table != nil do refs = [alias_table] endif
+        endif
+    endif
+    context = zs_sql_clause_context(before_words, text, stmt_start, start)
+    if alias_table != nil
+        context = "column"
+    endif
+    if context == "column" and refs.len == 0 and schema_selected_text != ""
+        st = zs_find_schema_table(schema_selected_text)
+        if st != nil and key(ref st, "name")
+            loaded = key(ref st, "columns_loaded") and st["columns_loaded"] == true
+            loading = key(ref st, "columns_loading") and st["columns_loading"] == true
+            cerr = key(ref st, "columns_error") ? st["columns_error"].as_string : ""
+            if not loaded
+                missing_cols = true
+                if not loading and cerr == ""
+                    zs_request_schema_columns(st["name"].as_string, false)
+                    waiting_cols = true
+                else if loading
+                    waiting_cols = true
+                endif
+            endif
+            refs = [st]
+        endif
+    endif
+    if context == "column" and waiting_cols
+        @completion_pending = true
+        @completion_pending_text = text
+        @completion_pending_cursor = cursor
+        zs_ws_status("Loading table columns for completion...", zs_ws_detail())
+        return
+    endif
+    starters = ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "WITH", "EXPLAIN", "BEGIN", "COMMIT", "ROLLBACK", "PRAGMA", "SHOW", "ALTER", "DROP", "REPLACE"]
+    items = []
+    seen = map()
+    funcs = zs_sql_functions()
+    keywords = zs_sql_keywords()
+    if context == "table"
+        for i = 0 to schema_tables.len - 1
+            stbl = schema_tables[i]
+            if not (stbl is map) or not key(ref stbl, "name")
+                continue
+            endif
+            nm = stbl["name"].as_string
+            items = zs_completion_add(items, seen, nm, nm)
+        endfor
+        for i = 0 to keywords.len - 1
+            kw = keywords[i]
+            items = zs_completion_add(items, seen, kw, kw)
+        endfor
+    else if context == "column"
+        for r = 0 to refs.len - 1
+            rmap = refs[r]
+            if not (rmap is map)
+                continue
+            endif
+            cols = key(ref rmap, "columns") ? rmap["columns"] : []
+            for j = 0 to cols.len - 1
+                cmap = cols[j]
+                if not (cmap is map) or not key(ref cmap, "name")
+                    continue
+                endif
+                nm = cmap["name"].as_string
+                items = zs_completion_add(items, seen, nm, nm)
+            endfor
+        endfor
+        for i = 0 to funcs.len - 1
+            items = zs_completion_add(items, seen, funcs[i], funcs[i])
+        endfor
+        for i = 0 to keywords.len - 1
+            kw = keywords[i]
+            items = zs_completion_add(items, seen, kw, kw)
+        endfor
+    else if context == "starter"
+        for i = 0 to starters.len - 1
+            items = zs_completion_add(items, seen, starters[i], starters[i])
+        endfor
+        for i = 0 to keywords.len - 1
+            kw = keywords[i]
+            items = zs_completion_add(items, seen, kw, kw)
+        endfor
+    else
+        for i = 0 to keywords.len - 1
+            kw = keywords[i]
+            items = zs_completion_add(items, seen, kw, kw)
+        endfor
+        for i = 0 to funcs.len - 1
+            items = zs_completion_add(items, seen, funcs[i], funcs[i])
+        endfor
+    endif
+    if items.len == 0
+        if missing_cols
+            zs_ws_status("Column load failed or unavailable; try Alt+C again.", zs_ws_detail())
+        else
+            zs_ws_status("No completion matches '" + prefix + "'.", zs_ws_detail())
+        endif
+        return
+    endif
+    @completion_pending = false
+    @completion_start_byte = start
+    @completion_end_byte = byte_pos
+    @completion_prefix = prefix
+    @context_action_mode = "completion"
+    sz = rt::size()
+    cols = sz[0].as_int
+    px = zs_clamp_int(cols / 2 - 12, 1, cols - 20)
+    ttl = "Complete"
+    if prefix != ""
+        ttl = "Complete — " + prefix
+    endif
+    zs_open_context_menu(px, 8, ttl, items, sql_editor)
+end
+
+def zs_open_completion_menu_safe()
+    try
+        zs_open_completion_menu()
+    catch err
+        @completion_pending = false
+        zs_ws_status("Completion error: " + err.as_string, zs_ws_detail())
+    endtry
+end
+
+def zs_apply_completion_safe(keyword)
+    try
+        zs_apply_completion(keyword)
+    catch err
+        zs_ws_status("Completion error: " + err.as_string, zs_ws_detail())
+    endtry
+end
+
+def zs_sql_completion_is_keyword(value)
+    v = value
+    on v.has_end("(") do v = v[0:v.len - 1]
+    on zs_list_has_word(zs_sql_keywords(), v) do return true
+    funcs = zs_sql_functions()
+    for i = 0 to funcs.len - 1
+        f = funcs[i]
+        on f.has_end("(") do f = f[0:f.len - 1]
+        on f == v do return true
+    endfor
+    return false
+end
+
+def zs_apply_completion(keyword)
+    info = rt::get(sql_editor)
+    text = info["text"].as_string
+    start = completion_start_byte
+    end_byte = completion_end_byte
+    if start < 0 or end_byte < start or end_byte > text.len
+        return
+    endif
+    out = keyword
+    if completion_prefix != "" and completion_prefix == $lc completion_prefix and zs_sql_completion_is_keyword(keyword)
+        out = $lc keyword
+    endif
+    left_text = zs_safe_slice(text, 0, start)
+    right_text = zs_safe_slice(text, end_byte, text.len)
+    new_text = left_text + out + right_text
+    new_cursor = zs_byte_to_rune_index(new_text, left_text.len + out.len)
+    zs_editor_set_text(new_text, new_cursor)
+    rt::focus(sql_editor)
+    zs_ws_status("Completed: " + out, zs_ws_detail())
+end
+
+def zs_is_open_bracket(ch)
+    return ch == "(" or ch == "[" or ch == "{"
+end
+
+def zs_is_close_bracket(ch)
+    return ch == ")" or ch == "]" or ch == "}"
+end
+
+def zs_bracket_pair(open_ch)
+    on open_ch == "(" do return ")"
+    on open_ch == "[" do return "]"
+    on open_ch == "{" do return "}"
+    return ""
+end
+
+def zs_find_matching_bracket(text, target_byte)
+    stack = []
+    quote = ""
+    line_comment = false
+    block_comment = false
+    i = 0
+    n = text.len
+    while i < n
+        ch = text[i]
+        if line_comment
+            on ch == "\n" do line_comment = false
+            i += 1
+        else if block_comment
+            if ch == "*" and i + 1 < n and text[i + 1] == "/"
+                block_comment = false
+                i += 2
+            else
+                i += 1
+            endif
+        else if quote != ""
+            if ch == "\\" and zs_is_mysql()
+                i += 2
+            else if ch == quote
+                if i + 1 < n and text[i + 1] == quote
+                    i += 2
+                else
+                    quote = ""
+                    i += 1
+                endif
+            else
+                i += 1
+            endif
+        else
+            if ch == "-" and i + 1 < n and text[i + 1] == "-"
+                line_comment = true
+                i += 2
+            else if ch == "#" and zs_is_mysql()
+                line_comment = true
+                i += 1
+            else if ch == "/" and i + 1 < n and text[i + 1] == "*"
+                block_comment = true
+                i += 2
+            else if ch == "'" or ch == "\"" or ch == "`"
+                quote = ch
+                i += 1
+            else if zs_is_open_bracket(ch)
+                stack = stack.append(map(.pos i, .ch ch))
+                i += 1
+            else if zs_is_close_bracket(ch)
+                if stack.len > 0
+                    top = stack[stack.len - 1]
+                    if zs_bracket_pair(top["ch"].as_string) == ch
+                        stack = stack[0:stack.len - 1]
+                        open_pos = top["pos"].as_int
+                        on open_pos == target_byte do return i
+                        on i == target_byte do return open_pos
+                    endif
+                endif
+                i += 1
+            else
+                i += 1
+            endif
+        endif
+    endwhile
+    return -1
+end
+
+def zs_jump_matching_bracket()
+    info = rt::get(sql_editor)
+    text = info["text"].as_string
+    cursor = info["cursor"].as_int
+    byte_pos = zs_rune_to_byte_index(text, cursor)
+    target = -1
+    if byte_pos > 0
+        prev = substr(text, byte_pos - 1, 1)
+        if zs_is_close_bracket(prev) or zs_is_open_bracket(prev)
+            target = byte_pos - 1
+        endif
+    endif
+    if target < 0 and byte_pos < text.len
+        nxt = substr(text, byte_pos, 1)
+        if zs_is_close_bracket(nxt) or zs_is_open_bracket(nxt)
+            target = byte_pos
+        endif
+    endif
+    if target < 0
+        zs_ws_status("No bracket at cursor.", zs_ws_detail())
+        return
+    endif
+    match = zs_find_matching_bracket(text, target)
+    if match < 0
+        zs_ws_status("No matching bracket found.", zs_ws_detail())
+        return
+    endif
+    rune_pos = zs_byte_to_rune_index(text, match)
+    rt::set(sql_editor, map(.cursor rune_pos))
+    zs_refresh_editor_cursor_label()
+    rt::focus(sql_editor)
+    zs_ws_status("Jumped to matching bracket.", zs_ws_detail())
 end
 
 def zs_focus_schema()
@@ -2377,7 +4610,12 @@ def zs_open_context_menu(x, y, title, items, focus_widget)
     rows = sz[1].as_int
     w = zs_clamp_int(maxw + 6, 24, 64)
     on w > cols - 2 do w = zs_clamp_int(cols - 2, 12, cols - 2)
-    h = zs_clamp_int(items.len + 2, 3, rows - 2)
+    filterable = context_action_mode == "completion"
+    if filterable
+        h = zs_clamp_int(items.len + 3, 4, rows - 2)
+    else
+        h = zs_clamp_int(items.len + 2, 3, rows - 2)
+    endif
     cx = zs_clamp_int(x, 1, cols - w + 1)
     cy = zs_clamp_int(y, 1, rows - h + 1)
     on cx < 1 do cx = 1
@@ -2385,7 +4623,15 @@ def zs_open_context_menu(x, y, title, items, focus_widget)
     zs_hide_all_modals()
     rt::set(context_backdrop, map(.x 1, .y 1, .width cols, .height rows, .hidden false))
     rt::set(context_modal, map(.title title, .hidden false, .x cx, .y cy, .width w, .height h))
-    rt::set(context_menu, map(.items items, .selected 0))
+    if filterable
+        rt::set(context_menu, map(.hidden false, .filterable true, .filter_mode "prefix", .filter_placeholder "Type to filter..."))
+        rt::set(context_menu, map(.items items))
+        rt::set(context_menu, map(.filter_text completion_prefix))
+    else
+        rt::set(context_menu, map(.hidden false, .filterable false, .filter_text "", .filter_mode "prefix"))
+        rt::set(context_menu, map(.items items))
+        rt::set(context_menu, map(.selected 0))
+    endif
     @active_modal = "context"
     rt::focus(context_menu)
 end
@@ -2394,6 +4640,27 @@ def zs_handle_context_event(ev)
     w = ev["widget"]
     x = ev["x"].as_int
     y = ev["y"].as_int
+    @context_action_mode = ""
+    @completion_pending = false
+    if w == result_table
+        sel = rt::get(result_table)["selected"].as_int
+        orig = -1
+        if sel >= 0 and sel < result_display_indices.len
+            orig = result_display_indices[sel]
+        endif
+        @context_result_row = orig
+        items = [
+            map(.label "Columns...", .command "columns_modal"),
+            map(.label "Copy Row as TSV", .command "copy_row_tsv"),
+            map(.label "Copy Row as CSV", .command "copy_row_csv"),
+            map(.label "Copy Row as SQL", .command "copy_row_sql"),
+            map(.label "Copy Visible as TSV", .command "copy_visible_tsv"),
+            map(.label "Copy Visible as CSV", .command "copy_visible_csv"),
+            map(.label "Copy Visible as SQL", .command "copy_visible_sql")
+        ]
+        zs_open_context_menu(x, y, "Results", items, result_table)
+        return
+    endif
     if w == schema_tree
         node = ev["item"]
         name = ""
@@ -2431,6 +4698,8 @@ def zs_handle_context_event(ev)
             map(.label "Execute All", .command "run_all"),
             map(.label "Execute Selected", .command "run_selection"),
             map(.label "Execute Statement at Cursor", .command "run_statement_ctx"),
+            map(.label "Complete SQL Keyword", .command "complete_keyword"),
+            map(.label "Jump to Matching Bracket", .command "bracket_match"),
             map(.label "SELECT template", .command "tpl_select"),
             map(.label "INSERT template", .command "tpl_insert"),
             map(.label "UPDATE template", .command "tpl_update"),
@@ -2741,6 +5010,24 @@ def zs_context_command(cmd)
         zs_editor_set_text("", 0)
         rt::focus(sql_editor)
         zs_ws_status("Editor cleared.", zs_ws_detail())
+    else if cmd == "copy_row_tsv"
+        zs_copy_results("tsv", false)
+    else if cmd == "copy_row_csv"
+        zs_copy_results("csv", false)
+    else if cmd == "copy_row_sql"
+        zs_copy_results("sql", false)
+    else if cmd == "copy_visible_tsv"
+        zs_copy_results("tsv", true)
+    else if cmd == "copy_visible_csv"
+        zs_copy_results("csv", true)
+    else if cmd == "copy_visible_sql"
+        zs_copy_results("sql", true)
+    else if cmd == "columns_modal"
+        zs_open_columns_modal()
+    else if cmd == "complete_keyword"
+        zs_open_completion_menu_safe()
+    else if cmd == "bracket_match"
+        zs_jump_matching_bracket()
     endif
     zs_refresh_menu()
 end
@@ -2764,8 +5051,25 @@ def zs_handle_modal_event(ev)
     if active_modal == "context"
         if typ == "activate" and ev["widget"] == context_menu
             cmd = zs_context_event_command(ev)
+            mode = context_action_mode
+            @context_action_mode = ""
             zs_close_modal()
-            on cmd != "" do zs_context_command(cmd)
+            if cmd != ""
+                if mode == "completion"
+                    zs_apply_completion_safe(cmd)
+                else
+                    zs_context_command(cmd)
+                endif
+            endif
+        else if typ == "change" and ev["widget"] == context_menu and context_action_mode == "completion"
+            q = key(ref ev, "query") ? ev["query"].as_string : ""
+            cnt = key(ref ev, "count") ? ev["count"].as_int : 0
+            ttl = "Complete"
+            if q != ""
+                ttl += " — " + q
+            endif
+            ttl += " (" + cnt.as_string + ")"
+            rt::set(context_modal, map(.title ttl))
         else if typ == "mouse"
             if key(ref ev, "action") and ev["action"].as_string == "press"
                 zs_close_modal()
@@ -2777,12 +5081,26 @@ def zs_handle_modal_event(ev)
     endif
     if active_modal == "conn_editor"
         if typ == "open" and ev["widget"] == engine_dropdown
+            rt::set(conn_tls_dropdown, map(.height 1))
+            rt::set(conn_tls_row, map(.height 1))
+            rt::set(conn_server_fields, map(.height 5))
             rt::set(engine_dropdown, map(.height 3))
+            zs_layout_ui()
+        else if typ == "open" and ev["widget"] == conn_tls_dropdown
+            rt::set(engine_dropdown, map(.height 1))
+            rt::set(conn_tls_dropdown, map(.height 4))
+            rt::set(conn_tls_row, map(.height 4))
+            rt::set(conn_server_fields, map(.height 8))
             zs_layout_ui()
         else if (typ == "close" or typ == "activate") and ev["widget"] == engine_dropdown
             rt::set(engine_dropdown, map(.height 1))
             rt::set(conn_error, map(.text ""))
             zs_update_connection_engine_fields()
+            zs_layout_ui()
+        else if (typ == "close" or typ == "activate") and ev["widget"] == conn_tls_dropdown
+            rt::set(conn_tls_dropdown, map(.height 1))
+            rt::set(conn_tls_row, map(.height 1))
+            rt::set(conn_server_fields, map(.height 5))
             zs_layout_ui()
         else if typ == "submit"
             zs_save_connection_from_editor()
@@ -2791,6 +5109,8 @@ def zs_handle_modal_event(ev)
                 zs_save_connection_from_editor()
             else if ev["widget"] == cancel_conn_btn
                 zs_close_modal()
+            else if ev["widget"] == test_conn_btn
+                zs_test_connection_from_editor()
             else if ev["widget"] == browse_btn
                 zs_open_file_picker()
             endif
@@ -2813,7 +5133,7 @@ def zs_handle_modal_event(ev)
     if active_modal == "confirm"
         if typ == "key"
             k = ev["key"]
-            if k == "char"
+            if k == "char" and key(ref ev, "ch")
                 ch = ev["ch"].as_string
                 if ch == "y" or ch == "Y"
                     zs_handle_confirm_yes()
@@ -2833,7 +5153,7 @@ def zs_handle_modal_event(ev)
     if active_modal == "viewer"
         if typ == "key"
             k = ev["key"]
-            if k == "char"
+            if k == "char" and key(ref ev, "ch")
                 ch = ev["ch"].as_string
                 if ch == "c" or ch == "y"
                     try
@@ -2860,6 +5180,25 @@ def zs_handle_modal_event(ev)
         endif
         return
     endif
+    if active_modal == "columns"
+        if typ == "change" and ev["widget"] == columns_checklist
+            zs_columns_toggle(ev["index"].as_int, ev["checked"] == true)
+        else if typ == "activate"
+            if ev["widget"] == columns_show_all_btn
+                @result_hidden_cols = []
+                zs_refresh_result_table()
+                sel = rt::get(columns_checklist)["selected"].as_int
+                zs_set_columns_modal_items(sel)
+                zs_update_columns_modal_summary()
+                zs_ws_status("Showing all result columns.", zs_ws_detail())
+            else if ev["widget"] == columns_done_btn
+                vc = result_columns.len - result_hidden_cols.len
+                zs_ws_status("Result columns: " + vc.as_string + " of " + result_columns.len.as_string + " visible.", zs_ws_detail())
+                zs_close_modal()
+            endif
+        endif
+        return
+    endif
     if active_modal == "export"
         if typ == "submit" and ev["widget"] == export_path_input
             zs_do_export("csv")
@@ -2868,6 +5207,10 @@ def zs_handle_modal_event(ev)
                 zs_do_export("csv")
             else if ev["widget"] == export_json_btn
                 zs_do_export("json")
+            else if ev["widget"] == export_all_csv_btn
+                zs_start_streaming_export("csv")
+            else if ev["widget"] == export_all_json_btn
+                zs_start_streaming_export("json")
             else if ev["widget"] == export_cancel_btn
                 zs_close_modal()
             endif
@@ -2888,19 +5231,316 @@ def zs_handle_modal_event(ev)
     endif
 end
 
+def zs_session_menu_items()
+    out = []
+    for i = 0 to workspace_sessions.len - 1
+        ses = workspace_sessions[i]
+        lbl = ses["name"].as_string + " (" + ses["engine"].as_string + ")"
+        out = out.append(map(.label lbl, .command "session_" + i.as_string, .checked i == active_session_idx))
+    endfor
+    if out.len == 0
+        out = out.append(map(.label "(no open sessions)", .command "noop", .enabled false))
+    endif
+    return out
+end
+
+def zs_update_session_tabs_ui()
+    on workspace_session_tabs == 0 do return
+    labels = []
+    for i = 0 to workspace_sessions.len - 1
+        ses = workspace_sessions[i]
+        lbl = ses["name"].as_string
+        eng = ses["engine"].as_string
+        if eng != ""
+            lbl += " · " + eng
+        endif
+        txon = false
+        if i == active_session_idx and app_mode == "workspace"
+            txon = tx_handle != nil
+        else if key(ref ses, "tx_handle") and ses["tx_handle"] != nil
+            txon = true
+        endif
+        if txon
+            lbl += " [TX]"
+        endif
+        labels = labels.append(lbl)
+    endfor
+    if labels.len == 0
+        labels = ["(no sessions)"]
+    endif
+    rt::set(workspace_session_tabs, map(.items labels))
+    sel = active_session_idx >= 0 ? active_session_idx : 0
+    if sel >= labels.len
+        sel = 0
+    endif
+    rt::set(workspace_session_tabs, map(.selected sel))
+end
+
+def zs_set_session_at(idx, ses)
+    out = []
+    for i = 0 to workspace_sessions.len - 1
+        if i == idx
+            out = out.append(ses)
+        else
+            out = out.append(workspace_sessions[i])
+        endif
+    endfor
+    @workspace_sessions = out
+end
+
+def zs_find_session_by_conn_id(cid)
+    for i = 0 to workspace_sessions.len - 1
+        if workspace_sessions[i]["conn_id"].as_string == cid
+            return i
+        endif
+    endfor
+    return -1
+end
+
+def zs_save_live_session()
+    zs_save_active_tab_state()
+    if active_session_idx < 0 or active_session_idx >= workspace_sessions.len
+        return
+    endif
+    ses = workspace_sessions[active_session_idx]
+    ses["profile_index"] = connected_index
+    ses["name"] = connected_name
+    ses["engine"] = connected_engine
+    ses["path"] = connected_path
+    ses["read_only"] = workspace_read_only
+    ses["db_handle"] = db_handle
+    ses["tx_handle"] = tx_handle
+    ses["tx_schema_dirty"] = tx_schema_dirty
+    ses["tabs"] = query_tabs
+    ses["active_tab"] = active_query_tab
+    ses["schema_tables"] = schema_tables
+    ses["schema_expanded"] = schema_expanded
+    ses["schema_filter"] = schema_filter
+    ses["schema_selected_text"] = schema_selected_text
+    zs_set_session_at(active_session_idx, ses)
+end
+
+def zs_load_session(idx)
+    on idx < 0 or idx >= workspace_sessions.len do return
+    ses = workspace_sessions[idx]
+    @active_session_idx = idx
+    @connected_index = key(ref ses, "profile_index") ? ses["profile_index"].as_int : -1
+    @connected_name = ses["name"].as_string
+    @connected_engine = ses["engine"].as_string
+    @connected_path = ses["path"].as_string
+    @workspace_read_only = ses["read_only"] == true
+    @db_handle = ses["db_handle"]
+    @tx_handle = ses["tx_handle"]
+    @tx_schema_dirty = key(ref ses, "tx_schema_dirty") and ses["tx_schema_dirty"] == true
+    @query_running = false
+    @query_cancel_requested = false
+    @query_launch_pending = false
+    @query_active_load_more = false
+    @query_active_is_write = false
+    @export_running = false
+    @export_launch_pending = false
+    @export_req_id = export_req_id + 1
+    @meta_running = false
+    @meta_launch_pending = false
+    @meta_req_id = meta_req_id + 1
+    @tx_busy = false
+    @tx_launch_pending = false
+    @tx_req_id = tx_req_id + 1
+    @schema_loading = false
+    @schema_launch_pending = false
+    @schema_req_id = schema_req_id + 1
+    @schema_cols_pending = []
+    @schema_cols_inflight = map()
+    @schema_status_override = ""
+    @pending_tpl_kind = ""
+    @pending_tpl_table = ""
+    @pending_write_sql = ""
+    @schema_tables = key(ref ses, "schema_tables") ? ses["schema_tables"] : []
+    @schema_expanded = key(ref ses, "schema_expanded") ? ses["schema_expanded"] : map()
+    @schema_filter = key(ref ses, "schema_filter") ? ses["schema_filter"].as_string : ""
+    @schema_selected_text = key(ref ses, "schema_selected_text") ? ses["schema_selected_text"].as_string : ""
+    @query_tabs = key(ref ses, "tabs") ? ses["tabs"] : []
+    if query_tabs.len == 0
+        @query_tabs = [zs_make_tab_state("", 0)]
+    endif
+    @active_query_tab = key(ref ses, "active_tab") ? ses["active_tab"].as_int : 0
+    if active_query_tab < 0 or active_query_tab >= query_tabs.len
+        @active_query_tab = 0
+    endif
+    zs_rebuild_editor_handles_from_tabs()
+    tab = query_tabs[active_query_tab]
+    st = key(ref tab, "result") ? tab["result"] : zs_empty_result_state()
+    zs_apply_result_state(st)
+    rt::set(schema_filter_input, map(.text schema_filter))
+    zs_rebuild_schema_tree()
+    zs_update_session_tabs_ui()
+    zs_ws_update_header()
+    zs_refresh_menu()
+end
+
+def zs_switch_session(index)
+    on app_mode != "workspace" do return
+    if index < 0 or index >= workspace_sessions.len
+        zs_update_session_tabs_ui()
+        return
+    endif
+    if index == active_session_idx
+        zs_update_session_tabs_ui()
+        rt::focus(sql_editor)
+        return
+    endif
+    if query_running or export_running or meta_running or tx_busy or tx_launch_pending or query_launch_pending or export_launch_pending or schema_launch_pending or schema_loading or schema_cols_pending.len > 0 or schema_cols_inflight.len > 0
+        zs_update_session_tabs_ui()
+        zs_ws_status("Wait for the current operation to finish before switching sessions.", zs_ws_detail())
+        return
+    endif
+    zs_save_live_session()
+    zs_load_session(index)
+    zs_layout_ui()
+    rt::focus(sql_editor)
+    zs_ws_status("Switched to session '" + connected_name + "'.", zs_ws_detail())
+    zs_refresh_menu()
+end
+
+def zs_open_workspace_session(idx, fresh)
+    on idx < 0 or idx >= workspace_sessions.len do return
+    zs_hide_all_modals()
+    @active_modal = ""
+    @app_mode = "workspace"
+    rt::set(manager_panel, map(.hidden true))
+    rt::set(unlock_panel, map(.hidden true))
+    rt::set(workspace_panel, map(.hidden false))
+    zs_load_session(idx)
+    zs_layout_ui()
+    rt::focus(sql_editor)
+    if fresh
+        zs_ws_status("Connected. F5 runs all SQL; F6 runs selected; F7 statement at cursor; F8 fetches next page. Alt+M manager.", zs_ws_detail())
+        zs_load_schema()
+    else
+        zs_ws_status("Switched to session '" + connected_name + "'.", zs_ws_detail())
+    endif
+    zs_refresh_menu()
+end
+
+def zs_open_session_from_manager(idx)
+    zs_open_workspace_session(idx, false)
+end
+
+def zs_workspace_to_manager()
+    on app_mode != "workspace" do return
+    if query_running or export_running or meta_running or tx_busy or tx_launch_pending
+        return
+    endif
+    if query_launch_pending or export_launch_pending or schema_launch_pending or schema_loading or schema_cols_pending.len > 0 or schema_cols_inflight.len > 0
+        zs_ws_status("Wait for the current operation to finish before opening the connection manager.", zs_ws_detail())
+        return
+    endif
+    zs_save_live_session()
+    zs_persist_vault_preferences()
+    zs_show_manager_panel("Connection manager — " + workspace_sessions.len.as_string + " open session(s). Enter connects/switches; Esc returns.")
+end
+
+def zs_show_manager_panel(msg)
+    zs_hide_all_modals()
+    @active_modal = ""
+    @app_mode = "manager"
+    rt::set(workspace_panel, map(.hidden true))
+    rt::set(unlock_panel, map(.hidden true))
+    rt::set(manager_panel, map(.hidden false))
+    zs_refresh_manager()
+    zs_manager_status(msg)
+    zs_layout_ui()
+    zs_refresh_menu()
+    rt::focus(conn_table)
+end
+
+def zs_close_active_session_and_switch()
+    idx = active_session_idx
+    old_name = connected_name
+    zs_close_connection()
+    newlist = []
+    for i = 0 to workspace_sessions.len - 1
+        if i != idx
+            newlist = newlist.append(workspace_sessions[i])
+        endif
+    endfor
+    @workspace_sessions = newlist
+    if workspace_sessions.len == 0
+        @active_session_idx = -1
+        @query_tabs = []
+        zs_persist_vault_preferences()
+        zs_show_manager_panel("Disconnected from '" + old_name + "'.")
+        return
+    endif
+    target = idx
+    if target < 0 or target >= workspace_sessions.len
+        target = workspace_sessions.len - 1
+    endif
+    zs_load_session(target)
+    zs_layout_ui()
+    rt::focus(sql_editor)
+    zs_ws_status("Disconnected '" + old_name + "'; switched to '" + connected_name + "'.", zs_ws_detail())
+    zs_refresh_menu()
+end
+
+def zs_any_transaction_active()
+    if tx_handle != nil
+        return true
+    endif
+    for i = 0 to workspace_sessions.len - 1
+        if i != active_session_idx
+            ses = workspace_sessions[i]
+            if key(ref ses, "tx_handle") and ses["tx_handle"] != nil
+                return true
+            endif
+        endif
+    endfor
+    return false
+end
+
+def zs_close_all_connections()
+    if active_session_idx >= 0 and active_session_idx < workspace_sessions.len
+        ses = workspace_sessions[active_session_idx]
+        ses["db_handle"] = nil
+        ses["tx_handle"] = nil
+        zs_set_session_at(active_session_idx, ses)
+    endif
+    zs_close_connection()
+    for i = 0 to workspace_sessions.len - 1
+        ses = workspace_sessions[i]
+        if key(ref ses, "tx_handle") and ses["tx_handle"] != nil
+            try
+                db::rollback(ses["tx_handle"])
+            catch err
+            endtry
+        endif
+        if key(ref ses, "db_handle") and ses["db_handle"] != nil
+            try
+                db::close(ses["db_handle"])
+            catch err
+            endtry
+        endif
+    endfor
+end
+
 def zs_connect_selected()
     if connections.len == 0 or manager_selected < 0 or manager_selected >= connections.len
         zs_manager_status("No connection selected. Press n to create a new connection.")
         return
     endif
     c = connections[manager_selected]
+    cid = c["id"].as_string
+    existing = zs_find_session_by_conn_id(cid)
+    if existing >= 0
+        zs_open_session_from_manager(existing)
+        return
+    endif
     engine = $lc c["engine"].as_string
     ro = engine == "sqlite" and c["read_only"] == true
     if engine != "sqlite" and not zs_is_mysql_engine(engine)
         zs_manager_status("Unsupported engine: " + engine)
         return
     endif
-    zs_close_connection()
     open_ok = true
     open_err = ""
     h = nil
@@ -2911,12 +5551,18 @@ def zs_connect_selected()
         else
             opts = c["options"]
             port = key(ref opts, "port") ? opts["port"].as_string : "3306"
+            tls_mode = key(ref opts, "tls") ? opts["tls"].as_string : "preferred"
+            tls_ca = key(ref opts, "tls_ca") ? opts["tls_ca"].as_string : ""
+            socket = key(ref opts, "socket") ? opts["socket"].as_string : ""
             h = db::open(engine, "", map(
-                .host opts["host"].as_string,
+                .host key(ref opts, "host") ? opts["host"].as_string : "",
                 .port port,
+                .socket socket,
                 .user opts["user"].as_string,
                 .password key(ref opts, "password") ? opts["password"].as_string : "",
-                .database opts["database"].as_string
+                .database opts["database"].as_string,
+                .tls tls_mode,
+                .tls_ca tls_ca
             ))
         endif
     catch err
@@ -2927,44 +5573,26 @@ def zs_connect_selected()
         zs_manager_status("Connection failed: " + open_err)
         return
     endif
-    @db_handle = h
-    @tx_handle = nil
-    @tx_busy = false
-    @tx_launch_pending = false
-    @tx_schema_dirty = false
-    @connected_index = manager_selected
-    @connected_name = c["name"].as_string
-    @connected_engine = engine
-    @connected_path = zs_connection_target(c)
-    @workspace_read_only = ro
-    @query_running = false
-    @query_cancel_requested = false
-    @query_history = []
-    @result_columns = []
-    @result_rows = []
-    @result_truncated = false
-    @last_read_sql = ""
-    @last_read_limit = 0
-    @query_active_load_more = false
-    zs_hide_all_modals()
-    @active_modal = ""
-    @app_mode = "workspace"
-    rt::set(manager_panel, map(.hidden true))
-    rt::set(unlock_panel, map(.hidden true))
-    rt::set(workspace_panel, map(.hidden false))
-    rt::set(sql_editor, map(.text "", .cursor 0))
-    rt::set(editor_cursor_label, map(.text "Ln 1, Col 1"))
-    rt::set(schema_filter_input, map(.text ""))
-    @schema_filter = ""
-    rt::set(result_table, map(.headers [], .rows [], .selected 0, .scroll 0, .scroll_x 0, .column_widths []))
-    rt::set(result_summary, map(.text "Ready"))
-    rt::set(result_more_btn, map(.hidden true))
-    zs_ws_update_header()
-    zs_layout_ui()
-    zs_ws_status("Connected. F5 runs all SQL; F6 runs selected; F7 statement at cursor; F8 loads more rows.", zs_ws_detail())
-    zs_load_schema()
-    zs_refresh_menu()
-    rt::focus(sql_editor)
+    ses = map(
+        .conn_id cid,
+        .profile_index manager_selected,
+        .name c["name"].as_string,
+        .engine engine,
+        .path zs_connection_target(c),
+        .read_only ro,
+        .db_handle h,
+        .tx_handle nil,
+        .tx_schema_dirty false,
+        .tabs [zs_make_tab_state("", 0)],
+        .active_tab 0,
+        .schema_tables [],
+        .schema_expanded map(),
+        .schema_filter "",
+        .schema_selected_text ""
+    )
+    @workspace_sessions = workspace_sessions.append(ses)
+    new_idx = workspace_sessions.len - 1
+    zs_open_workspace_session(new_idx, true)
 end
 
 def zs_handle_sql_result(ev)
@@ -2972,12 +5600,19 @@ def zs_handle_sql_result(ev)
     on ev["request"].as_int != query_req_id do return
     @query_running = false
     was_cancel = query_cancel_requested
+    was_write = query_active_is_write
     @query_cancel_requested = false
+    @query_active_is_write = false
     err = ev["error"].as_string
     if err != ""
         if was_cancel
-            rt::set(result_summary, map(.text "Query cancelled"))
-            zs_ws_status("Query cancelled.", zs_ws_detail())
+            if was_write
+                rt::set(result_summary, map(.text "Write cancel requested"))
+                zs_ws_status("Write cancelled client-side; verify server state (outcome may be uncertain).", zs_ws_detail())
+            else
+                rt::set(result_summary, map(.text "Query cancelled"))
+                zs_ws_status("Query cancelled.", zs_ws_detail())
+            endif
         else
             rt::set(result_summary, map(.text "Query error"))
             zs_ws_status("Query failed; see error window.", zs_ws_detail())
@@ -3008,31 +5643,72 @@ def zs_handle_sql_result(ev)
     res = ev["result"]
     cols = res["columns"]
     rows = res["rows"]
+    paged = key(ref ev, "paged") and ev["paged"] == true
+    page_offset = key(ref ev, "offset") ? ev["offset"].as_int : 0
     truncated = res["truncated"] == true
+    if paged and res["has_more"] == true
+        truncated = true
+    endif
     limit = key(ref ev, "limit") ? ev["limit"].as_int : query_limit
     on limit <= 0 do limit = query_limit
     load_more = key(ref ev, "load_more") and ev["load_more"] == true
     q = ev["sql"].as_string
     @result_columns = cols
-    @result_rows = rows
-    @result_truncated = truncated
     @last_read_sql = q
     @last_read_limit = limit
-    display = zs_display_rows(rows)
-    rt::set(result_table, map(
-        .headers cols,
-        .rows display,
-        .selected 0,
-        .scroll 0,
-        .scroll_x 0,
-        .column_widths []
-    ))
-    summary = rows.len.as_string + " row(s)"
-    on truncated do summary += "  ·  more available (limit " + limit.as_string + "; F8)"
+    @last_read_paged = paged
+    @result_truncated = truncated
+    if paged
+        if load_more
+            combined = []
+            for i = 0 to result_original_rows.len - 1
+                combined = combined.append(result_original_rows[i])
+            endfor
+            for i = 0 to rows.len - 1
+                combined = combined.append(rows[i])
+            endfor
+            @result_original_rows = combined
+        else
+            @result_original_rows = rows
+        endif
+        @result_rows = result_original_rows
+    else
+        @result_rows = rows
+        @result_original_rows = rows
+    endif
+    if not load_more
+        @result_filter = ""
+        @result_sort_col = -1
+        @result_sort_desc = false
+        @result_hidden_cols = []
+        rt::set(result_filter_input, map(.text ""))
+    else if result_sort_col >= 0 and result_sort_col < result_columns.len
+        @result_rows = zs_sort_result_rows(result_original_rows, result_sort_col, result_sort_desc)
+    endif
+    loaded_n = paged ? result_original_rows.len : rows.len
+    summary = loaded_n.as_string + " row(s)"
+    if truncated
+        if paged
+            summary += "  ·  more available (F8 next page)"
+        else
+            summary += "  ·  more available (limit " + limit.as_string + "; F8)"
+        endif
+    endif
     summary += "  ·  " + elapsed.as_string + " ms"
-    rt::set(result_summary, map(.text summary))
+    @result_summary_base = summary
+    zs_refresh_result_table()
     zs_update_result_more_control()
-    zs_ws_status(load_more ? "Loaded more rows." : "Query completed.", zs_ws_detail())
+    if load_more
+        if paged
+            pn = (result_original_rows.len + query_limit - 1) / query_limit
+            on pn < 1 do pn = 1
+            zs_ws_status("Loaded page " + pn.as_string + " (" + result_original_rows.len.as_string + " row(s) loaded).", zs_ws_detail())
+        else
+            zs_ws_status("Loaded more rows.", zs_ws_detail())
+        endif
+    else
+        zs_ws_status("Query completed.", zs_ws_detail())
+    endif
     if not load_more and zs_trim(q) != ""
         if query_history.len == 0 or query_history[0] != q
             new_hist = [q]
@@ -3047,10 +5723,13 @@ def zs_handle_sql_result(ev)
 end
 
 # Top-level state
+sql_syntax_spec = nil
 app_mode = "setup"
 active_modal = ""
+active_theme = "default"
 vault_dir = ""
 vault_file = ""
+vault_raw_cache = ""
 master_password = ""
 connections = []
 manager_selected = -1
@@ -3078,15 +5757,24 @@ pending_tpl_kind = ""
 pending_tpl_table = ""
 result_columns = []
 result_rows = []
+result_original_rows = []
+result_hidden_cols = []
+result_display_indices = []
+result_filter = ""
+result_sort_col = -1
+result_sort_desc = false
+result_summary_base = ""
 result_truncated = false
 last_read_sql = ""
 last_read_limit = 0
+last_read_paged = false
 query_running = false
 query_req_id = 0
 query_cancel_requested = false
 query_started = 0
 query_limit = 500
 query_history = []
+query_favorites = []
 query_tasks = map()
 query_launch_pending = false
 query_launch_req = 0
@@ -3094,7 +5782,10 @@ query_launch_sql = ""
 query_launch_write = false
 query_launch_limit = 500
 query_launch_load_more = false
+query_launch_paged = false
+query_launch_offset = 0
 query_active_load_more = false
+query_active_is_write = false
 tx_busy = false
 tx_launch_pending = false
 tx_launch_req = 0
@@ -3109,12 +5800,28 @@ meta_launch_req = 0
 meta_launch_kind = ""
 meta_launch_table = ""
 context_table_name = ""
+context_result_row = -1
+context_action_mode = ""
+completion_start_byte = 0
+completion_end_byte = 0
+completion_prefix = ""
+completion_pending = false
+completion_pending_text = ""
+completion_pending_cursor = -1
 context_focus = 0
 pending_write_sql = ""
 viewer_text = ""
 confirm_action = ""
 confirm_arg = 0
 export_path = ""
+export_running = false
+export_req_id = 0
+export_launch_pending = false
+export_launch_req = 0
+export_launch_sql = ""
+export_launch_path = ""
+export_launch_format = ""
+export_launch_max_rows = 1000000
 cli_change_mode = false
 cli_change_done = false
 change_cli_mode = false
@@ -3142,7 +5849,9 @@ conn_quit_btn = 0
 conn_table = 0
 manager_status = 0
 
+editor_tab_stash = 0
 workspace_panel = 0
+workspace_session_tabs = 0
 workspace_header = 0
 ws_run_btn = 0
 ws_run_sel_btn = 0
@@ -3159,11 +5868,18 @@ schema_preview_btn = 0
 schema_tree = 0
 right_splitter = 0
 editor_panel = 0
+editor_tabs = 0
+query_editor_handles = []
+active_query_tab = 0
+query_tabs = []
+workspace_sessions = []
+active_session_idx = -1
 sql_editor = 0
 editor_cursor_label = 0
 results_panel = 0
 result_summary = 0
 result_more_btn = 0
+result_filter_input = 0
 result_table = 0
 workspace_status = 0
 
@@ -3179,9 +5895,15 @@ conn_port_input = 0
 conn_user_input = 0
 conn_pass_input = 0
 conn_database_input = 0
+conn_socket_row = 0
+conn_socket_input = 0
+conn_tls_row = 0
+conn_tls_dropdown = 0
+conn_tls_ca_input = 0
 conn_readonly = 0
 conn_ro_note = 0
 conn_error = 0
+test_conn_btn = 0
 save_conn_btn = 0
 cancel_conn_btn = 0
 
@@ -3209,7 +5931,15 @@ export_help = 0
 export_error = 0
 export_csv_btn = 0
 export_json_btn = 0
+export_all_csv_btn = 0
+export_all_json_btn = 0
 export_cancel_btn = 0
+
+columns_modal = 0
+columns_checklist = 0
+columns_hint = 0
+columns_show_all_btn = 0
+columns_done_btn = 0
 
 context_backdrop = 0
 context_modal = 0
@@ -3243,6 +5973,7 @@ if cli_change_mode
         println "Cannot determine per-user home directory (HOME/USERPROFILE not set)."
         exit 1
     endif
+    zs_recover_vault_path(vf)
     if not is_file(vf)
         println "No vault exists at " + vf
         exit 1
@@ -3256,6 +5987,7 @@ try
     if vault_file == ""
         throw "Cannot determine per-user home directory (HOME/USERPROFILE not set)."
     endif
+    zs_recover_vault_path(vault_file)
 
     rt::set(0, map(.layout "absolute", .padding 0, .spacing 0))
     menubar = zs_add(0, "menubar", map(
@@ -3302,12 +6034,19 @@ try
     ))
     manager_status = zs_add(manager_panel, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
 
+    editor_tab_stash = zs_add(0, "container", map(
+        .hidden true, .x 1, .y 1, .width 1, .height 1, .layout "vertical"
+    ))
+
     # Workspace
     workspace_panel = zs_add(0, "panel", map(
         .x 2, .y 2, .width 96, .height 28,
         .title "zasql",
         .layout "vertical", .padding 0, .spacing 0,
         .hidden true
+    ))
+    workspace_session_tabs = zs_add(workspace_panel, "tabs", map(
+        .items [], .selected 0, .height 1, .expand false
     ))
     workspace_toolbar = zs_add(workspace_panel, "container", map(
         .layout "horizontal", .height 1, .expand false, .spacing 1
@@ -3334,20 +6073,24 @@ try
         .orientation "vertical", .ratios [0.36, 0.64], .resizable true
     ))
     editor_panel = zs_add(right_splitter, "panel", map(.title "SQL — F5 all · F6 sel · F7 stmt", .layout "vertical", .padding 0, .spacing 0))
-    sql_editor = zs_add(editor_panel, "text_area", map(.expand true, .text ""))
+    editor_tabs = zs_add(editor_panel, "tabs", map(.items ["Query 1"], .selected 0, .expand true))
+    sql_editor = zs_add(editor_tabs, "text_area", map(.expand true, .text "", .syntax zs_sql_syntax()))
+    query_editor_handles = [sql_editor]
     editor_cursor_label = zs_add(editor_panel, "label", map(.text "Ln 1, Col 1", .height 1, .style_role "muted", .ellipsis true))
     results_panel = zs_add(right_splitter, "panel", map(.title "Results", .layout "vertical", .padding 0, .spacing 0))
     results_header = zs_add(results_panel, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
     result_summary = zs_add(results_header, "label", map(.text "Ready", .height 1, .style_role "muted", .ellipsis true, .expand true))
     result_more_btn = zs_add(results_header, "button", map(.text "Load More", .width 11, .height 1, .hidden true))
+    result_filter_input = zs_add(results_panel, "input", map(.height 1, .placeholder "Filter results (Ctrl-F)"))
     result_table = zs_add(results_panel, "table", map(
-        .headers [], .rows [], .expand true, .hscroll true, .resizable_columns true
+        .headers [], .rows [], .expand true, .hscroll true, .resizable_columns true,
+        .sortable true, .sort_column -1
     ))
     workspace_status = zs_add(workspace_panel, "status_bar", map(.height 1, .expand false, .text "", .detail ""))
 
     # Connection editor modal
     conn_editor_modal = zs_add(0, "modal", map(
-        .x 20, .y 8, .width 58, .height 16,
+        .x 20, .y 8, .width 58, .height 20,
         .title "Connection", .layout "vertical", .padding 1, .spacing 0,
         .hidden true
     ))
@@ -3363,7 +6106,7 @@ try
     conn_path_input = zs_add(path_row, "input", map(.height 1, .expand true))
     browse_btn = zs_add(path_row, "button", map(.text "Browse", .width 8, .height 1))
     conn_server_fields = zs_add(conn_editor_modal, "container", map(
-        .layout "vertical", .height 3, .expand false, .spacing 0, .hidden true
+        .layout "vertical", .height 5, .expand false, .spacing 0, .hidden true
     ))
     srv_row1 = zs_add(conn_server_fields, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
     zs_add(srv_row1, "label", map(.text "Host", .width 5, .height 1))
@@ -3378,10 +6121,19 @@ try
     srv_row3 = zs_add(conn_server_fields, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
     zs_add(srv_row3, "label", map(.text "Database", .width 9, .height 1))
     conn_database_input = zs_add(srv_row3, "input", map(.height 1, .expand true))
-    conn_readonly = zs_add(conn_editor_modal, "checkbox", map(.text "Read-only (PRAGMA query_only)", .checked false, .height 1))
+    conn_socket_row = zs_add(conn_server_fields, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    zs_add(conn_socket_row, "label", map(.text "Socket", .width 9, .height 1))
+    conn_socket_input = zs_add(conn_socket_row, "input", map(.height 1, .expand true, .placeholder "optional Unix socket path (overrides host/port)"))
+    conn_tls_row = zs_add(conn_server_fields, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    zs_add(conn_tls_row, "label", map(.text "TLS", .width 5, .height 1))
+    conn_tls_dropdown = zs_add(conn_tls_row, "dropdown", map(.items zs_tls_modes(), .selected 0, .width 15, .height 1))
+    zs_add(conn_tls_row, "label", map(.text "CA file", .width 7, .height 1))
+    conn_tls_ca_input = zs_add(conn_tls_row, "input", map(.height 1, .expand true, .placeholder "optional CA cert path"))
+    conn_readonly = zs_add(conn_editor_modal, "checkbox", map(.text "Read-only (SQLite mode=ro)", .checked false, .height 1))
     conn_ro_note = zs_add(conn_editor_modal, "label", map(.text "Use a read-only DB account to restrict MySQL/MariaDB writes.", .height 1, .style_role "muted", .ellipsis true, .hidden true))
     conn_error = zs_add(conn_editor_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
     conn_edit_buttons = zs_add(conn_editor_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    test_conn_btn = zs_add(conn_edit_buttons, "button", map(.text "Test", .width 6, .height 1))
     save_conn_btn = zs_add(conn_edit_buttons, "button", map(.text "Save", .width 8, .height 1))
     cancel_conn_btn = zs_add(conn_edit_buttons, "button", map(.text "Cancel", .width 8, .height 1))
 
@@ -3436,12 +6188,28 @@ try
     export_help = zs_add(export_modal, "label", map(.text "", .height 2, .style_role "muted"))
     export_error = zs_add(export_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
     export_buttons = zs_add(export_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
-    export_csv_btn = zs_add(export_buttons, "button", map(.text "Export CSV", .width 11, .height 1))
-    export_json_btn = zs_add(export_buttons, "button", map(.text "Export JSON", .width 12, .height 1))
+    export_csv_btn = zs_add(export_buttons, "button", map(.text "Loaded CSV", .width 11, .height 1))
+    export_json_btn = zs_add(export_buttons, "button", map(.text "Loaded JSON", .width 12, .height 1))
+    export_all_csv_btn = zs_add(export_buttons, "button", map(.text "All CSV", .width 9, .height 1))
+    export_all_json_btn = zs_add(export_buttons, "button", map(.text "All JSON", .width 10, .height 1))
     export_cancel_btn = zs_add(export_buttons, "button", map(.text "Cancel", .width 8, .height 1))
 
-    # Context menu popup (schema tree / editor right-click)
-    context_backdrop = zs_add(0, "container", map(
+    # Result column visibility modal
+    columns_modal = zs_add(0, "modal", map(
+        .x 22, .y 10, .width 56, .height 12,
+        .title "Result Columns", .layout "vertical", .padding 1, .spacing 0,
+        .hidden true
+    ))
+    columns_checklist = zs_add(columns_modal, "checkbox_group", map(.items [], .selected 0, .expand true))
+    columns_hint = zs_add(columns_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
+    columns_buttons = zs_add(columns_modal, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
+    columns_show_all_btn = zs_add(columns_buttons, "button", map(.text "Show All", .width 10, .height 1))
+    columns_done_btn = zs_add(columns_buttons, "button", map(.text "Done", .width 8, .height 1))
+
+    # Context menu popup (schema tree / editor right-click).
+    # A spacer is a non-painted full-screen hit target so themed base
+    # backgrounds never erase the workspace behind the popup.
+    context_backdrop = zs_add(0, "spacer", map(
         .x 1, .y 1, .width 100, .height 30, .hidden true
     ))
     context_modal = zs_add(0, "modal", map(
@@ -3484,17 +6252,34 @@ try
 
     quit = false
     while not quit
+        if export_launch_pending
+            ereq = export_launch_req
+            esql = export_launch_sql
+            epath = export_launch_path
+            efmt = export_launch_format
+            emax = export_launch_max_rows
+            @export_launch_pending = false
+            if app_mode == "workspace" and db_handle != nil
+                ehandle = tx_handle != nil ? tx_handle : db_handle
+                ekey = "export_" + ereq.as_string
+                async query_tasks zs_run_export_task(ereq, ehandle, esql, epath, efmt, emax) ekey
+            else
+                @export_running = false
+            endif
+        endif
         if query_launch_pending
             lreq = query_launch_req
             lsql = query_launch_sql
             lwrite = query_launch_write
             llim = query_launch_limit
             lmore = query_launch_load_more
+            loffset = query_launch_offset
+            lpaged = query_launch_paged
             @query_launch_pending = false
             if app_mode == "workspace"
                 qh = tx_handle != nil ? tx_handle : db_handle
                 if qh != nil
-                    async query_tasks zs_run_sql_task(lreq, qh, lsql, lwrite, llim, lmore) lreq.as_string
+                    async query_tasks zs_run_sql_task(lreq, qh, lsql, lwrite, llim, lmore, loffset, lpaged) lreq.as_string
                 endif
             endif
         endif
@@ -3551,6 +6336,10 @@ try
             zs_handle_sql_result(ev)
             continue
         endif
+        if typ == "export_result"
+            zs_handle_export_result(ev)
+            continue
+        endif
         if typ == "schema_list_result"
             zs_handle_schema_list_result(ev)
             continue
@@ -3580,6 +6369,7 @@ try
         endif
 
         if typ == "key" and (ev["key"] == "ctrl_c" or ev["key"] == "ctrl_q")
+            zs_cancel_export(false)
             quit = true
             continue
         endif
@@ -3621,7 +6411,7 @@ try
                         zs_cancel_running_query(false)
                         zs_request_lock()
                     else if app_mode == "manager"
-                        zs_lock_app()
+                        zs_request_lock()
                     endif
                 endif
             else
@@ -3662,7 +6452,7 @@ try
                 else if ev["widget"] == conn_delete_btn
                     zs_request_delete_connection()
                 else if ev["widget"] == conn_lock_btn
-                    zs_lock_app()
+                    zs_request_lock()
                 else if ev["widget"] == conn_help_btn
                     zs_show_help()
                 else if ev["widget"] == conn_quit_btn
@@ -3672,7 +6462,11 @@ try
                 k = ev["key"]
                 if k == "f1"
                     zs_show_help()
-                else if k == "char"
+                else if k == "escape" or (k == "char" and key(ref ev, "ch") and ev["ch"].as_string == "b")
+                    if workspace_sessions.len > 0 and active_session_idx >= 0 and active_session_idx < workspace_sessions.len
+                        zs_open_session_from_manager(active_session_idx)
+                    endif
+                else if k == "char" and key(ref ev, "ch")
                     ch = ev["ch"].as_string
                     if ch == "n"
                         zs_open_connection_editor(-1)
@@ -3686,7 +6480,7 @@ try
                         quit = true
                     endif
                 else if k == "ctrl_l"
-                    zs_lock_app()
+                    zs_request_lock()
                 endif
             endif
             continue
@@ -3702,12 +6496,23 @@ try
             else if typ == "change" and ev["widget"] == schema_filter_input
                 @schema_filter = ev["text"].as_string
                 zs_rebuild_schema_tree()
+            else if typ == "change" and ev["widget"] == result_filter_input
+                @result_filter = ev["text"].as_string
+                zs_refresh_result_table()
+            else if typ == "sort" and ev["widget"] == result_table
+                zs_apply_result_sort(ev["column"].as_int, ev["descending"] == true)
+            else if typ == "submit" and ev["widget"] == result_filter_input
+                rt::focus(result_table)
             else if typ == "cancel" and ev["widget"] == sql_editor
                 zs_cancel_running_query(true)
-            else if typ == "context" and (ev["widget"] == schema_tree or ev["widget"] == sql_editor or ev["widget"] == editor_panel)
+            else if typ == "context" and (ev["widget"] == schema_tree or ev["widget"] == sql_editor or ev["widget"] == editor_panel or ev["widget"] == result_table)
                 zs_handle_context_event(ev)
             else if typ == "select" and ev["widget"] == schema_tree
                 zs_schema_hint(ev["text"].as_string)
+            else if typ == "select" and ev["widget"] == workspace_session_tabs
+                zs_switch_session(ev["index"].as_int)
+            else if typ == "select" and ev["widget"] == editor_tabs
+                zs_switch_query_tab(ev["index"].as_int)
             else if typ == "toggle" and ev["widget"] == schema_tree
                 text = ev["text"].as_string
                 if key(ref ev, "expanded")
@@ -3755,7 +6560,8 @@ try
                 endif
             else if typ == "key"
                 k = ev["key"]
-                if k == "char" and ev["alt"] == true
+                @completion_pending = false
+                if k == "char" and ev["alt"] == true and key(ref ev, "ch")
                     ch = $lc ev["ch"].as_string
                     if ch == "s"
                         zs_focus_schema()
@@ -3763,6 +6569,13 @@ try
                         zs_focus_editor()
                     else if ch == "r"
                         zs_focus_results()
+                    else if ch == "c"
+                        zs_open_completion_menu_safe()
+                    else if ch == "b"
+                        zs_jump_matching_bracket()
+                    else if ch == "m"
+                        zs_cancel_running_query(false)
+                        zs_workspace_to_manager()
                     endif
                 else if k == "f1"
                     zs_show_help()
@@ -3788,7 +6601,18 @@ try
                     zs_cycle_workspace_focus(ev["shift"] == true)
                 else if k == "ctrl_p"
                     zs_preview_selected_table()
+                else if k == "ctrl_f"
+                    rt::focus(result_filter_input)
+                else if k == "ctrl_t"
+                    zs_new_query_tab()
+                else if k == "ctrl_w"
+                    zs_close_query_tab()
+                else if k == "ctrl_d"
+                    zs_save_current_favorite()
                 else if k == "escape"
+                    if export_running
+                        zs_cancel_export(true)
+                    endif
                     zs_cancel_running_query(true)
                 else if k == "ctrl_l"
                     zs_cancel_running_query(false)
@@ -3796,19 +6620,23 @@ try
                 else if k == "ctrl_o"
                     zs_cancel_running_query(false)
                     zs_request_disconnect()
+                else if k == "ctrl_m"
+                    zs_cancel_running_query(false)
+                    zs_workspace_to_manager()
                 endif
             endif
             continue
         endif
     endwhile
-    zs_close_connection()
+    zs_persist_vault_preferences()
+    zs_close_all_connections()
     rt::close()
     if cli_change_mode and cli_change_done
         println "Vault password changed."
     endif
 catch err
     try
-        zs_close_connection()
+        zs_close_all_connections()
     catch e2
     endtry
     try

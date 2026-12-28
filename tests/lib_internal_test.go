@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"os"
@@ -355,7 +356,12 @@ func TestAuthSealAndOpenText(t *testing.T) {
 	if err := json.Unmarshal([]byte(sealed), &env); err != nil {
 		t.Fatalf("sealed envelope JSON: %v", err)
 	}
-	env.Cipher.Ciphertext = "A" + env.Cipher.Ciphertext[1:]
+	rawCipher, err := base64.StdEncoding.DecodeString(env.Cipher.Ciphertext)
+	if err != nil || len(rawCipher) == 0 {
+		t.Fatalf("decode ciphertext for tamper test: len=%d err=%v", len(rawCipher), err)
+	}
+	rawCipher[len(rawCipher)/2] ^= 0x01
+	env.Cipher.Ciphertext = base64.StdEncoding.EncodeToString(rawCipher)
 	tampered, _ := json.Marshal(env)
 	if _, err := stdlib["open_text"]("", 0, nil, string(tampered), "correct horse"); err == nil {
 		t.Fatal("open_text accepted tampered ciphertext")
@@ -375,6 +381,29 @@ func TestAuthSealAndOpenText(t *testing.T) {
 	}
 	if _, err := stdlib["open_text"]("", 0, nil, "not json", "pw"); err == nil {
 		t.Fatal("open_text accepted invalid envelope")
+	}
+	maxPlain := strings.Repeat("x", authMaxPlaintextBytes)
+	maxSealedVal, err := stdlib["seal_text"]("", 0, nil, maxPlain, "pw", 1)
+	if err != nil {
+		t.Fatalf("seal_text maximum plaintext: %v", err)
+	}
+	maxSealed := maxSealedVal.(string)
+	if len(maxSealed) > authMaxEnvelopeBytes {
+		t.Fatalf("maximum plaintext envelope len = %d, limit %d", len(maxSealed), authMaxEnvelopeBytes)
+	}
+	maxOpenedVal, err := stdlib["open_text"]("", 0, nil, maxSealed, "pw")
+	if err != nil {
+		t.Fatalf("open_text maximum plaintext: %v", err)
+	}
+	maxOpened, _ := maxOpenedVal.(string)
+	if maxOpened != maxPlain {
+		t.Fatalf("maximum plaintext round-trip changed data: got len %d want %d", len(maxOpened), len(maxPlain))
+	}
+	if _, err := stdlib["seal_text"]("", 0, nil, maxPlain+"x", "pw", 1); err == nil {
+		t.Fatal("seal_text accepted plaintext over limit")
+	}
+	if _, err := stdlib["open_text"]("", 0, nil, strings.Repeat(" ", authMaxEnvelopeBytes+1), "pw"); err == nil {
+		t.Fatal("open_text accepted envelope over limit")
 	}
 }
 

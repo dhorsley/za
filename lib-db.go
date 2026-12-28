@@ -3,13 +3,20 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +28,7 @@ import (
 func buildDbLib() {
 
 	features["db"] = Feature{version: 1, category: "db"}
-	categories["db"] = []string{"db_init", "db_open", "db_query", "db_exec", "db_close", "db_begin", "db_commit", "db_rollback"} // ,"db_prepared_query"}
+	categories["db"] = []string{"db_init", "db_open", "db_query", "db_query_page", "db_exec", "db_export", "db_close", "db_begin", "db_commit", "db_rollback"} // ,"db_prepared_query"}
 
 	// open a db connection
 	slhelp["db_init"] = LibHelp{in: "string", out: "handle",
@@ -67,7 +74,7 @@ func buildDbLib() {
 
 	}
 
-	slhelp["db_open"] = LibHelp{in: "engine,dsn[,options]", out: "*sql.DB", action: "Opens a database connection explicitly. Supported engines: 'sqlite'/'sqlite3', 'mysql', and 'mariadb' (MySQL-compatible). Optional options map supports .read_only true for SQLite; for MySQL/MariaDB an empty dsn may be used with .host, .port (default 3306), .user, .password, and .database options."}
+	slhelp["db_open"] = LibHelp{in: "engine,dsn[,options]", out: "*sql.DB", action: "Opens a database connection explicitly. Supported engines: 'sqlite'/'sqlite3', 'mysql', and 'mariadb' (MySQL-compatible). Optional options map supports .read_only true for SQLite (native mode=ro URI plus PRAGMA query_only); for MySQL/MariaDB an empty dsn may be used with .host, .port (default 3306), .socket (Unix socket), .user, .password, .database, .tls (false, preferred, true, skip-verify), .tls_ca, and .tls_server_name options."}
 	stdlib["db_open"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("db_open", args, 2,
 			"3", "string", "string", "map",
@@ -104,6 +111,12 @@ func buildDbLib() {
 			}
 			driver, target = "sqlite3", dsn
 			var err error
+			if readOnly {
+				target, err = sqliteReadOnlyDSN(dsn)
+				if err != nil {
+					return nil, err
+				}
+			}
 			dbh, err = sql.Open(driver, target)
 			if err != nil {
 				return nil, err
@@ -120,34 +133,10 @@ func buildDbLib() {
 					return nil, err
 				}
 			} else {
-				host, _ := dbOptionString(opts, "host")
-				port := 3306
-				if raw, ok := opts["port"]; ok && raw != nil {
-					p, ok := dbOptionInt(raw)
-					if !ok || p < 1 || p > 65535 {
-						return nil, errors.New("db_open: mysql port must be between 1 and 65535")
-					}
-					port = p
+				cfg, err := dbMySQLConfig(opts)
+				if err != nil {
+					return nil, err
 				}
-				user, _ := dbOptionString(opts, "user")
-				pass, _ := dbOptionString(opts, "password")
-				database, _ := dbOptionString(opts, "database")
-				if host == "" {
-					return nil, errors.New("db_open: mysql host is required when dsn is empty")
-				}
-				if user == "" {
-					return nil, errors.New("db_open: mysql user is required when dsn is empty")
-				}
-				if database == "" {
-					return nil, errors.New("db_open: mysql database is required when dsn is empty")
-				}
-				cfg := mysql.NewConfig()
-				cfg.Net = "tcp"
-				cfg.Addr = net.JoinHostPort(host, strconv.Itoa(port))
-				cfg.User = user
-				cfg.Passwd = pass
-				cfg.DBName = database
-				cfg.ParseTime = true
 				connector, err := mysql.NewConnector(cfg)
 				if err != nil {
 					return nil, err
@@ -419,6 +408,112 @@ func buildDbLib() {
 		}
 	}
 
+	slhelp["db_query_page"] = LibHelp{in: "handle,query,limit,offset[,options]", out: "map", action: `Executes a single SELECT/WITH/VALUES read query as a derived table with server-side LIMIT/OFFSET. Fetches limit+1 rows internally to report .truncated/.has_more. Options: map(.params [values], .timeout 30000). Returns grid map(.columns, .types, .rows, .row_count, .truncated, .has_more, .limit, .offset).`}
+	stdlib["db_query_page"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_query_page", args, 4,
+			"5", "*sql.DB", "string", "int", "int", "map",
+			"4", "*sql.DB", "string", "int", "int",
+			"5", "*sql.Tx", "string", "int", "int", "map",
+			"4", "*sql.Tx", "string", "int", "int"); !ok {
+			return nil, err
+		}
+		var dbh *sql.DB
+		var txh *sql.Tx
+		switch h := args[0].(type) {
+		case *sql.DB:
+			dbh = h
+		case *sql.Tx:
+			txh = h
+		default:
+			return nil, errors.New("db_query_page handle must be *sql.DB or *sql.Tx")
+		}
+		query := strings.TrimSpace(args[1].(string))
+		for strings.HasSuffix(query, ";") {
+			query = strings.TrimSpace(strings.TrimSuffix(query, ";"))
+		}
+		if query == "" {
+			return nil, errors.New("db_query_page: query must not be empty")
+		}
+		limit, ok := dbOptionInt(args[2])
+		if !ok || limit < 1 || limit > 100000 {
+			return nil, errors.New("db_query_page: limit must be an integer between 1 and 100000")
+		}
+		offset, ok := dbOptionInt(args[3])
+		if !ok || offset < 0 {
+			return nil, errors.New("db_query_page: offset must be a non-negative integer")
+		}
+		var params []any
+		timeoutMs, _ := getTimeoutMs(timeoutDbQuery)
+		if len(args) == 5 && args[4] != nil {
+			opts, err := dbOptionsMap(args[4])
+			if err != nil {
+				return nil, err
+			}
+			if p, exists := opts["params"]; exists {
+				pv, ok := p.([]any)
+				if !ok {
+					return nil, errors.New("db_query_page: params must be an array")
+				}
+				params = pv
+			}
+			if t, exists := opts["timeout"]; exists {
+				ms, err := parseTimeoutMilliseconds(t)
+				if err != nil {
+					return nil, fmt.Errorf("invalid db_query_page timeout: %w", err)
+				}
+				timeoutMs = ms
+			} else if t, exists := opts["timeout_ms"]; exists {
+				ms, err := parseTimeoutMilliseconds(t)
+				if err != nil {
+					return nil, fmt.Errorf("invalid db_query_page timeout: %w", err)
+				}
+				timeoutMs = ms
+			}
+		}
+		ctx := currentTaskContext()
+		if timeoutMs > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeoutDurationMs(timeoutMs))
+			defer cancel()
+		}
+		if txh == nil {
+			if err := dbh.PingContext(ctx); err != nil {
+				return nil, fmt.Errorf("database connection failed: %v", err)
+			}
+		}
+		wrapped := "SELECT * FROM (" + query + ") AS _za_page LIMIT ? OFFSET ?"
+		queryArgs := make([]any, 0, len(params)+2)
+		queryArgs = append(queryArgs, params...)
+		queryArgs = append(queryArgs, limit+1, offset)
+		var rows *sql.Rows
+		if txh != nil {
+			rows, err = txh.QueryContext(ctx, wrapped, queryArgs...)
+		} else {
+			rows, err = dbh.QueryContext(ctx, wrapped, queryArgs...)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("db_query_page: failed to execute paged query: %v", err)
+		}
+		defer rows.Close()
+		cols, err := rows.Columns()
+		if err != nil {
+			return nil, fmt.Errorf("db_query_page: failed to get column names: %v", err)
+		}
+		res, err := formatGrid(rows, cols, limit)
+		if err != nil {
+			return nil, fmt.Errorf("db_query_page: %v", err)
+		}
+		m, ok := res.(map[string]any)
+		if !ok {
+			return nil, errors.New("db_query_page: unexpected grid result")
+		}
+		hasMore, _ := m["truncated"].(bool)
+		m["has_more"] = hasMore
+		m["limit"] = int64(limit)
+		m["offset"] = int64(offset)
+		return m, nil
+	}
+
 	slhelp["db_exec"] = LibHelp{in: "handle,query[,options]", out: "map", action: `Executes a statement against a *sql.DB or *sql.Tx without returning rows. Options: map(.params [values], .timeout 30000). Returns map(.rows_affected, .last_insert_id).`}
 	stdlib["db_exec"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("db_exec", args, 4,
@@ -500,6 +595,405 @@ func buildDbLib() {
 		}
 		return out, nil
 	}
+	slhelp["db_export"] = LibHelp{in: "handle,sql,path[,options]", out: "map", action: `Streams a query result directly to a file inside an async-safe context. Options: map(.format "csv|json|jsonl", .params [values], .max_rows 1000000, .timeout 30000). Writes a temporary file and atomically replaces path. Returns map(.ok, .path, .format, .rows, .bytes, .truncated).`}
+	stdlib["db_export"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
+		if ok, err := expect_args("db_export", args, 4,
+			"4", "*sql.DB", "string", "string", "map",
+			"3", "*sql.DB", "string", "string",
+			"4", "*sql.Tx", "string", "string", "map",
+			"3", "*sql.Tx", "string", "string"); !ok {
+			return nil, err
+		}
+		var dbh *sql.DB
+		var txh *sql.Tx
+		switch h := args[0].(type) {
+		case *sql.DB:
+			dbh = h
+		case *sql.Tx:
+			txh = h
+		default:
+			return nil, errors.New("db_export handle must be *sql.DB or *sql.Tx")
+		}
+		query := args[1].(string)
+		path := args[2].(string)
+		if strings.TrimSpace(path) == "" {
+			return nil, errors.New("db_export: path must not be empty")
+		}
+		format := "csv"
+		maxRows := 1000000
+		timeoutMs, _ := getTimeoutMs(timeoutDbQuery)
+		var params []any
+		if len(args) == 4 && args[3] != nil {
+			opts, err := dbOptionsMap(args[3])
+			if err != nil {
+				return nil, err
+			}
+			if f, _ := dbOptionString(opts, "format"); strings.TrimSpace(f) != "" {
+				format = strings.ToLower(strings.TrimSpace(f))
+			}
+			if format != "csv" && format != "json" && format != "jsonl" {
+				return nil, errors.New("db_export: format must be csv, json, or jsonl")
+			}
+			if p, exists := opts["params"]; exists {
+				pv, ok := p.([]any)
+				if !ok {
+					return nil, errors.New("db_export: params must be an array")
+				}
+				params = pv
+			}
+			if raw, exists := opts["max_rows"]; exists && raw != nil {
+				n, ok := dbOptionInt(raw)
+				if !ok || n < 0 {
+					return nil, errors.New("db_export: max_rows must be a non-negative integer")
+				}
+				maxRows = n
+			}
+			if t, exists := opts["timeout"]; exists {
+				ms, err := parseTimeoutMilliseconds(t)
+				if err != nil {
+					return nil, fmt.Errorf("invalid db_export timeout: %w", err)
+				}
+				timeoutMs = ms
+			} else if t, exists := opts["timeout_ms"]; exists {
+				ms, err := parseTimeoutMilliseconds(t)
+				if err != nil {
+					return nil, fmt.Errorf("invalid db_export timeout: %w", err)
+				}
+				timeoutMs = ms
+			}
+		}
+		ctx := currentTaskContext()
+		if timeoutMs > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeoutDurationMs(timeoutMs))
+			defer cancel()
+		}
+		if txh == nil {
+			if err := dbh.PingContext(ctx); err != nil {
+				return nil, fmt.Errorf("database connection failed: %v", err)
+			}
+		}
+		var rows *sql.Rows
+		if len(params) > 0 {
+			var stmt *sql.Stmt
+			if txh != nil {
+				stmt, err = txh.PrepareContext(ctx, query)
+			} else {
+				stmt, err = dbh.PrepareContext(ctx, query)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("failed to prepare statement: %v", err)
+			}
+			defer stmt.Close()
+			rows, err = stmt.QueryContext(ctx, params...)
+		} else if txh != nil {
+			rows, err = txh.QueryContext(ctx, query)
+		} else {
+			rows, err = dbh.QueryContext(ctx, query)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to execute query: %v", err)
+		}
+		defer rows.Close()
+		columns, err := rows.Columns()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get column names: %v", err)
+		}
+		dir := filepath.Dir(path)
+		base := filepath.Base(path)
+		tmp, err := os.CreateTemp(dir, "."+base+".tmp-*")
+		if err != nil {
+			return nil, fmt.Errorf("db_export: could not create temporary file: %v", err)
+		}
+		tmpName := tmp.Name()
+		cleanup := true
+		defer func() {
+			if cleanup {
+				tmp.Close()
+				os.Remove(tmpName)
+			}
+		}()
+		if err := os.Chmod(tmpName, 0o600); err != nil {
+			return nil, fmt.Errorf("db_export: could not set temporary file mode: %v", err)
+		}
+		bw := bufio.NewWriterSize(tmp, 64*1024)
+		var csvw *csv.Writer
+		if format == "csv" {
+			csvw = csv.NewWriter(bw)
+			if err := csvw.Write(columns); err != nil {
+				return nil, fmt.Errorf("db_export: %v", err)
+			}
+		} else if format == "json" {
+			if _, err := bw.WriteString("{\"columns\":"); err != nil {
+				return nil, err
+			}
+			enc, _ := json.Marshal(columns)
+			if _, err := bw.Write(enc); err != nil {
+				return nil, err
+			}
+			if _, err := bw.WriteString(",\"rows\":["); err != nil {
+				return nil, err
+			}
+		}
+		vals := make([]any, len(columns))
+		for i := range vals {
+			vals[i] = new(any)
+		}
+		count := 0
+		truncated := false
+		for rows.Next() {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("db_export: %v", ctxErr)
+			}
+			if maxRows > 0 && count >= maxRows {
+				truncated = true
+				break
+			}
+			if err := rows.Scan(vals...); err != nil {
+				return nil, fmt.Errorf("db_export: failed to scan row: %v", err)
+			}
+			rowVals := make([]any, len(columns))
+			for i := range vals {
+				asserted := *(vals[i].(*any))
+				switch x := asserted.(type) {
+				case []byte:
+					rowVals[i] = string(x)
+				case time.Time:
+					rowVals[i] = x.Format(time.RFC3339Nano)
+				default:
+					rowVals[i] = asserted
+				}
+			}
+			if format == "csv" {
+				record := make([]string, len(columns))
+				for i, v := range rowVals {
+					switch x := v.(type) {
+					case nil:
+						record[i] = "NULL"
+					case bool:
+						if x {
+							record[i] = "true"
+						} else {
+							record[i] = "false"
+						}
+					default:
+						record[i] = fmt.Sprint(x)
+					}
+				}
+				if err := csvw.Write(record); err != nil {
+					return nil, fmt.Errorf("db_export: %v", err)
+				}
+			} else {
+				if format == "json" && count > 0 {
+					if _, err := bw.WriteString(","); err != nil {
+						return nil, err
+					}
+				}
+				if _, err := bw.WriteString("{"); err != nil {
+					return nil, err
+				}
+				for i, col := range columns {
+					if i > 0 {
+						if _, err := bw.WriteString(","); err != nil {
+							return nil, err
+						}
+					}
+					keyJSON, _ := json.Marshal(col)
+					valJSON, err := json.Marshal(rowVals[i])
+					if err != nil {
+						return nil, fmt.Errorf("db_export: %v", err)
+					}
+					if _, err := bw.Write(keyJSON); err != nil {
+						return nil, err
+					}
+					if _, err := bw.WriteString(":"); err != nil {
+						return nil, err
+					}
+					if _, err := bw.Write(valJSON); err != nil {
+						return nil, err
+					}
+				}
+				if _, err := bw.WriteString("}"); err != nil {
+					return nil, err
+				}
+				if format == "jsonl" {
+					if err := bw.WriteByte('\n'); err != nil {
+						return nil, err
+					}
+				}
+			}
+			count++
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("db_export: error iterating rows: %v", err)
+		}
+		if csvw != nil {
+			csvw.Flush()
+			if err := csvw.Error(); err != nil {
+				return nil, fmt.Errorf("db_export: %v", err)
+			}
+		}
+		if format == "json" {
+			if _, err := bw.WriteString("]}\n"); err != nil {
+				return nil, err
+			}
+		}
+		if err := bw.Flush(); err != nil {
+			return nil, fmt.Errorf("db_export: %v", err)
+		}
+		if err := tmp.Sync(); err != nil {
+			return nil, fmt.Errorf("db_export: %v", err)
+		}
+		info, _ := tmp.Stat()
+		if err := tmp.Close(); err != nil {
+			return nil, fmt.Errorf("db_export: %v", err)
+		}
+		if err := os.Rename(tmpName, path); err != nil {
+			backup := path + ".bak"
+			_ = os.Remove(backup)
+			if _, statErr := os.Stat(path); statErr == nil {
+				if backupErr := os.Rename(path, backup); backupErr != nil {
+					return nil, fmt.Errorf("db_export: could not replace output file: %v", err)
+				}
+				if err2 := os.Rename(tmpName, path); err2 != nil {
+					_ = os.Rename(backup, path)
+					return nil, fmt.Errorf("db_export: could not replace output file: %v", err2)
+				}
+				_ = os.Remove(backup)
+			} else {
+				return nil, fmt.Errorf("db_export: could not replace output file: %v", err)
+			}
+		}
+		cleanup = false
+		bytesWritten := int64(0)
+		if info != nil {
+			bytesWritten = info.Size()
+		}
+		return map[string]any{
+			"ok": true, "path": path, "format": format,
+			"rows": int64(count), "bytes": bytesWritten, "truncated": truncated,
+		}, nil
+	}
+
+}
+
+func dbMySQLConfig(opts map[string]any) (*mysql.Config, error) {
+	host, _ := dbOptionString(opts, "host")
+	socket, _ := dbOptionString(opts, "socket")
+	socket = strings.TrimSpace(socket)
+	port := 3306
+	if raw, ok := opts["port"]; ok && raw != nil {
+		p, ok := dbOptionInt(raw)
+		if !ok || p < 1 || p > 65535 {
+			return nil, errors.New("db_open: mysql port must be between 1 and 65535")
+		}
+		port = p
+	}
+	user, _ := dbOptionString(opts, "user")
+	pass, _ := dbOptionString(opts, "password")
+	database, _ := dbOptionString(opts, "database")
+	if socket == "" && host == "" {
+		return nil, errors.New("db_open: mysql host is required when dsn is empty")
+	}
+	if user == "" {
+		return nil, errors.New("db_open: mysql user is required when dsn is empty")
+	}
+	if database == "" {
+		return nil, errors.New("db_open: mysql database is required when dsn is empty")
+	}
+	tlsMode, _ := dbOptionString(opts, "tls")
+	tlsMode = strings.ToLower(strings.TrimSpace(tlsMode))
+	if tlsMode == "" {
+		tlsMode = "false"
+	}
+	caPath, _ := dbOptionString(opts, "tls_ca")
+	caPath = strings.TrimSpace(caPath)
+	serverName, _ := dbOptionString(opts, "tls_server_name")
+	serverName = strings.TrimSpace(serverName)
+	if socket != "" {
+		if tlsMode == "true" || tlsMode == "skip-verify" {
+			return nil, errors.New("db_open: tls=true/skip-verify requires TCP; use tls=false or preferred with unix socket")
+		}
+		if caPath != "" {
+			return nil, errors.New("db_open: tls_ca requires TCP with tls=true")
+		}
+		tlsMode = "false"
+	}
+	cfg := mysql.NewConfig()
+	if socket != "" {
+		cfg.Net = "unix"
+		cfg.Addr = socket
+	} else {
+		cfg.Net = "tcp"
+		cfg.Addr = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	cfg.User = user
+	cfg.Passwd = pass
+	cfg.DBName = database
+	cfg.ParseTime = true
+	switch tlsMode {
+	case "false":
+		if caPath != "" {
+			return nil, errors.New("db_open: tls_ca requires tls=true")
+		}
+		if serverName != "" {
+			return nil, errors.New("db_open: tls_server_name requires TLS")
+		}
+	case "preferred", "true", "skip-verify":
+		if caPath != "" && tlsMode != "true" {
+			return nil, errors.New("db_open: tls_ca requires tls=true")
+		}
+		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		if serverName != "" {
+			tlsCfg.ServerName = serverName
+		}
+		if tlsMode == "preferred" {
+			tlsCfg.InsecureSkipVerify = true
+			cfg.AllowFallbackToPlaintext = true
+		} else if tlsMode == "skip-verify" {
+			tlsCfg.InsecureSkipVerify = true
+		} else if caPath != "" {
+			pemData, err := os.ReadFile(caPath)
+			if err != nil {
+				return nil, fmt.Errorf("db_open: could not read tls_ca: %v", err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pemData) {
+				return nil, errors.New("db_open: tls_ca contains no valid PEM certificates")
+			}
+			tlsCfg.RootCAs = pool
+		}
+		cfg.TLS = tlsCfg
+	default:
+		return nil, errors.New("db_open: tls must be one of false, preferred, true, skip-verify")
+	}
+	return cfg, nil
+}
+
+func sqliteReadOnlyDSN(dsn string) (string, error) {
+	if strings.HasPrefix(strings.ToLower(dsn), "file:") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return "", fmt.Errorf("db_open: invalid SQLite URI: %v", err)
+		}
+		q := u.Query()
+		q.Set("mode", "ro")
+		u.RawQuery = q.Encode()
+		return u.String(), nil
+	}
+	abs, err := filepath.Abs(dsn)
+	if err != nil {
+		return "", fmt.Errorf("db_open: invalid SQLite path: %v", err)
+	}
+	path := filepath.ToSlash(abs)
+	if runtime.GOOS == "windows" && !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u := &url.URL{Scheme: "file", Path: path}
+	q := u.Query()
+	q.Set("mode", "ro")
+	u.RawQuery = q.Encode()
+	return u.String(), nil
 }
 
 func dbOptionString(opts map[string]any, key string) (string, bool) {

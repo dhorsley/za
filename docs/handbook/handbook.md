@@ -1872,6 +1872,12 @@ catch err is "invalid"
 
 `then` is the cleanup/finally section and runs regardless of whether an exception occurred.
 
+Runtime faults such as out-of-range slices, nil dereferences, or other Go runtime
+errors are converted to catchable exceptions when evaluation is inside a `try` block
+or when `error_style()` is set to `exception`/`mixed`. Outside such a context they
+remain fatal evaluation errors with exit code `ERR_EVAL` (5). Interactive shell-command
+fallback handling runs before this conversion and is unchanged.
+
 ### 26.1 Exception strictness (`exception_strictness`)
 
 `exception_strictness(mode)` selects what happens to an exception that reaches no
@@ -2952,18 +2958,30 @@ For explicit connections and modern result handling:
 
 - `db_open(engine, dsn[, options])` opens `sqlite`/`sqlite3`, `mysql`, or `mariadb` (MySQL
   compatible) directly without relying on `ZA_DB_*` environment variables. SQLite accepts
-  `.read_only: true`, which pins one connection and enables `PRAGMA query_only = ON`.
-  MySQL/MariaDB may pass a normal driver DSN, or leave `dsn` empty and supply `.host`,
-  `.port` (default 3306), `.user`, `.password`, and `.database` options.
+  `.read_only: true`, which opens through a native `file:` URI with `mode=ro`, pins one
+  connection, and also enables `PRAGMA query_only = ON` as a safeguard. MySQL/MariaDB may
+  pass a normal driver DSN, or leave `dsn` empty and supply `.host`, `.port` (default 3306),
+  `.socket` (Unix socket path overriding TCP host/port), `.user`, `.password`, `.database`,
+  optional `.tls` (`false`, `preferred`, `true`, `skip-verify`), `.tls_ca` certificate path,
+  and `.tls_server_name` override options.
 - `db_query(handle, sql, map(.format "grid", .limit 100))` returns
   `map(.columns, .types, .rows, .row_count, .truncated)`; the `rows` arrays preserve `nil` for
   SQL NULL and use typed scalar values where the driver provides them.
+- `db_query_page(handle, sql, limit, offset[, options])` runs a single `SELECT`/`WITH`
+  read query for server-side paging as `SELECT * FROM (<query>) AS _za_page LIMIT ? OFFSET ?`.
+  It fetches `limit + 1` rows internally and returns the `grid` map plus `.has_more`,
+  `.limit`, and `.offset`; options support `.params` and timeout settings.
 - `db_exec(handle, sql[, options])` runs DML/DDL on a `*sql.DB` or `*sql.Tx`, accepts
   `.params` and the usual timeout options, and returns `map(.rows_affected, .last_insert_id)`.
+- `db_export(handle, sql, path[, options])` streams a query result directly to a file as
+  `csv`, `json`, or `jsonl` (`.format`, `.params`, `.max_rows`, timeout options). It writes
+  a 0600 temporary file and atomically replaces the destination, returning
+  `map(.ok, .path, .format, .rows, .bytes, .truncated)`.
 - `auth::seal_text(plaintext, password[, iterations])` and `auth::open_text(envelope, password)`
   provide password-based PBKDF2-HMAC-SHA256 + AES-256-GCM authenticated text encryption for
   per-user encrypted configuration or credential stores. The default iteration count is 600000;
-  `seal_text` generates a fresh salt and nonce on every call.
+  `seal_text` generates a fresh salt and nonce on every call. Resource limits are 16 MiB of
+  plaintext and a corresponding Base64/JSON envelope limit of 22,373,740 bytes.
 
 ### 38.9 YAML and Configuration Operations
 
@@ -4872,9 +4890,10 @@ time_year, time_zone, time_zone_offset
 
 ## db
 
-**Functions (8):**
+**Functions (10):**
 
-db_begin, db_close, db_commit, db_exec, db_init, db_open, db_query, db_rollback
+db_begin, db_close, db_commit, db_exec, db_export, db_init, db_open, db_query, db_query_page,
+db_rollback
 
 ## error
 
@@ -9589,11 +9608,16 @@ are documented in H.4; read-only fields returned by `rt::get()` are in H.8.
 | `items` | array / kind-dependent | Choices for list/radio/checkbox_group/menu/dropdown/menubar, items for file/fuzzy selectors, frames for spinner, canvas rows, or palette colors for color_picker. |
 | `selected` | int ≥ 0 / `0` | Zero-based active index for lists, menus, dropdowns, tabs, radio groups, spinner frames, color picker palette, table rows, etc. Out-of-range values error where validated; renderers clamp. |
 | `placeholder` | string / `""` | Placeholder text for empty input/text_area. |
+| `syntax` | YAML string, map, or `nil` / none | For `text_area`: Micro-editor-compatible syntax definition. Supports ordered regex rules and `start`/`end` regions with nested `rules`; groups map to theme roles and optional top-level `roles` overrides. Invalid regex/structures fail `rt::set()`. |
 | `detail` | string / `""` | Right-aligned detail text for `status_bar`. |
 | `max_length` | int ≥ 0 / `0` | Input character limit; 0 means unlimited. |
 | `cursor` | int ≥ 0 / end of text | Input/text_area cursor position in runes; setting clamps to text length and clears selection. |
 | `masked` (alias `password`) | bool / `false` | Displays input characters as mask glyphs while preserving actual text/events. |
 | `activate_on_select` | bool / `false` | For `menu`: a single mouse click on an item emits `activate` immediately instead of waiting for a double-click. Keyboard activation is unchanged. |
+| `filterable` | bool / `false` | For `menu`: enables the type-to-filter query row. Non-filterable menus keep existing navigation/activation behavior. |
+| `filter_text` | string / `""` | Initial query for a filterable menu; setting it clamps `selected` to the first visible match. |
+| `filter_mode` | `prefix`/`contains`/`fuzzy` / `"prefix"` | Match mode for filterable menu queries. |
+| `filter_placeholder` | string / `""` | Placeholder shown in the filter row when `filter_text` is empty. |
 | `open` | bool / `false` | Whether dropdown/menubar popup is open. |
 | `scroll`, `scroll_x` | int ≥ 0 / `0` | Vertical and horizontal scroll offsets for scrollable widgets/inputs/tables/log views/markdown. Exact clamping is widget-specific. |
 | `follow` | bool / true for log_view | Whether `log_view` follows the end of its items; scrolling up clears follow, reaching bottom restores it. |
@@ -9810,7 +9834,17 @@ The remaining options are documented with their widgets in H.4:
   newline, Up/Down preserve display column across wrapped/wide text, Home/End
   are line-local, PageUp/PageDown scroll vertically, cursor stays visible via
   internal `scroll`/`scroll_x`. Ctrl-S emits `submit`; Escape emits `cancel`;
-  changes/cursor emit `change`/`cursor` with `row` and `col`.
+  changes/cursor emit `change`/`cursor` with `row` and `col`. Optional
+  `syntax` enables highlighting from a Micro-compatible YAML syntax definition
+  (YAML string or parsed map): ordered regex rules and `start`/`end` region
+  rules with nested `rules`; rule groups such as `statement`, `type`,
+  `constant.string`, `constant.number`, `constant.bool`, `comment`, `preproc`,
+  `symbol.operator` map to theme roles (`accent`, `success`, `warning`,
+  `muted`, etc.; override with a top-level `roles` map). Syntax regexes use
+  Go/RE2; invalid definitions are rejected by `rt::set()`. Highlight spans are
+  cached per line and recomputed only for changed lines. Read-only
+  `syntax_enabled`, `syntax_filetype`, and `syntax_rule_count` are exposed by
+  `rt::get()`.
 - **`status_bar`** (alias `status`) — One-line reverse-styled status area
   filled with the `status` role; `text` is left-aligned and `detail` is
   right-aligned. No interaction.
@@ -9842,7 +9876,15 @@ The remaining options are documented with their widgets in H.4:
   Home/End/Page navigation changes `selected`, Enter/Space activates and emits
   `activate`; pointer hover moves `selected` to enabled items, and clicking
   selects/activates (single-click activation with `activate_on_select: true`).
-  Draws selection glyph and optional checkmarks/shortcuts.
+  Draws selection glyph and optional checkmarks/shortcuts. Set
+  `filterable: true` to add a `> query` line at the top: printable typing edits
+  the query, Backspace/Ctrl-U edit or clear it, Escape clears a non-empty query
+  before closing, and navigation/activation operate on the filtered items.
+  `filter_text` sets the initial query, `filter_mode` is `prefix` (default),
+  `contains`, or `fuzzy`, and `filter_placeholder` is shown when empty. Filter
+  edits emit `change` with `query`, `text`, `value`, `selected`, and `count`;
+  `activate`/`select` values refer to filtered items. `filtered_count` reports
+  the visible match count via `rt::get`.
 - **`dropdown`** — One-line collapsed selector showing selected item and
   `arrow_down` glyph; `.open: true` expands items. Enter/Space/click opens or
   commits; arrows navigate; `open`, `select`, `activate`, and `close` events

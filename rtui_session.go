@@ -766,6 +766,9 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 	if err := w.applyOptions(opts, s.theme); err != nil {
 		return err
 	}
+	if rtuiMenuFilterable(w) {
+		rtuiMenuEnsureFilterSelection(w)
+	}
 	if _, ok := opts["effect"]; ok {
 		if w.effect != "" && w.effect != "none" && !s.rootReducedMotionLocked() {
 			w.effectActive = true
