@@ -5075,7 +5075,6 @@ def zs_start_streaming_export(fmt)
     @export_launch_path = path
     @export_launch_format = fmt
     @export_launch_max_rows = 1000000
-export_launch_on_nonfinite = "null"
     @export_launch_pane = export_target_pane
     @export_launch_session = ctx["session_idx"].as_int
     strict_nf = export_strict_nonfinite != 0 and rt::get(export_strict_nonfinite)["checked"] == true
@@ -10415,6 +10414,7 @@ export_launch_sql = ""
 export_launch_path = ""
 export_launch_format = ""
 export_launch_max_rows = 1000000
+export_launch_on_nonfinite = "null"
 cli_change_mode = false
 cli_change_done = false
 change_cli_mode = false
