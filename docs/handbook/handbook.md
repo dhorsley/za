@@ -2977,12 +2977,16 @@ For explicit connections and modern result handling:
   `ORDER BY` for stable ordering.
 - `db_begin(handle[, options])` starts an explicit transaction and returns a `*sql.Tx`.
   Optional `.isolation` accepts `default`, `read_uncommitted`, `read_committed`,
-  `repeatable_read`, or `serializable`. MySQL/MariaDB issue the corresponding
-  `SET TRANSACTION ISOLATION LEVEL` before beginning; SQLite accepts the option and uses its
-  native read-transaction snapshot semantics. Consistent multi-page snapshot reads require
-  an isolation level such as `repeatable_read` (and suitable server/storage-engine support);
-  the caller should treat failure to establish the transaction as a snapshot failure rather
-  than silently falling back to stateless paging.
+  `repeatable_read` (alias `snapshot`), or `serializable`. MySQL/MariaDB issue the
+  corresponding `SET TRANSACTION ISOLATION LEVEL` before beginning; SQLite accepts the
+  option and uses its native read-transaction snapshot semantics. Consistent multi-page
+  snapshot reads require an isolation level such as `repeatable_read` (and suitable
+  server/storage-engine support); the caller should treat failure to establish the
+  transaction as a snapshot failure rather than silently falling back to stateless paging.
+  An explicit transaction used for snapshot paging keeps its own configured isolation level
+  and remains open until commit or rollback. ZaSQL’s automatic snapshot-paging transaction
+  also remains open until the next query, tab/session switch, disconnect, lock, or disabling
+  Snapshot Paging, so long-lived snapshots can retain database read resources.
 - `db_exec(handle, sql[, options])` runs DML/DDL on a `*sql.DB` or `*sql.Tx`, accepts
   `.params` and the usual timeout options, and returns `map(.rows_affected, .last_insert_id)`.
 - `db_export(handle, sql, path[, options])` streams a query result directly to a file as

@@ -2949,15 +2949,20 @@ deterministic top-level <code>ORDER BY</code> for stable ordering.</li>
 transaction and returns a <code>*sql.Tx</code>. Optional
 <code>.isolation</code> accepts <code>default</code>,
 <code>read_uncommitted</code>, <code>read_committed</code>,
-<code>repeatable_read</code>, or <code>serializable</code>.
-MySQL/MariaDB issue the corresponding
+<code>repeatable_read</code> (alias <code>snapshot</code>), or
+<code>serializable</code>. MySQL/MariaDB issue the corresponding
 <code>SET TRANSACTION ISOLATION LEVEL</code> before beginning; SQLite
 accepts the option and uses its native read-transaction snapshot
 semantics. Consistent multi-page snapshot reads require an isolation
 level such as <code>repeatable_read</code> (and suitable
 server/storage-engine support); the caller should treat failure to
 establish the transaction as a snapshot failure rather than silently
-falling back to stateless paging.</li>
+falling back to stateless paging. An explicit transaction used for
+snapshot paging keeps its own configured isolation level and remains
+open until commit or rollback. ZaSQL’s automatic snapshot-paging
+transaction also remains open until the next query, tab/session switch,
+disconnect, lock, or disabling Snapshot Paging, so long-lived snapshots
+can retain database read resources.</li>
 <li><code>db_exec(handle, sql[, options])</code> runs DML/DDL on a
 <code>*sql.DB</code> or <code>*sql.Tx</code>, accepts
 <code>.params</code> and the usual timeout options, and returns

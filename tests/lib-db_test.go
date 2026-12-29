@@ -597,6 +597,74 @@ func TestDbExportSQLDialectLiteralsAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDbSnapshotConsistencyTwoConnections(t *testing.T) {
+	dir := t.TempDir()
+	dbpath := filepath.Join(dir, "snapshot.db")
+	h1, err := stdlib["db_open"]("", 0, nil, "sqlite", dbpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db1 := h1.(*sql.DB)
+	defer db1.Close()
+	h2, err := stdlib["db_open"]("", 0, nil, "sqlite", dbpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db2 := h2.(*sql.DB)
+	defer db2.Close()
+	db1.SetMaxOpenConns(1)
+	db2.SetMaxOpenConns(1)
+	if _, err := db1.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db1.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db1.Exec("create table items(id integer primary key, name text)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db1.Exec("insert into items(id,name) values(1,'one'),(2,'two')"); err != nil {
+		t.Fatal(err)
+	}
+	txVal, err := stdlib["db_begin"]("", 0, nil, db1, map[string]any{"isolation": "repeatable_read"})
+	if err != nil {
+		t.Fatalf("snapshot db_begin: %v", err)
+	}
+	tx := txVal.(*sql.Tx)
+	countOn := func(handle any) int64 {
+		t.Helper()
+		v, err := stdlib["db_query"]("", 0, nil, handle, "select count(*) from items", map[string]any{"format": "grid"})
+		if err != nil {
+			t.Fatalf("snapshot count: %v", err)
+		}
+		rows, _ := v.(map[string]any)["rows"].([]any)
+		if len(rows) != 1 {
+			t.Fatalf("snapshot count rows = %#v", rows)
+		}
+		row, _ := rows[0].([]any)
+		n, _ := row[0].(int64)
+		return n
+	}
+	if got := countOn(tx); got != 2 {
+		t.Fatalf("initial snapshot count = %d, want 2", got)
+	}
+	if _, err := db2.Exec("insert into items(id,name) values(3,'three')"); err != nil {
+		t.Fatalf("concurrent insert: %v", err)
+	}
+	if got := countOn(tx); got != 2 {
+		t.Fatalf("snapshot observed concurrent insert: count = %d, want 2", got)
+	}
+	if got := countOn(db2); got != 3 {
+		t.Fatalf("second connection count = %d, want 3", got)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("snapshot commit: %v", err)
+	}
+	if got := countOn(db1); got != 3 {
+		t.Fatalf("post-commit count = %d, want 3", got)
+	}
+}
+
 func TestDbBeginIsolationOptions(t *testing.T) {
 	cases := map[string]sql.IsolationLevel{
 		"":                 sql.LevelDefault,

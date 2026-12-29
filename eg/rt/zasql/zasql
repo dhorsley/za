@@ -1316,7 +1316,7 @@ def zs_layout_ui()
     rt::set(history_modal, map(.x zs_clamp_int((cols - hw) / 2 + 1, 1, cols), .y zs_clamp_int((rows - hh) / 2 + 1, 1, rows), .width hw, .height hh))
 
     ew = zs_clamp_int(cols - 4, 40, 62)
-    eh = zs_clamp_int(rows - 2, 12, 16)
+    eh = zs_clamp_int(rows - 2, 12, 17)
     rt::set(export_modal, map(.x zs_clamp_int((cols - ew) / 2 + 1, 1, cols), .y zs_clamp_int((rows - eh) / 2 + 1, 1, rows), .width ew, .height eh))
 
     rw = zs_clamp_int(cols - 4, 44, 82)
@@ -3095,6 +3095,9 @@ def zs_error_hint(msg)
     if strpos(lm, "no such function") >= 0
         return "Check the SQL function name and the selected connection engine."
     endif
+    if strpos(lm, "non-finite float") >= 0
+        return "This result contains NaN or Infinity. Uncheck strict SQL NaN/Inf rejection to export them as NULL, or use CSV/JSON export."
+    endif
     return ""
 end
 
@@ -4036,7 +4039,7 @@ def zs_export_tsv_text()
     return zs_export_tsv_generic(result_columns, result_rows, zs_result_visible_indices())
 end
 
-def zs_export_sql_generic(cols, types, rows, vis, engine)
+def zs_export_sql_generic_result(cols, types, rows, vis, engine, on_nonfinite)
     qcols = []
     for j = 0 to vis.len - 1
         qcols = qcols.append(zs_quote_ident_engine(engine, cols[vis[j]].as_string))
@@ -4050,16 +4053,36 @@ def zs_export_sql_generic(cols, types, rows, vis, engine)
         for j = 0 to vis.len - 1
             idx = vis[j]
             v = idx < vals.len ? vals[idx] : nil
+            if on_nonfinite == "error" and zs_is_nonfinite_numeric(v)
+                return map(.ok false, .text "", .error "non-finite float value (" + v.as_string + ") cannot be exported losslessly to SQL")
+            endif
             coltype = idx < types.len ? types[idx].as_string : ""
             literals = literals.append(zs_sql_literal_typed(v, engine, coltype))
         endfor
         out += "INSERT INTO " + table + " (" + col_list + ") VALUES (" + literals.join(", ") + ");\n"
     endfor
-    return out
+    return map(.ok true, .text out, .error "")
+end
+
+def zs_export_sql_generic(cols, types, rows, vis, engine)
+    res = zs_export_sql_generic_result(cols, types, rows, vis, engine, "null")
+    return res["text"]
 end
 
 def zs_export_sql_text()
     return zs_export_sql_generic(result_columns, result_types, result_rows, zs_result_visible_indices(), connected_engine)
+end
+
+def zs_is_nonfinite_numeric(v)
+    t = type(v)
+    if t != "float" and t != "number"
+        return false
+    endif
+    lnum = $lc zs_trim(v.as_string)
+    if lnum == "nan" or lnum == "inf" or lnum == "+inf" or lnum == "-inf" or lnum == "infinity" or lnum == "+infinity" or lnum == "-infinity"
+        return true
+    endif
+    return false
 end
 
 def zs_sql_literal_typed(v, engine, coltype)
@@ -4071,14 +4094,10 @@ def zs_sql_literal_typed(v, engine, coltype)
         return v ? "TRUE" : "FALSE"
     endif
     if t == "int" or t == "uint" or t == "float" or t == "number" or t == "int64" or t == "uint64"
-        numtxt = v.as_string
-        if t == "float" or t == "number"
-            lnum = $lc zs_trim(numtxt)
-            if lnum == "nan" or lnum == "inf" or lnum == "+inf" or lnum == "-inf" or lnum == "infinity" or lnum == "+infinity" or lnum == "-infinity"
-                return "NULL"
-            endif
+        if zs_is_nonfinite_numeric(v)
+            return "NULL"
         endif
-        return numtxt
+        return v.as_string
     endif
     s = v.as_string
     if zs_sql_is_binary_type(coltype)
@@ -5056,8 +5075,11 @@ def zs_start_streaming_export(fmt)
     @export_launch_path = path
     @export_launch_format = fmt
     @export_launch_max_rows = 1000000
+export_launch_on_nonfinite = "null"
     @export_launch_pane = export_target_pane
     @export_launch_session = ctx["session_idx"].as_int
+    strict_nf = export_strict_nonfinite != 0 and rt::get(export_strict_nonfinite)["checked"] == true
+    @export_launch_on_nonfinite = strict_nf ? "error" : "null"
     zs_hide_all_modals()
     @active_modal = ""
     if export_target_pane == "pane2" and pane2_visible and zs_pane2_valid_session()
@@ -5073,13 +5095,14 @@ def zs_start_streaming_export(fmt)
     zs_refresh_menu()
 end
 
-def zs_run_export_task(req_id, handle, sql, path, fmt, max_rows, out_table, out_quote, out_dialect)
+def zs_run_export_task(req_id, handle, sql, path, fmt, max_rows, out_table, out_quote, out_dialect, on_nonfinite)
     try
         opts = map(.format fmt, .max_rows max_rows)
         if fmt == "sql"
             opts["table"] = out_table
             opts["quote"] = out_quote
             opts["dialect"] = out_dialect
+            opts["on_nonfinite"] = on_nonfinite
         endif
         r = db::export(handle, sql, path, opts)
         try
@@ -5150,7 +5173,13 @@ def zs_do_export(fmt)
     else if fmt == "tsv"
         content = zs_export_tsv_generic(cols, rows, vis)
     else if fmt == "sql"
-        content = zs_export_sql_generic(cols, types, rows, vis, ctx["engine"].as_string)
+        strict_nf = export_strict_nonfinite != 0 and rt::get(export_strict_nonfinite)["checked"] == true
+        res = zs_export_sql_generic_result(cols, types, rows, vis, ctx["engine"].as_string, strict_nf ? "error" : "null")
+        if res["ok"] != true
+            rt::set(export_error, map(.text res["error"].as_string))
+            return
+        endif
+        content = res["text"].as_string
     else
         content = zs_export_json_generic(cols, rows, vis)
     endif
@@ -10535,6 +10564,7 @@ history_hint = 0
 export_modal = 0
 export_path_input = 0
 export_help = 0
+export_strict_nonfinite = 0
 export_error = 0
 export_csv_btn = 0
 export_json_btn = 0
@@ -10842,6 +10872,7 @@ try
     zs_add(export_modal, "label", map(.text "Output path", .height 1))
     export_path_input = zs_add(export_modal, "input", map(.height 1))
     export_help = zs_add(export_modal, "label", map(.text "", .height 2, .style_role "muted"))
+    export_strict_nonfinite = zs_add(export_modal, "checkbox", map(.text "SQL: reject NaN/Inf instead of NULL", .checked false, .height 1))
     export_error = zs_add(export_modal, "label", map(.text "", .height 1, .style_role "muted", .ellipsis true))
     export_buttons_box = zs_add(export_modal, "container", map(.layout "vertical", .height 2, .expand false, .spacing 0))
     export_buttons = zs_add(export_buttons_box, "container", map(.layout "horizontal", .height 1, .expand false, .spacing 1))
@@ -10955,7 +10986,8 @@ try
             if ehandle != nil
                 ekey = "export_" + ereq.as_string
                 equote = zs_is_mysql_engine(eengine) ? "`" : "\""
-                async query_tasks zs_run_export_task(ereq, ehandle, esql, epath, efmt, emax, "table_name", equote, eengine) ekey
+                eon = export_launch_on_nonfinite
+                async query_tasks zs_run_export_task(ereq, ehandle, esql, epath, efmt, emax, "table_name", equote, eengine, eon) ekey
             else
                 @export_running = false
                 zs_ws_status("Export cancelled: session handle unavailable.", zs_ws_detail())
