@@ -123,7 +123,7 @@ def zs_vault_lock_acquire()
         catch err
         endtry
     catch err
-        return map(.ok false, .handle nil, .error "could not create vault lock: " + err.as_string)
+        return map(.ok false, .handle nil, .error "could not create vault lock: " + zs_error_summary(err))
     endtry
     acquired = false
     for i = 0 to 39
@@ -243,7 +243,7 @@ def zs_write_vault_text(sealed)
         catch err
         endtry
     catch err
-        return map(.ok false, .error "could not prepare vault directory: " + err.as_string)
+        return map(.ok false, .error "could not prepare vault directory: " + zs_error_summary(err))
     endtry
     lock = zs_vault_lock_acquire()
     if lock["ok"] != true
@@ -559,7 +559,7 @@ def zs_apply_theme_by_name(name, persist)
         endif
     catch err
         apply_ok = false
-        apply_err = err.as_string
+        apply_err = zs_error_summary(err)
     endtry
     if not apply_ok
         msg = "Theme error: " + apply_err
@@ -634,6 +634,7 @@ def zs_parse_connections_plain(text)
     saved_history = []
     saved_favorites = []
     saved_tabs = map()
+    saved_schema_views = map()
     saved_snapshot = false
     saved_split_visible = false
     saved_split_vertical = false
@@ -673,6 +674,9 @@ def zs_parse_connections_plain(text)
         if key(ref prefs, "query_tabs_by_conn") and prefs["query_tabs_by_conn"] is map
             saved_tabs = zs_sanitize_tabs_by_conn(prefs["query_tabs_by_conn"])
         endif
+        if key(ref prefs, "schema_views_by_conn") and prefs["schema_views_by_conn"] is map
+            saved_schema_views = zs_sanitize_schema_views_by_conn(prefs["schema_views_by_conn"])
+        endif
         if key(ref prefs, "snapshot_paging")
             saved_snapshot = prefs["snapshot_paging"] == true
         endif
@@ -693,6 +697,7 @@ def zs_parse_connections_plain(text)
         .connections out, .theme theme, .query_limit qlimit,
         .query_history saved_history, .query_favorites saved_favorites,
         .query_tabs_by_conn saved_tabs,
+        .schema_views_by_conn saved_schema_views,
         .snapshot_paging saved_snapshot,
         .split_pane_visible saved_split_visible,
         .split_pane_vertical saved_split_vertical,
@@ -703,6 +708,7 @@ end
 def zs_save_connections(new_conns)
     try
         tabs_snapshot = zs_collect_tabs_by_conn()
+        schema_snapshot = zs_collect_schema_views_by_conn()
         payload = json_encode(map(
             .version 1,
             .connections new_conns,
@@ -712,6 +718,7 @@ def zs_save_connections(new_conns)
                 .query_history query_history,
                 .query_favorites query_favorites,
                 .query_tabs_by_conn tabs_snapshot,
+                .schema_views_by_conn schema_snapshot,
                 .snapshot_paging snapshot_paging,
                 .split_pane_visible pref_split_visible,
                 .split_pane_vertical pref_split_vertical,
@@ -722,6 +729,7 @@ def zs_save_connections(new_conns)
         res = zs_write_vault_text(sealed)
         if res["ok"] == true
             @query_tabs_by_conn = tabs_snapshot
+            @schema_views_by_conn = schema_snapshot
         endif
         return res
     catch err
@@ -1392,7 +1400,7 @@ def zs_attempt_vault_action()
             sealed = auth::seal_text(payload, pass)
         catch err
             seal_ok = false
-            seal_err = err.as_string
+            seal_err = zs_error_summary(err)
         endtry
         if not seal_ok
             zs_set_unlock_error("Encryption failed: " + seal_err)
@@ -1409,6 +1417,8 @@ def zs_attempt_vault_action()
         @query_limit = 500
         @query_history = []
         @query_favorites = []
+        @query_tabs_by_conn = map()
+        @schema_views_by_conn = map()
         @snapshot_paging = false
         @pref_split_visible = false
         @pref_split_vertical = false
@@ -1430,7 +1440,7 @@ def zs_attempt_vault_action()
         content = zs_read_text(vault_file)
     catch err
         read_ok = false
-        read_err = err.as_string
+        read_err = zs_error_summary(err)
     endtry
     if not read_ok
         zs_set_unlock_error("Cannot read vault: " + read_err)
@@ -1459,6 +1469,7 @@ def zs_attempt_vault_action()
     @query_history = parsed_vault["query_history"]
     @query_favorites = parsed_vault["query_favorites"]
     @query_tabs_by_conn = key(ref parsed_vault, "query_tabs_by_conn") ? parsed_vault["query_tabs_by_conn"] : map()
+    @schema_views_by_conn = key(ref parsed_vault, "schema_views_by_conn") ? parsed_vault["schema_views_by_conn"] : map()
     @snapshot_paging = key(ref parsed_vault, "snapshot_paging") and parsed_vault["snapshot_paging"] == true
     @pref_split_visible = key(ref parsed_vault, "split_pane_visible") and parsed_vault["split_pane_visible"] == true
     @pref_split_vertical = key(ref parsed_vault, "split_pane_vertical") and parsed_vault["split_pane_vertical"] == true
@@ -1720,7 +1731,7 @@ def zs_test_connection_from_editor()
         endif
     catch err
         ok = false
-        test_err = err.as_string
+        test_err = zs_error_summary(err)
     endtry
     if h != nil
         try
@@ -2033,6 +2044,7 @@ def zs_lock_app()
     @query_history = []
     @query_favorites = []
     @query_tabs_by_conn = map()
+    @schema_views_by_conn = map()
     @pane2_visible = false
     @pane2_session_idx = -1
     @pane2_bound_session = -1
@@ -2150,6 +2162,14 @@ def zs_rebuild_schema_tree()
     endif
     rt::set(schema_tree, map(.items items, .selected sel))
     zs_refresh_menu()
+end
+
+def zs_rebuild_schema_tree_preserve_selection()
+    prev = schema_selected_text
+    zs_rebuild_schema_tree()
+    if prev != "" and schema_selected_text == ""
+        @schema_selected_text = prev
+    endif
 end
 
 def zs_schema_col_info(cname, ctype, pk, notnull, dflt)
@@ -2302,7 +2322,7 @@ def zs_load_schema_view(sidx)
         @schema_selected_text = ""
     endif
     rt::set(schema_filter_input, map(.text schema_filter))
-    zs_rebuild_schema_tree()
+    zs_rebuild_schema_tree_preserve_selection()
 end
 
 def zs_switch_schema_view_to_pane(target_pane)
@@ -2332,8 +2352,6 @@ end
 
 def zs_load_schema()
     @schema_tables = []
-    @schema_selected_text = ""
-    @schema_expanded = map()
     @schema_loading = false
     @schema_status_override = ""
     @schema_cols_pending = []
@@ -2343,7 +2361,7 @@ def zs_load_schema()
     @pending_tpl_table = ""
     host = zs_schema_target_host()
     if host["handle"] == nil
-        zs_rebuild_schema_tree()
+        zs_rebuild_schema_tree_preserve_selection()
         return
     endif
     @schema_loading = true
@@ -2351,7 +2369,7 @@ def zs_load_schema()
     @schema_launch_req = schema_req_id
     @schema_launch_handle = host["handle"]
     @schema_launch_engine = host["engine"].as_string
-    zs_rebuild_schema_tree()
+    zs_rebuild_schema_tree_preserve_selection()
     zs_ws_status("Loading schema...", zs_ws_detail())
     zs_refresh_menu()
 end
@@ -2400,7 +2418,7 @@ def zs_handle_schema_cols_result(ev)
         t["columns_loaded"] = true
         t["columns_error"] = ""
     else
-        t["columns_error"] = ev["error"].as_string
+        t["columns_error"] = zs_error_summary(ev["error"].as_string)
     endif
     open_view = key(ref t, "open_viewer") and t["open_viewer"] == true
     t["open_viewer"] = false
@@ -2872,16 +2890,18 @@ def zs_start_tx_action(action)
         endif
         begin_ok = true
         begin_err = ""
+        begin_details = ""
         tx = nil
         try
             tx = db::begin(db_handle)
         catch err
             begin_ok = false
             begin_err = zs_format_error(err)
+            begin_details = zs_format_error_details(err)
         endtry
         if not begin_ok
             zs_ws_status("Begin failed: " + zs_error_summary(begin_err), zs_ws_detail())
-            zs_show_error("Transaction error", begin_err)
+            zs_show_error_details("Transaction error", begin_err, begin_details)
             zs_refresh_menu()
             return
         endif
@@ -4152,7 +4172,7 @@ def zs_copy_results(fmt, all_visible)
         rt::clipboard_set(content)
         zs_ws_status("Copied " + rows.len.as_string + " row(s) as " + $uc fmt + ".", zs_ws_detail())
     catch err
-        zs_ws_status("Clipboard copy failed: " + err.as_string, zs_ws_detail())
+        zs_ws_status("Clipboard copy failed: " + zs_error_summary(err), zs_ws_detail())
     endtry
 end
 
@@ -5384,6 +5404,102 @@ def zs_collect_tabs_by_conn()
         out[cid] = map(.active active, .tabs clean)
     endfor
     return out
+end
+
+def zs_sanitize_schema_view_entry(raw)
+    out = map(.selected "", .filter "", .expanded map())
+    if not (raw is map)
+        return out
+    endif
+    if key(ref raw, "selected") and raw["selected"] is string
+        sel = raw["selected"].as_string
+        if sel.len > 256
+            sel = zs_safe_slice(sel, 0, 256)
+        endif
+        out["selected"] = sel
+    endif
+    if key(ref raw, "filter") and raw["filter"] is string
+        flt = raw["filter"].as_string
+        if flt.len > 256
+            flt = zs_safe_slice(flt, 0, 256)
+        endif
+        out["filter"] = flt
+    endif
+    exp = map()
+    if key(ref raw, "expanded") and raw["expanded"] is map
+        raw_exp = raw["expanded"]
+        keys = raw_exp.keys
+        for i = 0 to keys.len - 1
+            if exp.len >= 200
+                break
+            endif
+            k = keys[i].as_string
+            klen = k.len
+            if klen > 256
+                klen = 256
+                k = zs_safe_slice(k, 0, 256)
+            endif
+            if raw_exp[keys[i]] is bool
+                exp[k] = raw_exp[keys[i]] == true
+            endif
+        endfor
+    endif
+    out["expanded"] = exp
+    return out
+end
+
+def zs_sanitize_schema_views_by_conn(raw)
+    out = map()
+    if not (raw is map)
+        return out
+    endif
+    keys = raw.keys
+    for i = 0 to keys.len - 1
+        if out.len >= 500
+            break
+        endif
+        cid = keys[i].as_string
+        if cid.len == 0 or cid.len > 256
+            continue
+        endif
+        out[cid] = zs_sanitize_schema_view_entry(raw[keys[i]])
+    endfor
+    return out
+end
+
+def zs_restore_schema_view_for_conn(cid)
+    if cid != "" and key(ref schema_views_by_conn, cid)
+        return zs_sanitize_schema_view_entry(schema_views_by_conn[cid])
+    endif
+    return map(.selected "", .filter "", .expanded map())
+end
+
+def zs_collect_schema_views_by_conn()
+    if app_mode == "workspace" and schema_view_session_idx >= 0 and schema_view_session_idx < workspace_sessions.len
+        zs_save_schema_view_to_session()
+    endif
+    out = map()
+    keys = schema_views_by_conn.keys
+    for i = 0 to keys.len - 1
+        cid = keys[i].as_string
+        out[cid] = zs_sanitize_schema_view_entry(schema_views_by_conn[keys[i]])
+    endfor
+    for si = 0 to workspace_sessions.len - 1
+        ses = workspace_sessions[si]
+        if not key(ref ses, "conn_id")
+            continue
+        endif
+        cid = ses["conn_id"].as_string
+        if cid == ""
+            continue
+        endif
+        out[cid] = zs_sanitize_schema_view_entry(map(
+            .selected key(ref ses, "schema_selected_text") ? ses["schema_selected_text"].as_string : "",
+            .filter key(ref ses, "schema_filter") ? ses["schema_filter"].as_string : "",
+            .expanded key(ref ses, "schema_expanded") ? ses["schema_expanded"] : map()
+        ))
+    endfor
+    return zs_sanitize_schema_views_by_conn(out)
 end
 
 def zs_append_tab_history(tab, sql)
@@ -6765,7 +6881,7 @@ def zs_open_completion_menu_safe()
         zs_open_completion_menu()
     catch err
         @completion_pending = false
-        zs_ws_status("Completion error: " + err.as_string, zs_ws_detail())
+        zs_ws_status("Completion error: " + zs_error_summary(err), zs_ws_detail())
     endtry
 end
 
@@ -6773,7 +6889,7 @@ def zs_apply_completion_safe(keyword)
     try
         zs_apply_completion(keyword)
     catch err
-        zs_ws_status("Completion error: " + err.as_string, zs_ws_detail())
+        zs_ws_status("Completion error: " + zs_error_summary(err), zs_ws_detail())
     endtry
 end
 
@@ -7227,6 +7343,7 @@ def zs_handle_context_event(ev)
     if zs_pane2_handle_index(w) >= 0
         @active_pane = 1
         @context_target_pane = "pane2"
+        @context_table_name = schema_selected_text
         items = [
             map(.label "Execute All", .command "run_all"),
             map(.label "Execute Selected", .command "run_selection"),
@@ -7235,6 +7352,11 @@ def zs_handle_context_event(ev)
             map(.label "Format SQL", .command "format_sql"),
             map(.label "Check SQL", .command "check_sql"),
             map(.label "Jump to Matching Bracket", .command "bracket_match"),
+            map(.label "SELECT template", .command "tpl_select"),
+            map(.label "INSERT template", .command "tpl_insert"),
+            map(.label "UPDATE template", .command "tpl_update"),
+            map(.label "CREATE TABLE template", .command "tpl_create"),
+            map(.label "EXPLAIN QUERY PLAN template", .command "tpl_explain"),
             map(.label "Clear Editor", .command "clear_editor_ctx")
         ]
         zs_open_context_menu(x, y, "Pane 2 Editor Actions", items, w)
@@ -8363,7 +8485,7 @@ def zs_toggle_pane_orientation()
     try
         rt::set(workspace_pane_splitter, map(.orientation orient, .ratios ratios))
     catch err
-        zs_ws_status("Could not change split orientation: " + err.as_string, zs_ws_detail())
+        zs_ws_status("Could not change split orientation: " + zs_error_summary(err), zs_ws_detail())
         @pref_split_vertical = not pref_split_vertical
         @pane_layout_vertical = pref_split_vertical
         return
@@ -8760,7 +8882,7 @@ def zs_pane2_copy_results(fmt, all_visible)
         rt::clipboard_set(content)
         zs_ws_status("Copied " + rows.len.as_string + " pane 2 row(s) as " + $uc fmt + ".", zs_ws_detail())
     catch err
-        zs_ws_status("Clipboard copy failed: " + err.as_string, zs_ws_detail())
+        zs_ws_status("Clipboard copy failed: " + zs_error_summary(err), zs_ws_detail())
     endtry
 end
 
@@ -9634,7 +9756,7 @@ def zs_load_session(idx)
     st = key(ref tab, "result") ? tab["result"] : zs_empty_result_state()
     zs_apply_result_state(st)
     rt::set(schema_filter_input, map(.text schema_filter))
-    zs_rebuild_schema_tree()
+    zs_rebuild_schema_tree_preserve_selection()
     zs_update_session_tabs_ui()
     zs_ws_update_header()
     if key(ref ses, "schema_dirty") and ses["schema_dirty"] == true
@@ -9878,6 +10000,7 @@ def zs_connect_selected()
         return
     endif
     restored_tabs = zs_restore_tabs_for_conn(cid)
+    restored_schema_view = zs_restore_schema_view_for_conn(cid)
     ses = map(
         .conn_id cid,
         .profile_index manager_selected,
@@ -9891,9 +10014,9 @@ def zs_connect_selected()
         .tabs restored_tabs["tabs"],
         .active_tab restored_tabs["active"],
         .schema_tables [],
-        .schema_expanded map(),
-        .schema_filter "",
-        .schema_selected_text ""
+        .schema_expanded restored_schema_view["expanded"],
+        .schema_filter restored_schema_view["filter"],
+        .schema_selected_text restored_schema_view["selected"]
     )
     @workspace_sessions = workspace_sessions.append(ses)
     new_idx = workspace_sessions.len - 1
@@ -10159,6 +10282,7 @@ query_limit = 500
 query_history = []
 query_favorites = []
 query_tabs_by_conn = map()
+schema_views_by_conn = map()
 query_tasks = map()
 query_launch_pending = false
 query_launch_req = 0
