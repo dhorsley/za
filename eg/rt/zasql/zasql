@@ -2704,9 +2704,14 @@ def zs_start_query_async_limit(sql, is_write, limit, is_load_more, params, row_m
         zs_close_snapshot_tx()
         if snapshot_paging and zs_is_pageable_query(sql) and tx_handle == nil and db_handle != nil
             try
-                @result_snapshot_tx = db::begin(db_handle)
+                @result_snapshot_tx = db::begin(db_handle, map(.isolation "repeatable_read"))
             catch err
                 @result_snapshot_tx = nil
+                zs_show_snapshot_error("Snapshot Paging Error", err)
+                rt::set(result_summary, map(.text "Snapshot error"))
+                zs_ws_status("Snapshot paging failed; see error window.", zs_ws_detail())
+                zs_refresh_menu()
+                return
             endtry
         endif
     endif
@@ -2764,6 +2769,12 @@ def zs_load_more_results()
     endif
     if last_read_sql == "" or not result_truncated
         zs_ws_status("No more result rows available.", zs_ws_detail())
+        return
+    endif
+    if snapshot_paging and last_read_paged and tx_handle == nil and result_snapshot_tx == nil
+        msg = "Snapshot Paging is enabled, but no snapshot transaction is active for this result.\n\nRe-run the query with Snapshot Paging enabled, disable Snapshot Paging, or use an explicit transaction."
+        zs_ws_status("Snapshot paging unavailable; re-run the query or use an explicit transaction.", zs_ws_detail())
+        zs_open_viewer("Snapshot Paging Error", msg.split("\n"), msg)
         return
     endif
     if last_read_paged
@@ -3218,6 +3229,16 @@ end
 
 def zs_show_error(title, err)
     zs_show_error_details(title, err, "")
+end
+
+def zs_show_snapshot_error(title, err)
+    user = "Could not establish a repeatable-read snapshot transaction.\n\n" + zs_format_error(err) + "\n\nSnapshot Paging is enabled. Disable Query -> Snapshot Paging to run without a snapshot, or resolve the transaction error."
+    details = zs_format_error_details(err)
+    detail_lines = []
+    if zs_trim(details) != ""
+        detail_lines = ("Technical details\n\n" + zs_trim(details)).split("\n")
+    endif
+    zs_open_viewer_with_details(title, user.split("\n"), user, detail_lines)
 end
 
 def zs_open_viewer_with_details(title, lines, copy_text, detail_lines)
@@ -4050,24 +4071,24 @@ def zs_sql_literal_typed(v, engine, coltype)
         return v ? "TRUE" : "FALSE"
     endif
     if t == "int" or t == "uint" or t == "float" or t == "number" or t == "int64" or t == "uint64"
-        return v.as_string
+        numtxt = v.as_string
+        if t == "float" or t == "number"
+            lnum = $lc zs_trim(numtxt)
+            if lnum == "nan" or lnum == "inf" or lnum == "+inf" or lnum == "-inf" or lnum == "infinity" or lnum == "+infinity" or lnum == "-infinity"
+                return "NULL"
+            endif
+        endif
+        return numtxt
     endif
     s = v.as_string
     if zs_sql_is_binary_type(coltype)
         return "X'" + $uc hex_encode(s) + "'"
     endif
     if zs_is_mysql_engine(engine)
-        if s ~ "[\x00-\x08\x0B\x0C\x0E-\x19\x1B-\x1F]"
+        if strpos(s, "\\") >= 0 or s ~ "[\x00-\x1F\x7F]"
             return "CONVERT(X'" + $uc hex_encode(s) + "' USING utf8mb4)"
         endif
-        escaped = s.replace("\\", "\\\\").replace("'", "''")
-        escaped = escaped.replace(byte(0).as_string, "\\0")
-        escaped = escaped.replace(byte(8).as_string, "\\b")
-        escaped = escaped.replace(byte(9).as_string, "\\t")
-        escaped = escaped.replace("\n", "\\n")
-        escaped = escaped.replace("\r", "\\r")
-        escaped = escaped.replace(byte(26).as_string, "\\Z")
-        return "'" + escaped + "'"
+        return "'" + s.replace("'", "''") + "'"
     endif
     if strpos(s, byte(0).as_string) >= 0
         return "CAST(X'" + $uc hex_encode(s) + "' AS TEXT)"
@@ -4290,13 +4311,18 @@ def zs_row_parse_simple_select(sql)
         return map(.ok false, .table "", .columns [], .error "Edit/Delete Row does not support subqueries in FROM.")
     endif
     table_name = zs_unquote_sql_ident(ft["text"].as_string)
+    schema_name = ""
     idx += 1
     if idx + 1 < toks.len and toks[idx]["type"].as_string == "punct" and toks[idx]["text"].as_string == "."
         t2 = toks[idx + 1]
         if t2["type"].as_string == "word" or t2["type"].as_string == "quoted_ident"
+            schema_name = table_name
             table_name = zs_unquote_sql_ident(t2["text"].as_string)
             idx += 2
         endif
+    endif
+    if schema_name != ""
+        return map(.ok false, .table "", .columns [], .error "Row editing is disabled for schema-qualified tables (" + schema_name + "." + table_name + "). Connect directly to that database/schema or use an unqualified table name.")
     endif
     clause_terms = ["WHERE", "ORDER", "LIMIT", "OFFSET"]
     forbidden = ["JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL", "UNION", "INTERSECT", "EXCEPT", "GROUP", "HAVING", "DISTINCT", "WINDOW"]
@@ -9181,9 +9207,13 @@ def zs_pane2_start_async(sql, is_write, limit, is_load_more, offset, paged, para
         zs_pane2_close_snapshot_tx()
         if snapshot_paging and zs_is_pageable_query(sql) and txh == nil and dbh != nil
             try
-                @pane2_snapshot_tx = db::begin(dbh)
+                @pane2_snapshot_tx = db::begin(dbh, map(.isolation "repeatable_read"))
             catch err
                 @pane2_snapshot_tx = nil
+                zs_show_snapshot_error("Pane 2 Snapshot Paging Error", err)
+                rt::set(pane2_summary, map(.text "Snapshot error"))
+                zs_ws_status("Pane 2 snapshot paging failed; see error window.", zs_ws_detail())
+                return
             endtry
         endif
     endif
@@ -9353,6 +9383,16 @@ def zs_pane2_load_more()
     if not (key(ref st, "truncated") and st["truncated"] == true) or not key(ref st, "last_read_sql") or st["last_read_sql"].as_string == ""
         zs_ws_status("Pane 2: no more result rows available.", zs_ws_detail())
         return
+    endif
+    if snapshot_paging and key(ref st, "last_read_paged") and st["last_read_paged"] == true
+        txh_guard = key(ref ses, "tx_handle") ? ses["tx_handle"] : nil
+        if txh_guard == nil and pane2_snapshot_tx == nil
+            msg = "Snapshot Paging is enabled, but no snapshot transaction is active for this pane 2 result.\n\nRe-run the query with Snapshot Paging enabled, disable Snapshot Paging, or use an explicit transaction."
+            rt::set(pane2_summary, map(.text "Snapshot unavailable"))
+            zs_ws_status("Pane 2 snapshot paging unavailable; re-run the query or use an explicit transaction.", zs_ws_detail())
+            zs_open_viewer("Pane 2 Snapshot Paging Error", msg.split("\n"), msg)
+            return
+        endif
     endif
     q = st["last_read_sql"].as_string
     if key(ref st, "last_read_paged") and st["last_read_paged"] == true

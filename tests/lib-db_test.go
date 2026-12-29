@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -566,8 +567,11 @@ func TestDbExportSQLDialectLiteralsAndRoundTrip(t *testing.T) {
 		t.Fatalf("roundtrip mismatch: orig=(%s,%s) new=(%s,%s)", origTxtHex, origBinHex, newTxtHex, newBinHex)
 	}
 	// Dialect-specific literal encoder tests.
-	if got := dbExportSQLLiteral("a\\b'c\nd\x00e", "mysql"); got != "'a\\\\b''c\\nd\\0e'" {
-		t.Fatalf("mysql string literal = %q", got)
+	if got := dbExportSQLLiteral("a\\b'c\nd\x00e", "mysql"); got != "CONVERT(X'615C6227630A640065' USING utf8mb4)" {
+		t.Fatalf("mysql backslash/control string literal = %q", got)
+	}
+	if got := dbExportSQLLiteral("O'Brien", "mysql"); got != "'O''Brien'" {
+		t.Fatalf("mysql quote literal = %q", got)
 	}
 	if got := dbExportSQLLiteral("bad\x01ctl", "mysql"); got != "CONVERT(X'6261640163746C' USING utf8mb4)" {
 		t.Fatalf("mysql control literal = %q", got)
@@ -580,5 +584,55 @@ func TestDbExportSQLDialectLiteralsAndRoundTrip(t *testing.T) {
 	}
 	if _, err := stdlib["db_export"]("", 0, nil, dbh, "select 1", sqlPath, map[string]any{"format": "sql", "dialect": "oracle"}); err == nil {
 		t.Fatal("db_export accepted invalid dialect")
+	}
+	if _, err := stdlib["db_export"]("", 0, nil, dbh, "select 1", sqlPath, map[string]any{"format": "sql", "on_nonfinite": "invalid"}); err == nil || !strings.Contains(err.Error(), "on_nonfinite") {
+		t.Fatalf("db_export invalid on_nonfinite error = %v", err)
+	}
+	// Non-finite floats are documented as NULL by default and can be rejected.
+	if got, err := dbExportSQLLiteralWithPolicy(math.NaN(), "sqlite", "null"); err != nil || got != "NULL" {
+		t.Fatalf("non-finite null policy = %q, %v", got, err)
+	}
+	if _, err := dbExportSQLLiteralWithPolicy(math.Inf(1), "sqlite", "error"); err == nil {
+		t.Fatal("non-finite error policy accepted Inf")
+	}
+}
+
+func TestDbBeginIsolationOptions(t *testing.T) {
+	cases := map[string]sql.IsolationLevel{
+		"":                 sql.LevelDefault,
+		"default":          sql.LevelDefault,
+		"read_uncommitted": sql.LevelReadUncommitted,
+		"read_committed":   sql.LevelReadCommitted,
+		"repeatable_read":  sql.LevelRepeatableRead,
+		"serializable":     sql.LevelSerializable,
+	}
+	for name, want := range cases {
+		got, err := dbIsolationLevel(name)
+		if err != nil || got != want {
+			t.Fatalf("dbIsolationLevel(%q) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if _, err := dbIsolationLevel("bogus"); err == nil {
+		t.Fatal("dbIsolationLevel accepted bogus level")
+	}
+	dir := t.TempDir()
+	h, err := stdlib["db_open"]("", 0, nil, "sqlite", filepath.Join(dir, "iso.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbh := h.(*sql.DB)
+	defer dbh.Close()
+	txVal, err := stdlib["db_begin"]("", 0, nil, dbh, map[string]any{"isolation": "repeatable_read"})
+	if err != nil {
+		t.Fatalf("db_begin repeatable_read: %v", err)
+	}
+	if err := txVal.(*sql.Tx).Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdlib["db_begin"]("", 0, nil, dbh, map[string]any{"isolation": 123}); err == nil {
+		t.Fatal("db_begin accepted non-string isolation")
+	}
+	if _, err := stdlib["db_begin"]("", 0, nil, dbh, map[string]any{"isolation": "bogus"}); err == nil {
+		t.Fatal("db_begin accepted bogus isolation")
 	}
 }

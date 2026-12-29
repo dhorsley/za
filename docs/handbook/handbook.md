@@ -2975,16 +2975,27 @@ For explicit connections and modern result handling:
   options support `.params` and timeout settings. Paging is stateless rather than a
   snapshot: use an explicit transaction for consistent pages and a deterministic top-level
   `ORDER BY` for stable ordering.
+- `db_begin(handle[, options])` starts an explicit transaction and returns a `*sql.Tx`.
+  Optional `.isolation` accepts `default`, `read_uncommitted`, `read_committed`,
+  `repeatable_read`, or `serializable`. MySQL/MariaDB issue the corresponding
+  `SET TRANSACTION ISOLATION LEVEL` before beginning; SQLite accepts the option and uses its
+  native read-transaction snapshot semantics. Consistent multi-page snapshot reads require
+  an isolation level such as `repeatable_read` (and suitable server/storage-engine support);
+  the caller should treat failure to establish the transaction as a snapshot failure rather
+  than silently falling back to stateless paging.
 - `db_exec(handle, sql[, options])` runs DML/DDL on a `*sql.DB` or `*sql.Tx`, accepts
   `.params` and the usual timeout options, and returns `map(.rows_affected, .last_insert_id)`.
 - `db_export(handle, sql, path[, options])` streams a query result directly to a file as
   `csv`, `tsv`, `json`, `jsonl`, or `sql` (`.format`, `.params`, `.max_rows`, timeout
-  options; `sql` accepts `.table`, `.quote`, and `.dialect` (`sqlite`/`mysql`/`mariadb`)).
-  SQL literals are dialect-aware: binary/`[]byte` values use hex literals, SQLite handles
-  embedded NUL text via `CAST(X'…' AS TEXT)`, and MySQL/MariaDB escape backslashes and
-  control characters or fall back to hex conversion. It writes a 0600 temporary file and
-  atomically replaces the destination, returning
-  `map(.ok, .path, .format, .rows, .bytes, .truncated)`.
+  options; `sql` accepts `.table`, `.quote`, `.dialect` (`sqlite`/`mysql`/`mariadb`), and
+  `.on_nonfinite` (`null` default or `error`)). SQL literals are dialect-aware:
+  binary/`[]byte` values use hex literals, SQLite handles embedded NUL text via
+  `CAST(X'…' AS TEXT)`, and MySQL/MariaDB encode strings containing backslashes or control
+  bytes as `CONVERT(X'…' USING utf8mb4)` so quotes and control characters do not depend on
+  the session's `NO_BACKSLASH_ESCAPES` SQL mode. In SQL exports, non-finite floating-point
+  values (`NaN`/`Inf`) are converted to SQL `NULL` by default; set `.on_nonfinite "error"`
+  to reject them for lossless export. It writes a 0600 temporary file and atomically
+  replaces the destination, returning `map(.ok, .path, .format, .rows, .bytes, .truncated)`.
 - `auth::seal_text(plaintext, password[, iterations])` and `auth::open_text(envelope, password)`
   provide password-based PBKDF2-HMAC-SHA256 + AES-256-GCM authenticated text encryption for
   per-user encrypted configuration or credential stores. The default iteration count is 600000;

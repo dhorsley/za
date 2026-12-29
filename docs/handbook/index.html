@@ -2945,6 +2945,19 @@ the <code>grid</code> map plus <code>.has_more</code>,
 <code>.params</code> and timeout settings. Paging is stateless rather
 than a snapshot: use an explicit transaction for consistent pages and a
 deterministic top-level <code>ORDER BY</code> for stable ordering.</li>
+<li><code>db_begin(handle[, options])</code> starts an explicit
+transaction and returns a <code>*sql.Tx</code>. Optional
+<code>.isolation</code> accepts <code>default</code>,
+<code>read_uncommitted</code>, <code>read_committed</code>,
+<code>repeatable_read</code>, or <code>serializable</code>.
+MySQL/MariaDB issue the corresponding
+<code>SET TRANSACTION ISOLATION LEVEL</code> before beginning; SQLite
+accepts the option and uses its native read-transaction snapshot
+semantics. Consistent multi-page snapshot reads require an isolation
+level such as <code>repeatable_read</code> (and suitable
+server/storage-engine support); the caller should treat failure to
+establish the transaction as a snapshot failure rather than silently
+falling back to stateless paging.</li>
 <li><code>db_exec(handle, sql[, options])</code> runs DML/DDL on a
 <code>*sql.DB</code> or <code>*sql.Tx</code>, accepts
 <code>.params</code> and the usual timeout options, and returns
@@ -2954,13 +2967,21 @@ result directly to a file as <code>csv</code>, <code>tsv</code>,
 <code>json</code>, <code>jsonl</code>, or <code>sql</code>
 (<code>.format</code>, <code>.params</code>, <code>.max_rows</code>,
 timeout options; <code>sql</code> accepts <code>.table</code>,
-<code>.quote</code>, and <code>.dialect</code>
-(<code>sqlite</code>/<code>mysql</code>/<code>mariadb</code>)). SQL
-literals are dialect-aware: binary/<code>[]byte</code> values use hex
-literals, SQLite handles embedded NUL text via
-<code>CAST(X'…' AS TEXT)</code>, and MySQL/MariaDB escape backslashes
-and control characters or fall back to hex conversion. It writes a 0600
-temporary file and atomically replaces the destination, returning
+<code>.quote</code>, <code>.dialect</code>
+(<code>sqlite</code>/<code>mysql</code>/<code>mariadb</code>), and
+<code>.on_nonfinite</code> (<code>null</code> default or
+<code>error</code>)). SQL literals are dialect-aware:
+binary/<code>[]byte</code> values use hex literals, SQLite handles
+embedded NUL text via <code>CAST(X'…' AS TEXT)</code>, and MySQL/MariaDB
+encode strings containing backslashes or control bytes as
+<code>CONVERT(X'…' USING utf8mb4)</code> so quotes and control
+characters do not depend on the session’s
+<code>NO_BACKSLASH_ESCAPES</code> SQL mode. In SQL exports, non-finite
+floating-point values (<code>NaN</code>/<code>Inf</code>) are converted
+to SQL <code>NULL</code> by default; set
+<code>.on_nonfinite "error"</code> to reject them for lossless export.
+It writes a 0600 temporary file and atomically replaces the destination,
+returning
 <code>map(.ok, .path, .format, .rows, .bytes, .truncated)</code>.</li>
 <li><code>auth::seal_text(plaintext, password[, iterations])</code> and
 <code>auth::open_text(envelope, password)</code> provide password-based

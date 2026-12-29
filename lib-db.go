@@ -176,12 +176,31 @@ func buildDbLib() {
 		return nil, nil
 	}
 
-	slhelp["db_begin"] = LibHelp{in: "db_handle", out: "*sql.Tx", action: "Begins an explicit transaction on a *sql.DB handle. Use the returned *sql.Tx with db_query, db_commit, or db_rollback."}
+	slhelp["db_begin"] = LibHelp{in: "db_handle[,options]", out: "*sql.Tx", action: "Begins an explicit transaction on a *sql.DB handle. Optional options map supports .isolation: default, read_uncommitted, read_committed, repeatable_read, or serializable (passed through BeginTx; MySQL/MariaDB issue SET TRANSACTION ISOLATION LEVEL, SQLite uses its native read transaction semantics). Use the returned *sql.Tx with db_query, db_commit, or db_rollback."}
 	stdlib["db_begin"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("db_begin", args, 1, "1", "*sql.DB"); !ok {
+		if ok, err := expect_args("db_begin", args, 2,
+			"2", "*sql.DB", "map",
+			"1", "*sql.DB"); !ok {
 			return nil, err
 		}
-		tx, err := args[0].(*sql.DB).Begin()
+		level := sql.LevelDefault
+		if len(args) == 2 {
+			opts, err := dbOptionsMap(args[1])
+			if err != nil {
+				return nil, err
+			}
+			if raw, exists := opts["isolation"]; exists {
+				s, ok := raw.(string)
+				if !ok {
+					return nil, errors.New("db_begin: isolation must be a string")
+				}
+				level, err = dbIsolationLevel(s)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		tx, err := args[0].(*sql.DB).BeginTx(context.Background(), &sql.TxOptions{Isolation: level})
 		if err != nil {
 			return nil, fmt.Errorf("failed to begin transaction: %v", err)
 		}
@@ -599,7 +618,7 @@ func buildDbLib() {
 		}
 		return out, nil
 	}
-	slhelp["db_export"] = LibHelp{in: "handle,sql,path[,options]", out: "map", action: `Streams a query result directly to a file inside an async-safe context. Options: map(.format "csv|tsv|json|jsonl|sql", .params [values], .max_rows 1000000, .table "table_name", .quote (double-quote or backtick), .dialect "sqlite|mysql|mariadb", .timeout 30000). Writes a temporary file and atomically replaces path. Returns map(.ok, .path, .format, .rows, .bytes, .truncated).`}
+	slhelp["db_export"] = LibHelp{in: "handle,sql,path[,options]", out: "map", action: `Streams a query result directly to a file inside an async-safe context. Options: map(.format "csv|tsv|json|jsonl|sql", .params [values], .max_rows 1000000, .table "table_name", .quote (double-quote or backtick), .dialect "sqlite|mysql|mariadb", .on_nonfinite "null|error" (SQL export: default null converts NaN/Inf to NULL; error aborts), .timeout 30000). Writes a temporary file and atomically replaces path. Returns map(.ok, .path, .format, .rows, .bytes, .truncated).`}
 	stdlib["db_export"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
 		if ok, err := expect_args("db_export", args, 4,
 			"4", "*sql.DB", "string", "string", "map",
@@ -628,6 +647,7 @@ func buildDbLib() {
 		outTable := "table_name"
 		identQuote := "\""
 		dialect := "sqlite"
+		onNonfinite := "null"
 		timeoutMs, _ := getTimeoutMs(timeoutDbQuery)
 		var params []any
 		if len(args) == 4 && args[3] != nil {
@@ -654,6 +674,17 @@ func buildDbLib() {
 					return nil, errors.New("db_export: quote must be \" or `")
 				}
 				identQuote = s
+			}
+			if raw, exists := opts["on_nonfinite"]; exists {
+				s, ok := raw.(string)
+				if !ok {
+					return nil, errors.New("db_export: on_nonfinite must be \"null\" or \"error\"")
+				}
+				s = strings.ToLower(strings.TrimSpace(s))
+				if s != "null" && s != "error" {
+					return nil, errors.New("db_export: on_nonfinite must be \"null\" or \"error\"")
+				}
+				onNonfinite = s
 			}
 			if raw, exists := opts["dialect"]; exists {
 				s, ok := raw.(string)
@@ -851,7 +882,11 @@ func buildDbLib() {
 							return nil, err
 						}
 					}
-					if _, err := bw.WriteString(dbExportSQLLiteral(v, dialect)); err != nil {
+					lit, litErr := dbExportSQLLiteralWithPolicy(v, dialect, onNonfinite)
+					if litErr != nil {
+						return nil, fmt.Errorf("db_export: %v", litErr)
+					}
+					if _, err := bw.WriteString(lit); err != nil {
 						return nil, err
 					}
 				}
@@ -1076,15 +1111,15 @@ func dbExportQuoteSQLiteString(s string) string {
 }
 
 func dbExportQuoteMySQLString(s string) string {
-	hasOtherControl := false
+	useHex := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c < 0x20 && c != 0 && c != '\b' && c != '\t' && c != '\n' && c != '\r' && c != 0x1a {
-			hasOtherControl = true
+		if c == '\\' || c < 0x20 || c == 0x7f {
+			useHex = true
 			break
 		}
 	}
-	if hasOtherControl {
+	if useHex {
 		return "CONVERT(X'" + dbExportHexBytes([]byte(s)) + "' USING utf8mb4)"
 	}
 	var sb strings.Builder
@@ -1117,35 +1152,43 @@ func dbExportQuoteMySQLString(s string) string {
 	return sb.String()
 }
 
-func dbExportSQLLiteral(v any, dialect string) string {
+func dbExportSQLLiteralWithPolicy(v any, dialect string, onNonfinite string) (string, error) {
 	switch x := v.(type) {
 	case nil:
-		return "NULL"
+		return "NULL", nil
 	case bool:
 		if x {
-			return "TRUE"
+			return "TRUE", nil
 		}
-		return "FALSE"
+		return "FALSE", nil
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
-		return fmt.Sprint(x)
+		return fmt.Sprint(x), nil
 	case float32, float64:
 		f, _ := strconv.ParseFloat(fmt.Sprint(x), 64)
 		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return "NULL"
+			if onNonfinite == "error" {
+				return "", fmt.Errorf("non-finite float value (%v) cannot be exported losslessly to SQL; use .on_nonfinite \"null\" or a non-SQL format", x)
+			}
+			return "NULL", nil
 		}
-		return fmt.Sprint(x)
+		return fmt.Sprint(x), nil
 	case []byte:
-		return "X'" + dbExportHexBytes(x) + "'"
+		return "X'" + dbExportHexBytes(x) + "'", nil
 	case time.Time:
-		return dbExportSQLLiteral(x.Format(time.RFC3339Nano), dialect)
+		return dbExportSQLLiteralWithPolicy(x.Format(time.RFC3339Nano), dialect, onNonfinite)
 	case string:
 		if dialect == "mysql" {
-			return dbExportQuoteMySQLString(x)
+			return dbExportQuoteMySQLString(x), nil
 		}
-		return dbExportQuoteSQLiteString(x)
+		return dbExportQuoteSQLiteString(x), nil
 	default:
-		return dbExportSQLLiteral(fmt.Sprint(x), dialect)
+		return dbExportSQLLiteralWithPolicy(fmt.Sprint(x), dialect, onNonfinite)
 	}
+}
+
+func dbExportSQLLiteral(v any, dialect string) string {
+	lit, _ := dbExportSQLLiteralWithPolicy(v, dialect, "null")
+	return lit
 }
 
 func dbMySQLConfig(opts map[string]any) (*mysql.Config, error) {
@@ -1265,6 +1308,23 @@ func sqliteReadOnlyDSN(dsn string) (string, error) {
 	q.Set("mode", "ro")
 	u.RawQuery = q.Encode()
 	return u.String(), nil
+}
+
+func dbIsolationLevel(name string) (sql.IsolationLevel, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "default":
+		return sql.LevelDefault, nil
+	case "read_uncommitted":
+		return sql.LevelReadUncommitted, nil
+	case "read_committed":
+		return sql.LevelReadCommitted, nil
+	case "repeatable_read", "snapshot":
+		return sql.LevelRepeatableRead, nil
+	case "serializable":
+		return sql.LevelSerializable, nil
+	default:
+		return sql.LevelDefault, fmt.Errorf("db_begin: unsupported isolation %q (use default, read_uncommitted, read_committed, repeatable_read, or serializable)", name)
+	}
 }
 
 func dbOptionString(opts map[string]any, key string) (string, bool) {
