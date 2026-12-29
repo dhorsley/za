@@ -9005,12 +9005,15 @@ Why those handlers work:
 
 - `input` is a single-line editor. Printable keys and bracketed paste insert
   text; Left/Right/Home/End move by grapheme cluster; Shift+arrows select;
-  Ctrl-A selects all; Ctrl-Z/Ctrl-Y undo/redo; Ctrl-C/Ctrl-X/Ctrl-V copy, cut,
-  and paste through the RTUI clipboard; Backspace/Delete remove selections or
-  adjacent clusters. Enter emits `submit` with `value`/`text`, while every
-  edit emits `change` with `value`, `text`, and `cursor`. `max_length` limits
-  length; `masked: true` hides display without hiding event values, and
-  disables clipboard copy/cut for the masked input.
+  Ctrl-A/Ctrl-E move to line start/end; Ctrl-U/Ctrl-K delete to line
+  start/end; Alt-Left/Alt-Right and Ctrl-Left/Ctrl-Right move by word
+  (Shift extends selection); Alt-A selects all; Ctrl-Z/Ctrl-Y undo/redo;
+  Ctrl-C/Ctrl-X/Ctrl-V copy, cut, and paste through the RTUI clipboard;
+  Backspace/Delete remove selections or adjacent clusters. Enter emits
+  `submit` with `value`/`text`, while every edit emits `change` with
+  `value`, `text`, and `cursor`. `max_length` limits length; `masked: true`
+  hides display without hiding event values, and disables clipboard copy/cut
+  for the masked input.
 - `checkbox` toggles on Enter, Space, or click. With `tristate: true`, it
   cycles unchecked → checked → mixed (`indeterminate: true`); `change` events
   include `checked`, `indeterminate`, `state`, and `value`.
@@ -9019,7 +9022,9 @@ Why those handlers work:
   left and optional `detail` on the right.
 - `text_area` adds multiline editing: Enter inserts a newline, Ctrl-S emits
   `submit`, Escape emits `cancel`, and Up/Down preserve display columns across
-  lines and wide glyphs. It scrolls internally with `scroll`/`scroll_x`.
+  lines and wide glyphs. The same readline-style `Ctrl-A/E/U/K`, `Alt-A`, and
+  word-movement bindings apply, with line operations scoped to the current
+  line. It scrolls internally with `scroll`/`scroll_x`.
 - `rt::append(handle, value)` appends text to `input`/`text_area`, rows to a
   table, items to list-like widgets, or lines to a log view.
 
@@ -9982,11 +9987,14 @@ The remaining options are documented with their widgets in H.4:
 - **`file_selector`** (alias `file_picker`) — Directory browser using `path`.
   On creation/path change it lists `..`, directories (with trailing `/`), and
   files. Up/Down/Home/End/PageUp/PageDown, mouse wheel, and clicking select
-  rows; Enter or double-click on directory navigates (emits `navigate` with
-  updated `path`), on file emits `activate` with full path; typed characters
-  jump to matching entries. When `draggable: true`, rows expose full file path
-  as drag payload.
-  `scroll` maintains visible selection when list exceeds height.
+  rows; Enter or single-click on a directory/`..` navigates (emits `navigate`
+  with updated `path`), single-click on a file selects it, and double-click or
+  Enter on a file emits `activate` with full path; typed characters jump to
+  matching entries. A duplicate-click guard prevents a double-click on a
+  directory from immediately activating an item in the newly opened directory.
+  When `draggable: true`, rows expose full file path as drag payload.
+  `scroll` maintains the viewport independently of selection, so mouse clicks
+  do not shift the list under the pointer.
 - **`fuzzy_selector`** (alias `fuzzy`) — Editable filter list: shows query line
   with `> ` prompt and filtered `items` below. Typing/Backspace/Ctrl-U/Escape
   edit the query and emit `change` with `query`/`count`; Up/Down/Page keys

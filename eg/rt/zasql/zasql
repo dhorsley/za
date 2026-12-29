@@ -3318,6 +3318,7 @@ def zs_help_lines()
         "  Alt+J / Alt+K           format SQL / lightweight SQL diagnostics",
         "  Alt+S / Alt+E / Alt+R   focus Schema / Editor / Results (F9 cycles; Shift-F9 reverse)",
         "  Ctrl-F                  focus results filter box",
+        "  Edit boxes              Ctrl-A/E line start/end, Ctrl-U/K delete, Alt-A select all, Alt/Ctrl+Left/Right word",
         "  Schema tree             navigation is query-free; columns load lazily on expand/use",
         "  Schema right-click      Preview, Insert Row, SELECT/index/column/FK templates, metadata",
         "  Result right-click      Columns, Edit/Delete Row (pane 1), TSV/CSV/SQL copy, export",

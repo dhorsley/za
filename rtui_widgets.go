@@ -245,6 +245,10 @@ type rtuiWidget struct {
 	inputSelect           int
 	scroll                int
 	scrollX               int
+	fileNavClickTime      time.Time
+	fileNavClickX         int
+	fileNavClickY         int
+	fileNavClickSet       bool
 	scrollMax             int
 	open                  bool
 	activateOnSelect      bool
@@ -10949,6 +10953,65 @@ func rtuiLayoutStage7Widget(w *rtuiWidget, content rtuiRect, theme *rtuiTheme, v
 	return false
 }
 
+func rtuiFileSelectorOffset(w *rtuiWidget, content rtuiRect) int {
+	if w == nil {
+		return 0
+	}
+	offset := w.scroll
+	if offset < 0 {
+		offset = 0
+	}
+	maxOffset := len(w.items) - content.h
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	return offset
+}
+
+func rtuiFileSelectorSetSelected(w *rtuiWidget, content rtuiRect, idx int) {
+	if w == nil {
+		return
+	}
+	rtuiStage7ClampSelected(w, len(w.items))
+	if len(w.items) == 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(w.items) {
+		idx = len(w.items) - 1
+	}
+	w.selected = idx
+	if w.scroll < 0 {
+		w.scroll = 0
+	}
+	maxOffset := len(w.items) - content.h
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if w.scroll > maxOffset {
+		w.scroll = maxOffset
+	}
+	if w.selected < w.scroll {
+		w.scroll = w.selected
+	}
+	if w.selected >= w.scroll+content.h {
+		w.scroll = w.selected - content.h + 1
+	}
+	if w.scroll < 0 {
+		w.scroll = 0
+	}
+	if w.scroll > maxOffset {
+		w.scroll = maxOffset
+	}
+}
+
 func rtuiFileSelectorRefresh(w *rtuiWidget) {
 	path := w.path
 	if path == "" {
@@ -10996,6 +11059,15 @@ func rtuiFileSelectorRefresh(w *rtuiWidget) {
 	w.items = items
 	if w.selected < 0 || w.selected >= len(items) {
 		w.selected = 0
+		w.scroll = 0
+	}
+	if w.scroll < 0 {
+		w.scroll = 0
+	}
+	if len(items) == 0 {
+		w.scroll = 0
+	} else if w.scroll >= len(items) {
+		w.scroll = len(items) - 1
 	}
 }
 
@@ -11130,6 +11202,7 @@ func (s *rtuiSession) handleFileSelectorKeyLocked(w *rtuiWidget, ev map[string]a
 			}
 			w.path = next
 			w.selected = 0
+			w.scroll = 0
 			rtuiFileSelectorRefresh(w)
 			s.renderDirty = true
 			return map[string]any{"type": "navigate", "widget": w.id, "path": w.path, "value": w.path}, true
@@ -11154,7 +11227,7 @@ func (s *rtuiSession) handleFileSelectorKeyLocked(w *rtuiWidget, ev map[string]a
 		}
 	}
 	if idx != old {
-		w.selected = idx
+		rtuiFileSelectorSetSelected(w, w.contentRect(s.theme), idx)
 		s.renderDirty = true
 		return map[string]any{"type": "select", "widget": w.id, "index": idx, "selected": idx, "value": w.items[idx]}, true
 	}
@@ -11258,13 +11331,9 @@ func rtuiStage7FileRowAt(w *rtuiWidget, content rtuiRect, y int) int {
 	if len(w.items) == 0 {
 		return -1
 	}
-	offset := 0
-	n := len(w.items)
-	if n > content.h && w.selected >= content.h {
-		offset = w.selected - content.h + 1
-	}
+	offset := rtuiFileSelectorOffset(w, content)
 	idx := offset + (y - content.y)
-	if idx < 0 || idx >= n {
+	if idx < 0 || idx >= len(w.items) {
 		return -1
 	}
 	return idx
@@ -11277,9 +11346,31 @@ func (s *rtuiSession) handleStage7MouseLocked(w *rtuiWidget, ev map[string]any, 
 	switch w.kind {
 	case "file_selector":
 		content := w.contentRect(s.theme)
+		if w.fileNavClickSet {
+			if time.Since(w.fileNavClickTime) <= 450*time.Millisecond && x == w.fileNavClickX && y == w.fileNavClickY {
+				w.fileNavClickSet = false
+				return ev, true
+			}
+			if time.Since(w.fileNavClickTime) > 450*time.Millisecond || x != w.fileNavClickX || y != w.fileNavClickY {
+				w.fileNavClickSet = false
+			}
+		}
 		if idx := rtuiStage7FileRowAt(w, content, y); idx >= 0 {
 			w.selected = idx
 			s.renderDirty = true
+			name := fmt.Sprint(w.items[idx])
+			isDir := name == ".." || strings.HasSuffix(name, "/")
+			if isDir {
+				if out, handled := s.handleFileSelectorKeyLocked(w, ev, "enter"); handled {
+					if out["type"] == "navigate" {
+						w.fileNavClickTime = time.Now()
+						w.fileNavClickX = x
+						w.fileNavClickY = y
+						w.fileNavClickSet = true
+					}
+					return out, true
+				}
+			}
 			if rtuiMouseClickCount(ev) >= 2 {
 				if out, handled := s.handleFileSelectorKeyLocked(w, ev, "enter"); handled {
 					return out, true
@@ -11327,10 +11418,7 @@ func (r *rtuiRenderer) drawFileSelectorWidget(w *rtuiWidget, theme *rtuiTheme, c
 		return
 	}
 	rtuiStage7ClampSelected(w, len(w.items))
-	offset := 0
-	if len(w.items) > content.h && w.selected >= content.h {
-		offset = w.selected - content.h + 1
-	}
+	offset := rtuiFileSelectorOffset(w, content)
 	selectionGlyph := theme.glyphs["selection"]
 	if selectionGlyph == "" {
 		selectionGlyph = ">"

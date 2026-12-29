@@ -9158,10 +9158,12 @@ rt::close()</code></pre>
 <ul>
 <li><code>input</code> is a single-line editor. Printable keys and
 bracketed paste insert text; Left/Right/Home/End move by grapheme
-cluster; Shift+arrows select; Ctrl-A selects all; Ctrl-Z/Ctrl-Y
-undo/redo; Ctrl-C/Ctrl-X/Ctrl-V copy, cut, and paste through the RTUI
-clipboard; Backspace/Delete remove selections or adjacent clusters.
-Enter emits <code>submit</code> with
+cluster; Shift+arrows select; Ctrl-A/Ctrl-E move to line start/end;
+Ctrl-U/Ctrl-K delete to line start/end; Alt-Left/Alt-Right and
+Ctrl-Left/Ctrl-Right move by word (Shift extends selection); Alt-A
+selects all; Ctrl-Z/Ctrl-Y undo/redo; Ctrl-C/Ctrl-X/Ctrl-V copy, cut,
+and paste through the RTUI clipboard; Backspace/Delete remove selections
+or adjacent clusters. Enter emits <code>submit</code> with
 <code>value</code>/<code>text</code>, while every edit emits
 <code>change</code> with <code>value</code>, <code>text</code>, and
 <code>cursor</code>. <code>max_length</code> limits length;
@@ -9180,7 +9182,9 @@ style and draws <code>text</code> on the left and optional
 <li><code>text_area</code> adds multiline editing: Enter inserts a
 newline, Ctrl-S emits <code>submit</code>, Escape emits
 <code>cancel</code>, and Up/Down preserve display columns across lines
-and wide glyphs. It scrolls internally with
+and wide glyphs. The same readline-style <code>Ctrl-A/E/U/K</code>,
+<code>Alt-A</code>, and word-movement bindings apply, with line
+operations scoped to the current line. It scrolls internally with
 <code>scroll</code>/<code>scroll_x</code>.</li>
 <li><code>rt::append(handle, value)</code> appends text to
 <code>input</code>/<code>text_area</code>, rows to a table, items to
@@ -11425,13 +11429,16 @@ underlying widgets do not show through.</li>
 <code>file_picker</code>) — Directory browser using <code>path</code>.
 On creation/path change it lists <code>..</code>, directories (with
 trailing <code>/</code>), and files. Up/Down/Home/End/PageUp/PageDown,
-mouse wheel, and clicking select rows; Enter or double-click on
-directory navigates (emits <code>navigate</code> with updated
-<code>path</code>), on file emits <code>activate</code> with full path;
-typed characters jump to matching entries. When
-<code>draggable: true</code>, rows expose full file path as drag
-payload. <code>scroll</code> maintains visible selection when list
-exceeds height.</li>
+mouse wheel, and clicking select rows; Enter or single-click on a
+directory/<code>..</code> navigates (emits <code>navigate</code> with
+updated <code>path</code>), single-click on a file selects it, and
+double-click or Enter on a file emits <code>activate</code> with full
+path; typed characters jump to matching entries. A duplicate-click guard
+prevents a double-click on a directory from immediately activating an
+item in the newly opened directory. When <code>draggable: true</code>,
+rows expose full file path as drag payload. <code>scroll</code>
+maintains the viewport independently of selection, so mouse clicks do
+not shift the list under the pointer.</li>
 <li><strong><code>fuzzy_selector</code></strong> (alias
 <code>fuzzy</code>) — Editable filter list: shows query line with
 <code>&gt;</code> prompt and filtered <code>items</code> below.

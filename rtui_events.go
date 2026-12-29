@@ -3131,10 +3131,7 @@ func (s *rtuiSession) dragItemRectLocked(w *rtuiWidget, idx int) rtuiRect {
 		if idx < 0 {
 			return w.rect
 		}
-		offset := 0
-		if len(w.items) > content.h && w.selected >= content.h {
-			offset = w.selected - content.h + 1
-		}
+		offset := rtuiFileSelectorOffset(w, content)
 		return rtuiRect{x: content.x, y: content.y + idx - offset, w: content.w, h: 1}
 	case "fuzzy_selector", "command_palette":
 		if idx < 0 {
@@ -5345,12 +5342,81 @@ func rtuiInputSubmitEvent(w *rtuiWidget) map[string]any {
 	return map[string]any{"type": "submit", "widget": w.id, "value": w.text, "text": w.text}
 }
 
+func rtuiEditIsWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func rtuiEditWordPrev(text string, pos int) int {
+	runes := []rune(text)
+	if pos > len(runes) {
+		pos = len(runes)
+	}
+	if pos < 0 {
+		pos = 0
+	}
+	i := pos
+	for i > 0 && !rtuiEditIsWordRune(runes[i-1]) {
+		i--
+	}
+	for i > 0 && rtuiEditIsWordRune(runes[i-1]) {
+		i--
+	}
+	return i
+}
+
+func rtuiEditWordNext(text string, pos int) int {
+	runes := []rune(text)
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(runes) {
+		pos = len(runes)
+	}
+	i := pos
+	for i < len(runes) && !rtuiEditIsWordRune(runes[i]) {
+		i++
+	}
+	for i < len(runes) && rtuiEditIsWordRune(runes[i]) {
+		i++
+	}
+	return i
+}
+
+func rtuiInputLineBounds(w *rtuiWidget) (int, int) {
+	runes := []rune(w.text)
+	if w.kind != "text_area" {
+		return 0, len(runes)
+	}
+	pos := w.inputCursor
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(runes) {
+		pos = len(runes)
+	}
+	start := pos
+	for start > 0 && runes[start-1] != '\n' {
+		start--
+	}
+	end := pos
+	for end < len(runes) && runes[end] != '\n' {
+		end++
+	}
+	return start, end
+}
+
 func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key, ch string, space bool) (map[string]any, bool) {
 	shift, _ := ev["shift"].(bool)
 	alt, _ := ev["alt"].(bool)
 	ctrl, _ := ev["ctrl"].(bool)
 	switch key {
 	case "char":
+		if alt && !ctrl && strings.ToLower(ch) == "a" {
+			w.inputSelect = 0
+			w.inputCursor = len([]rune(w.text))
+			s.renderDirty = true
+			return rtuiInputCursorEvent(w), true
+		}
 		if alt || ctrl {
 			return ev, true
 		}
@@ -5386,13 +5452,21 @@ func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key
 		}
 		return ev, true
 	case "left":
-		if rtuiInputMoveCursor(w, rtuiGraphemePrev(w.text, w.inputCursor), shift) {
+		target := rtuiGraphemePrev(w.text, w.inputCursor)
+		if ctrl || alt {
+			target = rtuiEditWordPrev(w.text, w.inputCursor)
+		}
+		if rtuiInputMoveCursor(w, target, shift) {
 			s.renderDirty = true
 			return rtuiInputCursorEvent(w), true
 		}
 		return ev, true
 	case "right":
-		if rtuiInputMoveCursor(w, rtuiGraphemeNext(w.text, w.inputCursor), shift) {
+		target := rtuiGraphemeNext(w.text, w.inputCursor)
+		if ctrl || alt {
+			target = rtuiEditWordNext(w.text, w.inputCursor)
+		}
+		if rtuiInputMoveCursor(w, target, shift) {
 			s.renderDirty = true
 			return rtuiInputCursorEvent(w), true
 		}
@@ -5410,11 +5484,32 @@ func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key
 		}
 		return ev, true
 	case "ctrl_a":
-		lenRunes := len([]rune(w.text))
-		w.inputSelect = 0
-		w.inputCursor = lenRunes
-		s.renderDirty = true
-		return rtuiInputCursorEvent(w), true
+		lineStart, _ := rtuiInputLineBounds(w)
+		if rtuiInputMoveCursor(w, lineStart, shift) {
+			s.renderDirty = true
+			return rtuiInputCursorEvent(w), true
+		}
+		return ev, true
+	case "ctrl_e":
+		_, lineEnd := rtuiInputLineBounds(w)
+		if rtuiInputMoveCursor(w, lineEnd, shift) {
+			s.renderDirty = true
+			return rtuiInputCursorEvent(w), true
+		}
+		return ev, true
+	case "ctrl_k":
+		changed := false
+		if rtuiInputDeleteSelection(w) {
+			changed = true
+		} else {
+			_, lineEnd := rtuiInputLineBounds(w)
+			changed = rtuiInputDeleteRange(w, w.inputCursor, lineEnd)
+		}
+		if changed {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
 	case "ctrl_z":
 		if rtuiInputUndo(w, false) {
 			s.renderDirty = true
@@ -5454,8 +5549,14 @@ func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key
 		}
 		return ev, true
 	case "ctrl_u":
-		if w.inputCursor > 0 {
-			rtuiInputDeleteRange(w, 0, w.inputCursor)
+		changed := false
+		if rtuiInputDeleteSelection(w) {
+			changed = true
+		} else {
+			lineStart, _ := rtuiInputLineBounds(w)
+			changed = rtuiInputDeleteRange(w, lineStart, w.inputCursor)
+		}
+		if changed {
 			s.renderDirty = true
 			return rtuiInputChangeEvent(w), true
 		}
@@ -5493,6 +5594,12 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 	ctrl, _ := ev["ctrl"].(bool)
 	switch key {
 	case "char":
+		if alt && !ctrl && strings.ToLower(ch) == "a" {
+			w.inputSelect = 0
+			w.inputCursor = len([]rune(w.text))
+			s.renderDirty = true
+			return rtuiInputCursorEvent(w), true
+		}
 		if alt || ctrl {
 			return ev, true
 		}
@@ -5532,13 +5639,21 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 		}
 		return ev, true
 	case "left":
-		if rtuiInputMoveCursor(w, rtuiGraphemePrev(w.text, w.inputCursor), shift) {
+		target := rtuiGraphemePrev(w.text, w.inputCursor)
+		if ctrl || alt {
+			target = rtuiEditWordPrev(w.text, w.inputCursor)
+		}
+		if rtuiInputMoveCursor(w, target, shift) {
 			s.renderDirty = true
 			return rtuiInputCursorEvent(w), true
 		}
 		return ev, true
 	case "right":
-		if rtuiInputMoveCursor(w, rtuiGraphemeNext(w.text, w.inputCursor), shift) {
+		target := rtuiGraphemeNext(w.text, w.inputCursor)
+		if ctrl || alt {
+			target = rtuiEditWordNext(w.text, w.inputCursor)
+		}
+		if rtuiInputMoveCursor(w, target, shift) {
 			s.renderDirty = true
 			return rtuiInputCursorEvent(w), true
 		}
@@ -5595,10 +5710,45 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 		}
 		return ev, true
 	case "ctrl_a":
-		w.inputSelect = 0
-		w.inputCursor = len([]rune(w.text))
-		s.renderDirty = true
-		return rtuiInputCursorEvent(w), true
+		lineStart, _ := rtuiInputLineBounds(w)
+		if rtuiInputMoveCursor(w, lineStart, shift) {
+			s.renderDirty = true
+			return rtuiInputCursorEvent(w), true
+		}
+		return ev, true
+	case "ctrl_e":
+		_, lineEnd := rtuiInputLineBounds(w)
+		if rtuiInputMoveCursor(w, lineEnd, shift) {
+			s.renderDirty = true
+			return rtuiInputCursorEvent(w), true
+		}
+		return ev, true
+	case "ctrl_k":
+		changed := false
+		if rtuiInputDeleteSelection(w) {
+			changed = true
+		} else {
+			_, lineEnd := rtuiInputLineBounds(w)
+			changed = rtuiInputDeleteRange(w, w.inputCursor, lineEnd)
+		}
+		if changed {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
+	case "ctrl_u":
+		changed := false
+		if rtuiInputDeleteSelection(w) {
+			changed = true
+		} else {
+			lineStart, _ := rtuiInputLineBounds(w)
+			changed = rtuiInputDeleteRange(w, lineStart, w.inputCursor)
+		}
+		if changed {
+			s.renderDirty = true
+			return rtuiInputChangeEvent(w), true
+		}
+		return ev, true
 	case "ctrl_z":
 		if rtuiInputUndo(w, false) {
 			s.renderDirty = true
@@ -6595,7 +6745,7 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 				next = n - 1
 			}
 			if next != idx {
-				hit.selected = next
+				rtuiFileSelectorSetSelected(hit, hit.contentRect(s.theme), next)
 				s.renderDirty = true
 				return map[string]any{
 					"type": "select", "widget": hit.id, "index": next, "selected": next,

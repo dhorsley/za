@@ -845,6 +845,7 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 	if wasFileSelector {
 		if oldPath != w.path {
 			w.selected = 0
+			w.scroll = 0
 		}
 		rtuiFileSelectorRefresh(w)
 	}

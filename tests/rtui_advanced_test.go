@@ -69,8 +69,13 @@ func TestRTUIInputTextAreaAndStatusBar(t *testing.T) {
 	}
 	fake.feedInput("\x01")
 	ev, _ = rtuiSessionPoll(100)
+	if ev == nil || ev["type"] != "cursor" || ev["cursor"] != 0 {
+		t.Fatalf("input ctrl-a line start = %#v", ev)
+	}
+	fake.feedInput("\x1ba")
+	ev, _ = rtuiSessionPoll(100)
 	if ev == nil || ev["type"] != "cursor" || ev["selection_start"] != 0 || ev["cursor"] != 6 {
-		t.Fatalf("input select all = %#v", ev)
+		t.Fatalf("input alt-a select all = %#v", ev)
 	}
 	fake.feedInput("\x7f")
 	ev, _ = rtuiSessionPoll(100)
@@ -146,7 +151,7 @@ func TestRTUIInputTextAreaAndStatusBar(t *testing.T) {
 	}
 	taState, _ := rtuiSessionGetWidget(ta)
 	taWant, _ := taState["text"].(string)
-	fake.feedInput("\x01")
+	fake.feedInput("\x1ba")
 	_, _ = rtuiSessionPoll(100)
 	if g, _ := rtuiSessionGetWidget(ta); g["selection_start"] != 0 || g["selection_text"] != taWant {
 		t.Fatalf("text_area selection introspection = %#v (want %q)", g, taWant)
@@ -161,6 +166,123 @@ func TestRTUIInputTextAreaAndStatusBar(t *testing.T) {
 	}
 	if err := rtuiSessionRender(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRTUIInputReadlineKeyBindings(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	in, _ := rtuiSessionCreateWidget("input")
+	rtuiSessionSetWidget(in, map[string]any{"x": 1, "y": 1, "width": 24, "height": 1, "text": "hello world", "cursor": 11})
+	rtuiSessionAddWidget(0, in)
+	if ok, err := rtuiSessionFocus(in); err != nil || !ok {
+		t.Fatalf("focus input: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	poll := func(seq string) map[string]any {
+		t.Helper()
+		fake.feedInput(seq)
+		ev, err := rtuiSessionPoll(100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	if ev := poll("\x01"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 0 {
+		t.Fatalf("input ctrl-a = %#v", ev)
+	}
+	if ev := poll("\x05"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 11 {
+		t.Fatalf("input ctrl-e = %#v", ev)
+	}
+	if ev := poll("\x1b[1;3D"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 6 {
+		t.Fatalf("input alt-left = %#v", ev)
+	}
+	if ev := poll("\x1b[1;5D"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 0 {
+		t.Fatalf("input ctrl-left = %#v", ev)
+	}
+	if ev := poll("\x1b[1;4C"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 5 || ev["selection_start"] != 0 {
+		t.Fatalf("input shift-alt-right = %#v", ev)
+	}
+	if ev := poll("\x1b[1;3C"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 11 {
+		t.Fatalf("input alt-right after selection = %#v", ev)
+	}
+	if ev := poll("\x01"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 0 {
+		t.Fatalf("input ctrl-a second = %#v", ev)
+	}
+	var ev map[string]any
+	for i := 0; i < 6; i++ {
+		ev = poll("\x1b[C")
+	}
+	if ev == nil || ev["type"] != "cursor" || ev["cursor"] != 6 {
+		t.Fatalf("input cursor move = %#v", ev)
+	}
+	if ev := poll("\x0b"); ev == nil || ev["type"] != "change" || ev["value"] != "hello " || ev["cursor"] != 6 {
+		t.Fatalf("input ctrl-k = %#v", ev)
+	}
+	if ev := poll("\x1a"); ev == nil || ev["type"] != "change" || ev["value"] != "hello world" {
+		t.Fatalf("input undo ctrl-k = %#v", ev)
+	}
+	if ev := poll("\x19"); ev == nil || ev["type"] != "change" || ev["value"] != "hello " {
+		t.Fatalf("input redo ctrl-k = %#v", ev)
+	}
+	if ev := poll("\x15"); ev == nil || ev["type"] != "change" || ev["value"] != "" || ev["cursor"] != 0 {
+		t.Fatalf("input ctrl-u = %#v", ev)
+	}
+	if ev := poll("\x1a"); ev == nil || ev["type"] != "change" || ev["value"] != "hello " {
+		t.Fatalf("input undo ctrl-u = %#v", ev)
+	}
+	// Ctrl-F remains available to applications; widget must not consume it.
+	fake.feedInput("\x06")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "key" || ev["key"] != "ctrl_f" {
+		t.Fatalf("input unhandled ctrl-f = %#v, %v", ev, err)
+	}
+
+	ta, _ := rtuiSessionCreateWidget("text_area")
+	rtuiSessionSetWidget(ta, map[string]any{"x": 1, "y": 3, "width": 24, "height": 5, "text": "line one\nline two", "cursor": 17})
+	rtuiSessionAddWidget(0, ta)
+	if ok, err := rtuiSessionFocus(ta); err != nil || !ok {
+		t.Fatalf("focus text_area: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	if ev := poll("\x01"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 9 {
+		t.Fatalf("text_area ctrl-a line start = %#v", ev)
+	}
+	if ev := poll("\x05"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 17 {
+		t.Fatalf("text_area ctrl-e line end = %#v", ev)
+	}
+	if ev := poll("\x1b[1;3D"); ev == nil || ev["type"] != "cursor" || ev["cursor"] != 14 {
+		t.Fatalf("text_area alt-left = %#v", ev)
+	}
+	if ev := poll("\x15"); ev == nil || ev["type"] != "change" || ev["value"] != "line one\ntwo" || ev["cursor"] != 9 {
+		t.Fatalf("text_area ctrl-u line = %#v", ev)
+	}
+	if ev := poll("\x1a"); ev == nil || ev["type"] != "change" || ev["value"] != "line one\nline two" {
+		t.Fatalf("text_area undo ctrl-u = %#v", ev)
+	}
+	// Put cursor after "lin" on line two (index 12), then kill to line end.
+	rtuiSessionSetWidget(ta, map[string]any{"cursor": 12})
+	_, _ = rtuiSessionPoll(0)
+	if ev := poll("\x0b"); ev == nil || ev["type"] != "change" || ev["value"] != "line one\nlin" || ev["cursor"] != 12 {
+		t.Fatalf("text_area ctrl-k line = %#v", ev)
+	}
+	if ev := poll("\x1ba"); ev == nil || ev["type"] != "cursor" || ev["selection_start"] != 0 || ev["cursor"] != 12 {
+		t.Fatalf("text_area alt-a select all = %#v", ev)
+	}
+	if ev := poll("\x0b"); ev == nil || ev["type"] != "change" || ev["value"] != "" {
+		t.Fatalf("text_area ctrl-k selection = %#v", ev)
 	}
 }
 
@@ -1645,7 +1767,7 @@ func TestRTUIInputUndoClipboardMaskAndDrag(t *testing.T) {
 	if ev, err := rtuiSessionPoll(100); err != nil || ev == nil || ev["value"] != "abcd" {
 		t.Fatalf("input redo = %#v, %v", ev, err)
 	}
-	fake.feedInput("\x01")
+	fake.feedInput("\x1ba")
 	_, _ = rtuiSessionPoll(100)
 	if g, _ := rtuiSessionGetWidget(in); g["selection_start"] != 0 || g["selection_text"] != "abcd" {
 		t.Fatalf("input selection introspection = %#v", g)
@@ -1678,7 +1800,7 @@ func TestRTUIInputUndoClipboardMaskAndDrag(t *testing.T) {
 	if strings.Contains(out, "secret") || !strings.Contains(out, "•") {
 		t.Fatalf("masked input rendered = %q", out)
 	}
-	fake.feedInput("\x01")
+	fake.feedInput("\x1ba")
 	_, _ = rtuiSessionPoll(100)
 	if g, _ := rtuiSessionGetWidget(in); g["selection_text"] != "" {
 		t.Fatalf("masked input exposed selection_text: %#v", g["selection_text"])
@@ -1815,6 +1937,100 @@ func TestRTUIFileSelectorMouseWheel(t *testing.T) {
 	}
 	if g, _ := rtuiSessionGetWidget(fs); g["selected"] != 8 {
 		t.Fatalf("file selector wheel clamped selection = %#v", g["selected"])
+	}
+}
+
+func TestRTUIFileSelectorMouseNavigationAndScroll(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "alpha", "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alpha", "inside.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		name := fmt.Sprintf("f%02d.txt", i)
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, _ := rtuiSessionCreateWidget("file_selector")
+	rtuiSessionSetWidget(fs, map[string]any{
+		"x": 2, "y": 2, "width": 20, "height": 4, "path": root,
+	})
+	rtuiSessionAddWidget(0, fs)
+	if ok, err := rtuiSessionFocus(fs); err != nil || !ok {
+		t.Fatalf("focus file selector: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	// Items: .. / alpha/ / nested? no, nested is inside alpha. Visible rows start y=2 -> SGR row 3.
+	// Single click on alpha/ (row index 1 -> SGR row 4) navigates.
+	fake.feedInput("\x1b[<0;5;3M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "navigate" || ev["path"] != filepath.Join(root, "alpha") {
+		t.Fatalf("directory click navigate = %#v, %v", ev, err)
+	}
+	// Complete release and ignore immediate duplicate press (double-click guard).
+	fake.feedInput("\x1b[<0;5;3m")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x1b[<0;5;3M")
+	_, _ = rtuiSessionPoll(100)
+	g, _ := rtuiSessionGetWidget(fs)
+	if g["path"] != filepath.Join(root, "alpha") {
+		t.Fatalf("duplicate directory click changed path: %#v", g)
+	}
+	time.Sleep(500 * time.Millisecond)
+	// Click inside.txt (index 2 in alpha: .., nested/, inside.txt -> SGR row 4): single click selects, second press activates.
+	fake.feedInput("\x1b[<0;5;4m")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x1b[<0;5;4M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["value"] != "inside.txt" {
+		t.Fatalf("file click select = %#v, %v", ev, err)
+	}
+	fake.feedInput("\x1b[<0;5;4m")
+	_, _ = rtuiSessionPoll(100)
+	fake.feedInput("\x1b[<0;5;4M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "activate" || ev["value"] != filepath.Join(root, "alpha", "inside.txt") {
+		t.Fatalf("file double click activate = %#v, %v", ev, err)
+	}
+	// Return to root and test scroll stability: scroll via selection, then click top visible row.
+	rtuiSessionSetWidget(fs, map[string]any{"path": root})
+	memberItems, _ := rtuiSessionGetWidget(fs)
+	items, _ := memberItems["items"].([]any)
+	if len(items) < 10 {
+		t.Fatalf("root items = %#v", items)
+	}
+	for i := 0; i < 10; i++ {
+		fake.feedInput("\x1b[B")
+		if _, err := rtuiSessionPoll(100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, _ = rtuiSessionGetWidget(fs)
+	if g["selected"] != 10 || g["scroll"] != 7 {
+		t.Fatalf("scrolled selection = selected %v scroll %v, want 10/7", g["selected"], g["scroll"])
+	}
+	// Top visible row is index 7 (SGR row 2 with current offset 7).
+	fake.feedInput("\x1b[<0;5;2M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 7 || ev["value"] != items[7] {
+		t.Fatalf("scrolled row click = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(fs)
+	if g["selected"] != 7 || g["scroll"] != 7 {
+		t.Fatalf("mouse click moved scroll: selected %v scroll %v", g["selected"], g["scroll"])
 	}
 }
 
