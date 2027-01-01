@@ -3674,6 +3674,7 @@ def open_confirm_signal(pid, sig_name)
     @pending_docker_from_detail = false
     @proc_detail_visible = false
     @docker_detail_visible = false
+    docker_clear_detail_state()
     rt::set(docker_detail_modal, map(.hidden true))
     rt::set(btn_confirm_yes, map(.text "Send"))
     @confirm_visible = true
@@ -3684,6 +3685,22 @@ def open_confirm_signal(pid, sig_name)
     rt::render()
 end
 
+def docker_clear_detail_state()
+    @docker_detail_copy_text = ""
+    @docker_detail_res = map()
+    @docker_include_env = false
+    @docker_detail_kind = ""
+    @docker_detail_id = ""
+    @docker_detail_state = ""
+    if docker_detail_view != 0
+        rt::set(docker_detail_view, map(.items []))
+        rt::set(docker_detail_msg, map(.text ""))
+    endif
+    if chk_docker_env != 0
+        rt::set(chk_docker_env, map(.checked false))
+    endif
+end
+
 def close_overlay_modals()
     @proc_detail_visible = false
     @confirm_visible = false
@@ -3692,6 +3709,7 @@ def close_overlay_modals()
     @pending_docker_id = ""
     @pending_docker_kind = ""
     @pending_docker_from_detail = false
+    docker_clear_detail_state()
     rt::set(proc_detail_modal, map(.hidden true))
     rt::set(confirm_modal, map(.hidden true))
     rt::set(docker_detail_modal, map(.hidden true))
@@ -5123,11 +5141,16 @@ def docker_port_binding(hip, hp, cport)
     return hp + ":" + cport
 end
 
-def docker_volume_source(m)
+def docker_volume_name(m)
     if jstr(m, "Type") == "volume"
-        nm = jstr(m, "Name")
-        return if nm != "", nm
+        return jstr(m, "Name")
     endif
+    return ""
+end
+
+def docker_volume_source(m)
+    nm = docker_volume_name(m)
+    return if nm != "", nm
     return jstr(m, "Source")
 end
 
@@ -5417,6 +5440,8 @@ def docker_inspect_content(kind, id, res, include_env)
         endfor
     endif
     comp_vols = []
+    comp_named_vols = []
+    seen_vol_names = map()
     foreach m in mounts
         src = docker_volume_source(m)
         dst = jstr(m, "Destination")
@@ -5425,6 +5450,11 @@ def docker_inspect_content(kind, id, res, include_env)
             on jget(m, "RW") == false do spec += ":ro"
             runline += " -v " + docker_sh_quote(spec)
             comp_vols = comp_vols.append(spec)
+            vname = docker_volume_name(m)
+            if vname != "" and not key(ref seen_vol_names, vname)
+                seen_vol_names[vname] = true
+                comp_named_vols = comp_named_vols.append(vname)
+            endif
         endif
     endfor
     comp_env = []
@@ -5481,6 +5511,15 @@ def docker_inspect_content(kind, id, res, include_env)
     else if env.len > 0
         line = "      # environment omitted (" + env.len.as_string + " entries); use checkbox to include (may contain secrets)"
         docker_emit(out, line, line)
+    endif
+    if comp_named_vols.len > 0
+        docker_emit(out, "", "")
+        docker_emit(out, "  volumes:", "  volumes:")
+        foreach vn in comp_named_vols
+            line = "    " + docker_yaml_quote(vn) + ":"
+            docker_emit(out, line, line)
+            docker_emit(out, "      external: true", "      external: true")
+        endfor
     endif
     docker_emit_partial_notes(out, env, include_env)
     return out
@@ -5616,11 +5655,7 @@ end
 
 def close_docker_detail()
     @docker_detail_visible = false
-    @docker_detail_id = ""
-    @docker_detail_kind = ""
-    @docker_detail_state = ""
-    @docker_detail_res = map()
-    @docker_include_env = false
+    docker_clear_detail_state()
     rt::set(docker_detail_modal, map(.hidden true))
     focus_page(tab_index)
     update_status()
