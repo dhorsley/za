@@ -6949,30 +6949,87 @@ func rtuiTreeToggleNode(items []any, visibleIndex int) (bool, bool, string) {
 	return expanded, true, n.text
 }
 
+func rtuiTreeGeometry(w *rtuiWidget, height int) (available, total, maxOffset int) {
+	available = height
+	if available < 1 {
+		available = 1
+	}
+	total = len(rtuiTreeVisibleNodes(w.items))
+	maxOffset = total - available
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	return available, total, maxOffset
+}
+
 func rtuiTreeOffset(w *rtuiWidget, height int) int {
-	nodes := rtuiTreeVisibleNodes(w.items)
-	if height <= 0 || len(nodes) <= height {
+	if height <= 0 {
 		return 0
 	}
-	selected := w.selected
-	if selected < 0 {
-		selected = 0
+	_, _, maxOffset := rtuiTreeGeometry(w, height)
+	offset := w.scroll
+	if offset < 0 {
+		offset = 0
 	}
-	if selected >= len(nodes) {
-		selected = len(nodes) - 1
-	}
-	offset := 0
-	if selected >= height {
-		offset = selected - height + 1
-	}
-	maxOffset := len(nodes) - height
 	if offset > maxOffset {
 		offset = maxOffset
+	}
+	w.scroll = offset
+	return offset
+}
+
+func rtuiTreeEnsureSelectedVisible(w *rtuiWidget, height int) {
+	available, total, maxOffset := rtuiTreeGeometry(w, height)
+	if total <= 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	idx := w.selected
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	w.selected = idx
+	offset := w.scroll
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if idx < offset {
+		offset = idx
+	}
+	if idx >= offset+available {
+		offset = idx - available + 1
 	}
 	if offset < 0 {
 		offset = 0
 	}
-	return offset
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	w.scroll = offset
+}
+
+func rtuiTreeSetSelected(w *rtuiWidget, height int, idx int) {
+	_, total, _ := rtuiTreeGeometry(w, height)
+	if total <= 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	w.selected = idx
+	rtuiTreeEnsureSelectedVisible(w, height)
 }
 
 func rtuiTreeRowAt(w *rtuiWidget, content rtuiRect, y int) int {
@@ -11185,6 +11242,94 @@ func rtuiFuzzyFiltered(w *rtuiWidget) []any {
 	return out
 }
 
+func rtuiFuzzyListHeight(content rtuiRect) int {
+	listH := content.h - 1
+	if listH < 1 {
+		listH = 1
+	}
+	return listH
+}
+
+func rtuiFuzzyListGeometry(w *rtuiWidget, listH int) (available, total, maxOffset int) {
+	available = listH
+	if available < 1 {
+		available = 1
+	}
+	total = len(rtuiFuzzyFiltered(w))
+	maxOffset = total - available
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	return available, total, maxOffset
+}
+
+func rtuiFuzzyListOffset(w *rtuiWidget, listH int) int {
+	_, _, maxOffset := rtuiFuzzyListGeometry(w, listH)
+	offset := w.scroll
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	w.scroll = offset
+	return offset
+}
+
+func rtuiFuzzyEnsureSelectedVisible(w *rtuiWidget, listH int) {
+	available, total, maxOffset := rtuiFuzzyListGeometry(w, listH)
+	if total <= 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	idx := w.selected
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	w.selected = idx
+	offset := w.scroll
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if idx < offset {
+		offset = idx
+	}
+	if idx >= offset+available {
+		offset = idx - available + 1
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	w.scroll = offset
+}
+
+func rtuiFuzzySetSelected(w *rtuiWidget, listH int, idx int) {
+	_, total, _ := rtuiFuzzyListGeometry(w, listH)
+	if total <= 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	w.selected = idx
+	rtuiFuzzyEnsureSelectedVisible(w, listH)
+}
+
 func rtuiStage7ClampSelected(w *rtuiWidget, count int) {
 	if count <= 0 {
 		w.selected = 0
@@ -11311,7 +11456,9 @@ func (s *rtuiSession) handleStage7KeyLocked(w *rtuiWidget, ev map[string]any, ke
 		return s.handleFileSelectorKeyLocked(w, ev, key)
 	case "fuzzy_selector", "command_palette":
 		filtered := rtuiFuzzyFiltered(w)
+		listH := rtuiFuzzyListHeight(w.contentRect(s.theme))
 		rtuiStage7ClampSelected(w, len(filtered))
+		rtuiFuzzyEnsureSelectedVisible(w, listH)
 		switch key {
 		case "char":
 			if ch == "" {
@@ -11319,6 +11466,7 @@ func (s *rtuiSession) handleStage7KeyLocked(w *rtuiWidget, ev map[string]any, ke
 			}
 			w.text += rtuiSanitizeSingleLine(ch)
 			w.selected = 0
+			w.scroll = 0
 			s.renderDirty = true
 			return rtuiStage7FuzzyEventChange(w), true
 		case "backspace":
@@ -11326,6 +11474,7 @@ func (s *rtuiSession) handleStage7KeyLocked(w *rtuiWidget, ev map[string]any, ke
 			if len(runes) > 0 {
 				w.text = string(runes[:len(runes)-1])
 				w.selected = 0
+				w.scroll = 0
 				s.renderDirty = true
 				return rtuiStage7FuzzyEventChange(w), true
 			}
@@ -11334,6 +11483,7 @@ func (s *rtuiSession) handleStage7KeyLocked(w *rtuiWidget, ev map[string]any, ke
 			if w.text != "" {
 				w.text = ""
 				w.selected = 0
+				w.scroll = 0
 				s.renderDirty = true
 				return rtuiStage7FuzzyEventChange(w), true
 			}
@@ -11345,7 +11495,7 @@ func (s *rtuiSession) handleStage7KeyLocked(w *rtuiWidget, ev map[string]any, ke
 					idx = len(filtered) - 1
 				}
 				if idx != w.selected {
-					w.selected = idx
+					rtuiFuzzySetSelected(w, listH, idx)
 					s.renderDirty = true
 					return map[string]any{"type": "select", "widget": w.id, "index": idx, "selected": idx, "value": filtered[idx]}, true
 				}
@@ -11355,18 +11505,20 @@ func (s *rtuiSession) handleStage7KeyLocked(w *rtuiWidget, ev map[string]any, ke
 			if len(filtered) > 0 {
 				idx := (w.selected + 1) % len(filtered)
 				if idx != w.selected {
-					w.selected = idx
+					rtuiFuzzySetSelected(w, listH, idx)
 					s.renderDirty = true
 					return map[string]any{"type": "select", "widget": w.id, "index": idx, "selected": idx, "value": filtered[idx]}, true
 				}
 			}
 			return ev, true
 		case "home":
-			w.selected = 0
+			rtuiFuzzySetSelected(w, listH, 0)
+			s.renderDirty = true
 			return ev, true
 		case "end":
 			if len(filtered) > 0 {
-				w.selected = len(filtered) - 1
+				rtuiFuzzySetSelected(w, listH, len(filtered)-1)
+				s.renderDirty = true
 			}
 			return ev, true
 		case "enter":
@@ -11376,6 +11528,7 @@ func (s *rtuiSession) handleStage7KeyLocked(w *rtuiWidget, ev map[string]any, ke
 			if w.text != "" {
 				w.text = ""
 				w.selected = 0
+				w.scroll = 0
 				s.renderDirty = true
 				return rtuiStage7FuzzyEventChange(w), true
 			}
@@ -11389,6 +11542,7 @@ func (s *rtuiSession) handleStage7PasteLocked(w *rtuiWidget, text string) map[st
 	if w.kind == "fuzzy_selector" || w.kind == "command_palette" {
 		w.text += rtuiSanitizeSingleLine(text)
 		w.selected = 0
+		w.scroll = 0
 		s.renderDirty = true
 		return rtuiStage7FuzzyEventChange(w)
 	}
@@ -11456,14 +11610,8 @@ func (s *rtuiSession) handleStage7MouseLocked(w *rtuiWidget, ev map[string]any, 
 		if len(filtered) == 0 {
 			return ev, true
 		}
-		offset := 0
-		listH := content.h - 1
-		if listH < 1 {
-			listH = 1
-		}
-		if len(filtered) > listH && w.selected >= listH {
-			offset = w.selected - listH + 1
-		}
+		listH := rtuiFuzzyListHeight(content)
+		offset := rtuiFuzzyListOffset(w, listH)
 		idx := offset + (y - content.y - 1)
 		if idx < 0 || idx >= len(filtered) {
 			return ev, true
@@ -11535,11 +11683,8 @@ func (r *rtuiRenderer) drawFuzzyWidget(w *rtuiWidget, theme *rtuiTheme, clip rtu
 	}
 	filtered := rtuiFuzzyFiltered(w)
 	rtuiStage7ClampSelected(w, len(filtered))
-	listH := content.h - 1
-	offset := 0
-	if len(filtered) > listH && w.selected >= listH {
-		offset = w.selected - listH + 1
-	}
+	listH := rtuiFuzzyListHeight(content)
+	offset := rtuiFuzzyListOffset(w, listH)
 	selectionGlyph := theme.glyphs["selection"]
 	if selectionGlyph == "" {
 		selectionGlyph = ">"

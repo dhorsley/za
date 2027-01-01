@@ -4893,3 +4893,216 @@ func TestRTUITreeMouseWheel(t *testing.T) {
 		t.Fatalf("tree wheel clamped selection = %#v", got["selected"])
 	}
 }
+
+func TestRTUITreeScrolledMouseSelectionAndViewport(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	tree, _ := rtuiSessionCreateWidget("tree")
+	items := make([]any, 0, 20)
+	for i := 0; i < 20; i++ {
+		items = append(items, fmt.Sprintf("node%02d", i))
+	}
+	if err := rtuiSessionSetWidget(tree, map[string]any{
+		"x": 1, "y": 3, "width": 30, "height": 6,
+		"items": items,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, tree)
+	if ok, err := rtuiSessionFocus(tree); err != nil || !ok {
+		t.Fatalf("focus tree: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	// Move to the last node; viewport should scroll to keep it visible.
+	fake.feedInput("\x1b[F")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 19 {
+		t.Fatalf("tree end key = %#v, %v", ev, err)
+	}
+	g, _ := rtuiSessionGetWidget(tree)
+	if g["selected"] != 19 || g["scroll"] != 14 {
+		t.Fatalf("tree after end = selected %v scroll %v, want 19/14", g["selected"], g["scroll"])
+	}
+	// Click the top visible node (index 14) while scrolled.
+	fake.feedInput("\x1b[<0;5;3M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 14 {
+		t.Fatalf("scrolled tree click = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(tree)
+	if g["selected"] != 14 || g["scroll"] != 14 {
+		t.Fatalf("clicked tree moved viewport: selected %v scroll %v", g["selected"], g["scroll"])
+	}
+	// Click another visible row; viewport must remain unchanged.
+	fake.feedInput("\x1b[<0;5;4M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 15 {
+		t.Fatalf("scrolled tree second click = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(tree)
+	if g["selected"] != 15 || g["scroll"] != 14 {
+		t.Fatalf("second click moved viewport: selected %v scroll %v", g["selected"], g["scroll"])
+	}
+	// Repeated programmatic selected update with same value must not reset scroll.
+	if err := rtuiSessionSetWidget(tree, map[string]any{"selected": 15}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = rtuiSessionGetWidget(tree)
+	if g["scroll"] != 14 {
+		t.Fatalf("tree same selected reset scroll: %v", g["scroll"])
+	}
+	// Programmatic selection far away ensures visibility.
+	if err := rtuiSessionSetWidget(tree, map[string]any{"selected": 2}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = rtuiSessionGetWidget(tree)
+	if g["selected"] != 2 || g["scroll"] != 2 {
+		t.Fatalf("tree programmatic selection visibility = selected %v scroll %v", g["selected"], g["scroll"])
+	}
+	// Mouse click preserves a non-zero scroll even after direct viewport update.
+	if err := rtuiSessionSetWidget(tree, map[string]any{"scroll": 12}); err != nil {
+		t.Fatal(err)
+	}
+	fake.feedInput("\x1b[<0;5;3M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 12 {
+		t.Fatalf("tree click after scroll option = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(tree)
+	if g["selected"] != 12 || g["scroll"] != 12 {
+		t.Fatalf("tree scroll option click = selected %v scroll %v", g["selected"], g["scroll"])
+	}
+}
+
+func TestRTUIListScrolledMouseSelectionAndViewport(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	list, _ := rtuiSessionCreateWidget("select_list")
+	items := make([]any, 0, 20)
+	for i := 0; i < 20; i++ {
+		items = append(items, fmt.Sprintf("item%02d", i))
+	}
+	if err := rtuiSessionSetWidget(list, map[string]any{
+		"x": 1, "y": 3, "width": 30, "height": 4,
+		"items": items,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, list)
+	if ok, err := rtuiSessionFocus(list); err != nil || !ok {
+		t.Fatalf("focus list: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[F")
+	if _, err := rtuiSessionPoll(100); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := rtuiSessionGetWidget(list)
+	if g["selected"] != 19 || g["scroll"] != 16 {
+		t.Fatalf("list after end = selected %v scroll %v, want 19/16", g["selected"], g["scroll"])
+	}
+	fake.feedInput("\x1b[<0;5;3M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 16 {
+		t.Fatalf("scrolled list click = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(list)
+	if g["selected"] != 16 || g["scroll"] != 16 {
+		t.Fatalf("clicked list moved viewport: selected %v scroll %v", g["selected"], g["scroll"])
+	}
+	if err := rtuiSessionSetWidget(list, map[string]any{"selected": 16}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = rtuiSessionGetWidget(list)
+	if g["scroll"] != 16 {
+		t.Fatalf("list same selected reset scroll: %v", g["scroll"])
+	}
+	if err := rtuiSessionSetWidget(list, map[string]any{"selected": 2}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = rtuiSessionGetWidget(list)
+	if g["selected"] != 2 || g["scroll"] != 2 {
+		t.Fatalf("list programmatic selection visibility = selected %v scroll %v", g["selected"], g["scroll"])
+	}
+}
+
+func TestRTUIFuzzyScrolledMouseSelectionAndViewport(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	palette, _ := rtuiSessionCreateWidget("command_palette")
+	items := make([]any, 0, 20)
+	for i := 0; i < 20; i++ {
+		items = append(items, map[string]any{
+			"label":   fmt.Sprintf("Item %02d", i),
+			"command": fmt.Sprintf("cmd%02d", i),
+		})
+	}
+	if err := rtuiSessionSetWidget(palette, map[string]any{
+		"x": 1, "y": 3, "width": 30, "height": 6,
+		"items": items,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, palette)
+	if ok, err := rtuiSessionFocus(palette); err != nil || !ok {
+		t.Fatalf("focus palette: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	// Move to the last entry; ensure visible moves the list viewport.
+	if err := rtuiSessionSetWidget(palette, map[string]any{"selected": 19}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := rtuiSessionGetWidget(palette)
+	if g["selected"] != 19 || g["scroll"] != 15 {
+		t.Fatalf("palette selected far = selected %v scroll %v, want 19/15", g["selected"], g["scroll"])
+	}
+	// Click the first visible list row (after the query line).
+	fake.feedInput("\x1b[<0;5;4M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "activate" || ev["index"] != 15 {
+		t.Fatalf("scrolled palette click = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(palette)
+	if g["selected"] != 15 || g["scroll"] != 15 {
+		t.Fatalf("clicked palette moved viewport: selected %v scroll %v", g["selected"], g["scroll"])
+	}
+	// Repeated selected update keeps the viewport.
+	if err := rtuiSessionSetWidget(palette, map[string]any{"selected": 15}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = rtuiSessionGetWidget(palette)
+	if g["scroll"] != 15 {
+		t.Fatalf("palette same selected reset scroll: %v", g["scroll"])
+	}
+	// Typing resets the filtered viewport to the top.
+	fake.feedInput("x")
+	_, _ = rtuiSessionPoll(100)
+	g, _ = rtuiSessionGetWidget(palette)
+	if g["scroll"] != 0 {
+		t.Fatalf("palette typing did not reset scroll: %v", g["scroll"])
+	}
+}

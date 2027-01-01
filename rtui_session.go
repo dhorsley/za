@@ -853,6 +853,22 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 	if w.kind == "table" && w.selected != oldSelected {
 		rtuiTableEnsureSelectedVisible(w, w.contentRect(s.theme).h)
 	}
+	if w.kind == "tree" {
+		_, hasItems := opts["items"]
+		if w.selected != oldSelected || hasItems {
+			rtuiTreeEnsureSelectedVisible(w, w.contentRect(s.theme).h)
+		}
+	}
+	if (w.kind == "radio_group" || w.kind == "select_list" || w.kind == "checkbox_group") && w.selected != oldSelected {
+		rtuiListEnsureSelectedVisible(w, w.contentRect(s.theme).h)
+	}
+	if w.kind == "fuzzy_selector" || w.kind == "command_palette" {
+		_, hasText := opts["text"]
+		_, hasItems := opts["items"]
+		if w.selected != oldSelected || hasText || hasItems {
+			rtuiFuzzyEnsureSelectedVisible(w, rtuiFuzzyListHeight(w.contentRect(s.theme)))
+		}
+	}
 	if w.kind == "menubar" {
 		if w.hidden || !w.enabled {
 			w.open = false

@@ -11272,6 +11272,7 @@ try
                 zs_pane2_cancel()
             else if typ == "change" and ev["widget"] == schema_filter_input
                 @schema_filter = ev["text"].as_string
+                rt::set(schema_tree, map(.scroll 0))
                 zs_rebuild_schema_tree()
             else if typ == "change" and ev["widget"] == result_filter_input
                 @result_filter = ev["text"].as_string

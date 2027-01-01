@@ -1212,9 +1212,44 @@ func (r *rtuiRenderer) drawColorPickerWidget(w *rtuiWidget, theme *rtuiTheme, cl
 	}
 }
 
+func rtuiListGeometry(w *rtuiWidget, height int) (available, total, maxOffset int) {
+	available = height
+	if available < 1 {
+		available = 1
+	}
+	total = len(w.items)
+	maxOffset = total - available
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	return available, total, maxOffset
+}
+
+func rtuiListUsesViewport(w *rtuiWidget) bool {
+	if w == nil {
+		return false
+	}
+	return w.kind == "radio_group" || w.kind == "select_list" || w.kind == "checkbox_group"
+}
+
 func rtuiListOffset(w *rtuiWidget, height int) int {
 	if height <= 0 || len(w.items) <= height {
+		if rtuiListUsesViewport(w) {
+			w.scroll = 0
+		}
 		return 0
+	}
+	if rtuiListUsesViewport(w) {
+		_, _, maxOffset := rtuiListGeometry(w, height)
+		offset := w.scroll
+		if offset < 0 {
+			offset = 0
+		}
+		if offset > maxOffset {
+			offset = maxOffset
+		}
+		w.scroll = offset
+		return offset
 	}
 	offset := 0
 	selected := w.selected
@@ -1235,6 +1270,60 @@ func rtuiListOffset(w *rtuiWidget, height int) int {
 		offset = 0
 	}
 	return offset
+}
+
+func rtuiListEnsureSelectedVisible(w *rtuiWidget, height int) {
+	available, total, maxOffset := rtuiListGeometry(w, height)
+	if total <= 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	idx := w.selected
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	w.selected = idx
+	offset := w.scroll
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if idx < offset {
+		offset = idx
+	}
+	if idx >= offset+available {
+		offset = idx - available + 1
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	w.scroll = offset
+}
+
+func rtuiListSetSelected(w *rtuiWidget, height int, idx int) {
+	_, total, _ := rtuiListGeometry(w, height)
+	if total <= 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	w.selected = idx
+	rtuiListEnsureSelectedVisible(w, height)
 }
 
 func (r *rtuiRenderer) drawListChoiceWidget(w *rtuiWidget, theme *rtuiTheme, clip rtuiRect) {
@@ -1598,7 +1687,7 @@ func (s *rtuiSession) handleKeyEventLocked(ev map[string]any) map[string]any {
 			page = 1
 		}
 		if idx, moved := rtuiSelectionMove(w, key, page); moved {
-			w.selected = idx
+			rtuiListSetSelected(w, content.h, idx)
 			s.renderDirty = true
 			return rtuiSelectEvent(w)
 		}
@@ -1653,7 +1742,7 @@ func (s *rtuiSession) handleKeyEventLocked(ev map[string]any) map[string]any {
 		}
 		if idx, moved := rtuiSelectionMove(w, key, page); moved {
 			if idx != w.selected {
-				w.selected = idx
+				rtuiListSetSelected(w, content.h, idx)
 				s.renderDirty = true
 				return rtuiSelectEvent(w)
 			}
@@ -3044,14 +3133,8 @@ func (s *rtuiSession) dragSourceInfoLocked(w *rtuiWidget, x, y int) (int, any, a
 			return -1, nil, nil, nil, "", false
 		}
 		filtered := rtuiFuzzyFiltered(w)
-		listH := content.h - 1
-		if listH < 1 {
-			listH = 1
-		}
-		offset := 0
-		if len(filtered) > listH && w.selected >= listH {
-			offset = w.selected - listH + 1
-		}
+		listH := rtuiFuzzyListHeight(content)
+		offset := rtuiFuzzyListOffset(w, listH)
 		idx = offset + (y - content.y - 1)
 		if idx < 0 || idx >= len(filtered) {
 			return -1, nil, nil, nil, "", false
@@ -3137,15 +3220,8 @@ func (s *rtuiSession) dragItemRectLocked(w *rtuiWidget, idx int) rtuiRect {
 		if idx < 0 {
 			return w.rect
 		}
-		filtered := rtuiFuzzyFiltered(w)
-		listH := content.h - 1
-		if listH < 1 {
-			listH = 1
-		}
-		offset := 0
-		if len(filtered) > listH && w.selected >= listH {
-			offset = w.selected - listH + 1
-		}
+		listH := rtuiFuzzyListHeight(content)
+		offset := rtuiFuzzyListOffset(w, listH)
 		return rtuiRect{x: content.x, y: content.y + 1 + idx - offset, w: content.w, h: 1}
 	}
 	return w.rect
@@ -3235,14 +3311,8 @@ func (s *rtuiSession) targetItemAtLocked(w *rtuiWidget, x, y int) (int, any, rtu
 		content := w.contentRect(s.theme)
 		if y > content.y {
 			filtered := rtuiFuzzyFiltered(w)
-			listH := content.h - 1
-			if listH < 1 {
-				listH = 1
-			}
-			offset := 0
-			if len(filtered) > listH && w.selected >= listH {
-				offset = w.selected - listH + 1
-			}
+			listH := rtuiFuzzyListHeight(content)
+			offset := rtuiFuzzyListOffset(w, listH)
 			idx = offset + (y - content.y - 1)
 			if idx >= 0 && idx < len(filtered) {
 				item = filtered[idx]
@@ -3660,14 +3730,8 @@ func (s *rtuiSession) tooltipForWidgetAtLocked(w *rtuiWidget, x, y int) string {
 		content := w.contentRect(s.theme)
 		if y > content.y {
 			filtered := rtuiFuzzyFiltered(w)
-			listH := content.h - 1
-			if listH < 1 {
-				listH = 1
-			}
-			offset := 0
-			if len(filtered) > listH && w.selected >= listH {
-				offset = w.selected - listH + 1
-			}
+			listH := rtuiFuzzyListHeight(content)
+			offset := rtuiFuzzyListOffset(w, listH)
 			idx := offset + (y - content.y - 1)
 			if idx >= 0 && idx < len(filtered) {
 				item = filtered[idx]
@@ -3942,15 +4006,8 @@ func (s *rtuiSession) mouseClickSignatureLocked(w *rtuiWidget, x, y int) string 
 		if y <= content.y {
 			return "query"
 		}
-		filtered := rtuiFuzzyFiltered(w)
-		listH := content.h - 1
-		if listH < 1 {
-			listH = 1
-		}
-		offset := 0
-		if len(filtered) > listH && w.selected >= listH {
-			offset = w.selected - listH + 1
-		}
+		listH := rtuiFuzzyListHeight(content)
+		offset := rtuiFuzzyListOffset(w, listH)
 		return fmt.Sprintf("item:%d", offset+(y-content.y-1))
 	case "calendar":
 		if day, ok := s.calendarDayAt(w, x, y); ok {
@@ -4798,7 +4855,7 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 						idx = n - 1
 					}
 					if idx != hit.selected {
-						hit.selected = idx
+						rtuiListSetSelected(hit, hit.contentRect(s.theme).h, idx)
 						s.renderDirty = true
 						actionEv = rtuiSelectEvent(hit)
 					}
@@ -6080,6 +6137,7 @@ func (s *rtuiSession) handleTreeKeyLocked(w *rtuiWidget, ev map[string]any, key 
 		idx = n - 1
 	}
 	old := idx
+	content := w.contentRect(s.theme)
 	switch key {
 	case "up":
 		idx--
@@ -6099,7 +6157,7 @@ func (s *rtuiSession) handleTreeKeyLocked(w *rtuiWidget, ev map[string]any, key 
 		if nodes[idx].branch && nodes[idx].expanded {
 			expanded, ok, text := rtuiTreeToggleNode(w.items, idx)
 			if ok {
-				w.selected = idx
+				rtuiTreeSetSelected(w, content.h, idx)
 				s.renderDirty = true
 				return rtuiTreeToggleEvent(w, idx, expanded, text), true
 			}
@@ -6118,7 +6176,7 @@ func (s *rtuiSession) handleTreeKeyLocked(w *rtuiWidget, ev map[string]any, key 
 			} else {
 				expanded, ok, text := rtuiTreeToggleNode(w.items, idx)
 				if ok {
-					w.selected = idx
+					rtuiTreeSetSelected(w, content.h, idx)
 					s.renderDirty = true
 					return rtuiTreeToggleEvent(w, idx, expanded, text), true
 				}
@@ -6134,7 +6192,7 @@ func (s *rtuiSession) handleTreeKeyLocked(w *rtuiWidget, ev map[string]any, key 
 		if nodes[idx].branch {
 			expanded, ok, text := rtuiTreeToggleNode(w.items, idx)
 			if ok {
-				w.selected = idx
+				rtuiTreeSetSelected(w, content.h, idx)
 				s.renderDirty = true
 				return rtuiTreeToggleEvent(w, idx, expanded, text), true
 			}
@@ -6145,7 +6203,7 @@ func (s *rtuiSession) handleTreeKeyLocked(w *rtuiWidget, ev map[string]any, key 
 		return ev, false
 	}
 	if idx != old {
-		w.selected = idx
+		rtuiTreeSetSelected(w, content.h, idx)
 		s.renderDirty = true
 		return rtuiTreeSelectEvent(w, idx), true
 	}
@@ -6754,7 +6812,7 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 				next = len(filtered) - 1
 			}
 			if next != idx {
-				hit.selected = next
+				rtuiFuzzySetSelected(hit, rtuiFuzzyListHeight(hit.contentRect(s.theme)), next)
 				s.renderDirty = true
 				return map[string]any{
 					"type": "select", "widget": hit.id, "index": next, "selected": next,
@@ -6813,7 +6871,7 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 					next = n - 1
 				}
 				if next != idx {
-					hit.selected = next
+					rtuiTreeSetSelected(hit, hit.contentRect(s.theme).h, next)
 					s.renderDirty = true
 					return rtuiTreeSelectEvent(hit, next), true
 				}
