@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -865,6 +868,224 @@ func TestArgsRunInternalPolicyAndHelpErrors(t *testing.T) {
 	}
 	if errs, ok := res["errors"].([]any); !ok || len(errs) != 0 {
 		t.Fatalf("help stale errors not cleared: %#v", res["errors"])
+	}
+}
+
+func TestArgsValidationAndMissingValues(t *testing.T) {
+	parseSpec := func(spec map[string]any) map[string]any {
+		parsed, err := argsParseSpec(spec)
+		if err != nil {
+			t.Fatalf("unexpected spec error: %v", err)
+		}
+		return argsRunParse(parsed, nil)
+	}
+	_ = parseSpec
+	// Count defaults accept non-negative integers and increment.
+	countSpec := map[string]any{
+		"program": "t",
+		"options": []any{
+			map[string]any{"name": "verbose", "short": "v", "type": "count", "default": 2},
+		},
+	}
+	parsed, err := argsParseSpec(countSpec)
+	if err != nil {
+		t.Fatalf("count default 2: %v", err)
+	}
+	res := argsRunParse(parsed, nil)
+	if res["ok"] != true || res["options"].(map[string]any)["verbose"] != 2 {
+		t.Fatalf("count default result = %#v", res)
+	}
+	res = argsRunParse(parsed, []string{"-v"})
+	if res["ok"] != true || res["options"].(map[string]any)["verbose"] != 3 {
+		t.Fatalf("count increment from default = %#v", res)
+	}
+	for _, bad := range []any{-1, 1.5, "2", true} {
+		badSpec := map[string]any{
+			"program": "t",
+			"options": []any{
+				map[string]any{"name": "verbose", "type": "count", "default": bad},
+			},
+		}
+		if _, err := argsParseSpec(badSpec); err == nil {
+			t.Fatalf("count default %#v should fail", bad)
+		}
+	}
+	countChoices := map[string]any{
+		"program": "t",
+		"options": []any{
+			map[string]any{"name": "verbose", "type": "count", "choices": []any{1, 2}},
+		},
+	}
+	if _, err := argsParseSpec(countChoices); err == nil || !strings.Contains(err.Error(), "choices are not valid for count") {
+		t.Fatalf("count choices error = %v", err)
+	}
+	// Boolean choices are enforced for explicit and implicit values.
+	boolChoices := map[string]any{
+		"program": "t",
+		"options": []any{
+			map[string]any{"name": "enabled", "long": "enabled", "type": "bool", "choices": []any{true}},
+		},
+	}
+	parsed, err = argsParseSpec(boolChoices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = argsRunParse(parsed, []string{"--enabled=false"})
+	if res["ok"] != false || !strings.Contains(res["error"].(string), "expected one of true") {
+		t.Fatalf("bool choice false accepted: %#v", res)
+	}
+	res = argsRunParse(parsed, []string{"--enabled"})
+	if res["ok"] != true || res["options"].(map[string]any)["enabled"] != true {
+		t.Fatalf("bool choice true rejected: %#v", res)
+	}
+	boolChoices["options"].([]any)[0].(map[string]any)["choices"] = []any{false}
+	parsed, err = argsParseSpec(boolChoices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = argsRunParse(parsed, []string{"--enabled"})
+	if res["ok"] != false || !strings.Contains(res["error"].(string), "expected one of false") {
+		t.Fatalf("implicit bool true violated choices: %#v", res)
+	}
+	// Option-looking separate values are rejected; attached/equals and negative numbers work.
+	valueSpec := map[string]any{
+		"program": "t",
+		"options": []any{
+			map[string]any{"name": "output", "short": "o", "long": "output", "type": "string"},
+			map[string]any{"name": "verbose", "short": "v", "long": "verbose", "type": "bool"},
+			map[string]any{"name": "jobs", "short": "j", "long": "jobs", "type": "int"},
+			map[string]any{"name": "ratio", "long": "ratio", "type": "number"},
+		},
+	}
+	parsed, err = argsParseSpec(valueSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingCases := [][]string{
+		{"--output", "--verbose"},
+		{"-o", "-v"},
+		{"--jobs", "--verbose"},
+		{"--output", "--"},
+	}
+	for _, argv := range missingCases {
+		res = argsRunParse(parsed, argv)
+		if res["ok"] != false || !strings.Contains(res["error"].(string), "requires a value") {
+			t.Fatalf("missing value %v = %#v", argv, res)
+		}
+	}
+	res = argsRunParse(parsed, []string{"--output=-x"})
+	if res["ok"] != true || res["options"].(map[string]any)["output"] != "-x" {
+		t.Fatalf("equals option value = %#v", res)
+	}
+	res = argsRunParse(parsed, []string{"-o-x"})
+	if res["ok"] != true || res["options"].(map[string]any)["output"] != "-x" {
+		t.Fatalf("attached option value = %#v", res)
+	}
+	res = argsRunParse(parsed, []string{"--jobs", "-3"})
+	if res["ok"] != true || res["options"].(map[string]any)["jobs"] != -3 {
+		t.Fatalf("negative int value = %#v", res)
+	}
+	res = argsRunParse(parsed, []string{"--ratio", "-1.5"})
+	if res["ok"] != true || res["options"].(map[string]any)["ratio"] != -1.5 {
+		t.Fatalf("negative number value = %#v", res)
+	}
+	res = argsRunParse(parsed, []string{"--output", "-"})
+	if res["ok"] != true || res["options"].(map[string]any)["output"] != "-" {
+		t.Fatalf("lone dash value = %#v", res)
+	}
+	// Positional ordering validation.
+	badPos := map[string]any{
+		"program": "t",
+		"positionals": []any{
+			map[string]any{"name": "prefix", "required": false},
+			map[string]any{"name": "filename", "required": true},
+		},
+	}
+	if _, err := argsParseSpec(badPos); err == nil || !strings.Contains(err.Error(), "required positional cannot follow") {
+		t.Fatalf("optional before required error = %v", err)
+	}
+	badVariadic := map[string]any{
+		"program": "t",
+		"positionals": []any{
+			map[string]any{"name": "prefix", "required": false},
+			map[string]any{"name": "rest", "variadic": true, "required": true},
+		},
+	}
+	if _, err := argsParseSpec(badVariadic); err == nil || !strings.Contains(err.Error(), "required positional cannot follow") {
+		t.Fatalf("optional before required variadic error = %v", err)
+	}
+	// Presence-only help flags reject attached values.
+	helpSpec := map[string]any{
+		"program": "t",
+		"options": []any{
+			map[string]any{"name": "plain-help", "long": "plain-help", "type": "bool", "help_view": "text"},
+		},
+	}
+	parsed, err = argsParseSpec(helpSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range [][]string{{"--plain-help=false"}, {"--plain-help=true"}, {"--help=true"}} {
+		res = argsRunParse(parsed, argv)
+		if res["ok"] != false || res["help"] != false || !strings.Contains(res["error"].(string), "does not take a value") {
+			t.Fatalf("help attached value %v = %#v", argv, res)
+		}
+	}
+	res = argsRunParse(parsed, []string{"--plain-help"})
+	if res["ok"] != true || res["help"] != true {
+		t.Fatalf("plain-help presence = %#v", res)
+	}
+	res = argsRunParse(parsed, []string{"--help"})
+	if res["ok"] != true || res["help"] != true {
+		t.Fatalf("help presence = %#v", res)
+	}
+}
+
+func TestArgsRunCLISubprocess(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "za-args-cli-test")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build za binary: %v\n%s", err, out)
+	}
+	script := filepath.Join(t.TempDir(), "cli.za")
+	scriptCode := `spec = map(
+    .program "argtest",
+    .options [
+        map(.name "output", .short "o", .long "output", .type "string", .required true),
+    ]
+)
+res = args::run(spec, argv())
+println res.options.output
+`
+	if err := os.WriteFile(script, []byte(scriptCode), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(argv ...string) (string, string, int) {
+		cmd := exec.Command(exe, append([]string{script}, argv...)...)
+		var out, errb bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &errb
+		err := cmd.Run()
+		code := 0
+		if err != nil {
+			ee, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatalf("run %v: %v", argv, err)
+			}
+			code = ee.ExitCode()
+		}
+		return out.String(), errb.String(), code
+	}
+	stdout, stderr, code := run("--help")
+	if code != 0 || !strings.Contains(stdout, "Usage:") || stderr != "" {
+		t.Fatalf("CLI help: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	stdout, stderr, code = run("-o", "out.txt")
+	if code != 0 || strings.TrimSpace(stdout) != "out.txt" || stderr != "" {
+		t.Fatalf("CLI success: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	stdout, stderr, code = run("--bogus")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "error:") || !strings.Contains(stderr, "Try '--help'") {
+		t.Fatalf("CLI error: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 

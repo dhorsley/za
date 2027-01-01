@@ -4311,6 +4311,14 @@ func argsChoiceAllowed(v any, choices []any) bool {
 	return false
 }
 
+func argsChoiceList(choices []any) string {
+	vals := make([]string, 0, len(choices))
+	for _, c := range choices {
+		vals = append(vals, fmt.Sprint(c))
+	}
+	return strings.Join(vals, ", ")
+}
+
 func argsConvertScalar(typ, raw string, choices []any, hasChoices bool) (any, error) {
 	var out any
 	switch typ {
@@ -4338,11 +4346,7 @@ func argsConvertScalar(typ, raw string, choices []any, hasChoices bool) (any, er
 		return nil, fmt.Errorf("unsupported option type %q", typ)
 	}
 	if hasChoices && !argsChoiceAllowed(out, choices) {
-		vals := make([]string, 0, len(choices))
-		for _, c := range choices {
-			vals = append(vals, fmt.Sprint(c))
-		}
-		return nil, fmt.Errorf("expected one of %s, got %q", strings.Join(vals, ", "), raw)
+		return nil, fmt.Errorf("expected one of %s, got %q", argsChoiceList(choices), raw)
 	}
 	return out, nil
 }
@@ -4364,6 +4368,16 @@ func argsZeroValue(def argsOptionSpec) any {
 }
 
 func argsNormalizeDefault(def argsOptionSpec) (any, error) {
+	if def.Type == "count" {
+		n, err := argsIntOption(map[string]any{"default": def.Default}, "default", 0)
+		if err != nil {
+			return nil, fmt.Errorf("invalid default for option %q: %v", def.Name, err)
+		}
+		if n < 0 {
+			return nil, fmt.Errorf("invalid default for option %q: count default must be non-negative", def.Name)
+		}
+		return n, nil
+	}
 	if def.Repeatable {
 		arr, ok := def.Default.([]any)
 		if !ok {
@@ -4512,6 +4526,9 @@ func argsParseOptions(raw any, scope string) ([]argsOptionSpec, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s option %q: %v", scope, name, err)
 		}
+		if hasChoices && typ == "count" {
+			return nil, fmt.Errorf("%s option %q: choices are not valid for count options", scope, name)
+		}
 		help, err := argsStringOption(m, "help", "")
 		if err != nil {
 			return nil, err
@@ -4576,6 +4593,7 @@ func argsParsePositionals(raw any, scope string) ([]argsPositionalSpec, error) {
 		return nil, fmt.Errorf("%s positionals must be an array", scope)
 	}
 	out := make([]argsPositionalSpec, 0, len(list))
+	seenOptional := false
 	for idx, item := range list {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -4610,6 +4628,12 @@ func argsParsePositionals(raw any, scope string) ([]argsPositionalSpec, error) {
 		}
 		if variadic && idx != len(list)-1 {
 			return nil, fmt.Errorf("%s positional %q: variadic must be last", scope, name)
+		}
+		if required && seenOptional {
+			return nil, fmt.Errorf("%s positional %q: required positional cannot follow an optional positional", scope, name)
+		}
+		if !required {
+			seenOptional = true
 		}
 		choices, hasChoices, err := argsNormalizeChoices(m["choices"])
 		if err != nil {
@@ -4904,6 +4928,9 @@ func argsApplyOption(def argsOptionSpec, raw string, hasRaw bool, values map[str
 			}
 			val = b
 		}
+		if def.HasChoices && !argsChoiceAllowed(val, def.Choices) {
+			return fmt.Errorf("option %s: expected one of %s, got %v", argsOptionLabel(def), argsChoiceList(def.Choices), val)
+		}
 		values[def.Name] = val
 		provided[def.Name] = true
 		return nil
@@ -4965,6 +4992,25 @@ func argsSetResultErrors(res map[string]any, errors []string) {
 	res["ok"] = false
 }
 
+func argsAllowsSeparateValue(def argsOptionSpec, tok string) bool {
+	if tok == "" || tok == "-" {
+		return true
+	}
+	if !strings.HasPrefix(tok, "-") {
+		return true
+	}
+	switch def.Type {
+	case "int":
+		_, err := strconv.Atoi(tok)
+		return err == nil
+	case "number":
+		n, err := strconv.ParseFloat(tok, 64)
+		return err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
+	default:
+		return false
+	}
+}
+
 func argsRunParse(spec *argsSpec, tokens []string) map[string]any {
 	res := argsParseResultMap()
 	rootCtx, err := argsBuildContext(spec, "")
@@ -5011,6 +5057,10 @@ func argsRunParse(spec *argsSpec, tokens []string) map[string]any {
 				hasEq = true
 			}
 			if curCtx.HelpLong != "" && name == curCtx.HelpLong {
+				if hasEq {
+					cmdError(fmt.Sprintf("option --%s does not take a value", name))
+					continue
+				}
 				helpRequested = true
 				break
 			}
@@ -5021,6 +5071,10 @@ func argsRunParse(spec *argsSpec, tokens []string) map[string]any {
 			}
 			def := curCtx.Options[idx]
 			if def.HelpView != "" {
+				if hasEq {
+					cmdError(fmt.Sprintf("option %s does not take a value", argsOptionLabel(def)))
+					continue
+				}
 				helpRequested = true
 				helpFormatOverride = def.HelpView
 				break
@@ -5039,6 +5093,11 @@ func argsRunParse(spec *argsSpec, tokens []string) map[string]any {
 				if !hasEq {
 					if i+1 >= len(tokens) {
 						cmdError(fmt.Sprintf("option %s requires a value", argsOptionLabel(def)))
+						continue
+					}
+					next := tokens[i+1]
+					if !argsAllowsSeparateValue(def, next) {
+						cmdError(fmt.Sprintf("option %s requires a value before option-like token %q; use %s=%s or attached syntax", argsOptionLabel(def), next, argsOptionLabel(def), next))
 						continue
 					}
 					i++
@@ -5087,6 +5146,12 @@ func argsRunParse(spec *argsSpec, tokens []string) map[string]any {
 				} else {
 					if i+1 >= len(tokens) {
 						cmdError(fmt.Sprintf("option %s requires a value", argsOptionLabel(def)))
+						consumed = true
+						break
+					}
+					next := tokens[i+1]
+					if !argsAllowsSeparateValue(def, next) {
+						cmdError(fmt.Sprintf("option %s requires a value before option-like token %q; use attached syntax for option-like values", argsOptionLabel(def), next))
 						consumed = true
 						break
 					}

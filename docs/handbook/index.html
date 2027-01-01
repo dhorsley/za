@@ -3557,9 +3557,11 @@ endif</code></pre>
 <p><code>args::</code> provides a structured argument parser alongside
 the existing <code>INPUT</code>,
 <code>argc()</code>/<code>argv()</code>, manual parsing, and
-module-based approaches. It is an alternative, not a replacement: it
-does not read, modify, or consume <code>argv()</code> unless you pass it
-explicitly.</p>
+module-based approaches. It is an alternative, not a replacement: when
+no argument array is passed, <code>args::parse()</code> and
+<code>args::run()</code> read the current application arguments
+(<code>argv()</code>), but they never modify or consume them. Pass an
+explicit array to override that default.</p>
 <ul>
 <li><code>args::parse(spec[, arguments])</code> returns a result map. It
 never prints or exits.</li>
@@ -3581,9 +3583,22 @@ and <code>.help_width</code>.</li>
 (<code>--output=FILE</code>), and <code>--</code> termination.</li>
 <li>Option types: <code>bool</code>, <code>string</code>,
 <code>int</code>, <code>number</code>, and <code>count</code>.</li>
-<li>Options may be required, have defaults/choices, or be
-repeatable.</li>
-<li>Positionals may be required, optional, typed, or variadic.</li>
+<li>Options may be required, have defaults, or be repeatable.
+<code>bool</code> and <code>count</code> options cannot be repeatable;
+<code>count</code> options cannot use <code>.choices</code>; count
+defaults must be non-negative integers. <code>.choices</code> is
+validated for boolean, string, int, and number options and for
+positionals.</li>
+<li>Positionals may be required, optional, typed, or variadic. Required
+positionals must precede optional positionals, and a variadic positional
+must be last. An optional positional preceding a required positional is
+rejected during spec validation.</li>
+<li>Separate option values that look like options (starting with
+<code>-</code>) are rejected as missing values to avoid silently
+consuming flags. Use <code>--opt=value</code> or an attached short value
+such as <code>-o-value</code> for option-looking strings. Lone
+<code>-</code> and negative numeric values for
+<code>int</code>/<code>number</code> options are allowed.</li>
 <li>Optional one-level subcommands provide context-sensitive help.</li>
 <li><code>-h</code>/<code>--help</code> are added automatically unless
 <code>.auto_help false</code> or a declared option claims those
@@ -3591,7 +3606,9 @@ spellings. A boolean option with <code>.help_view "text"</code> or
 <code>.help_view "markdown"</code> acts as a first-class help request:
 the parser stops, bypasses required-argument validation, and returns
 <code>.help true</code>, <code>.help_context</code>, and
-<code>.help_text</code> in that format.</li>
+<code>.help_text</code> in that format. Automatic help and help-view
+flags are presence-only and reject attached <code>=value</code>
+forms.</li>
 <li>Help text supports multiline strings,
 <code>\n</code>/<code>[#SOL]</code> breaks, Za colour markup such as
 <code>[#4]</code>, <code>[#bold]</code>, and <code>[#-]</code>, and
@@ -4732,7 +4749,7 @@ library</a></p>
 <p><strong>Functions (3):</strong></p>
 <p>These functions are namespace-local and are called with the
 <code>args::</code> prefix.</p>
-<p>args::help, args::parse, args::run, args::run</p>
+<p>args::help, args::parse, args::run</p>
 <h2 id="array">array</h2>
 <p><strong>Functions (22):</strong></p>
 <p>argmax, argmin, concatenate, det, det_big, find, flatten, identity,
