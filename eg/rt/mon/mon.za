@@ -3746,6 +3746,7 @@ def help_markdown_text()
     txt += "- `8` - disk I/O throughput and IOPS\n"
     txt += "- `9` - Docker info, containers, images, networks and ports (when Docker is running)\n"
     txt += "  - Docker inspect modal: Up/Down/PgUp/PgDn scroll; Copy text copies inspect + derived run/Compose snippets\n"
+    txt += "  - Env checkbox: off by default; environment values are hidden/omitted until explicitly enabled (may contain secrets)\n"
     txt += "  - Docker containers: state filter dropdown; Enter/double-click inspect; right-click start/stop/restart/pause/unpause/remove/copy\n"
     txt += "  - Docker images: Enter/double-click inspect; right-click remove/copy; inspect shows derived docker run and Compose snippets\n"
     txt += "- `v` - SMART details for selected disk\n\n"
@@ -5056,80 +5057,262 @@ def docker_inspect_run(kind, id)
     return out
 end
 
-def docker_sh_quote(s)
-    t = docker_clean(s)
-    return if t == "", "''"
-    return if t ~ "^[A-Za-z0-9_./:@%+=,-]+$", t
-    return "'" + replace(t, "'", "'\"'\"'") + "'"
+def docker_raw_str(m, k)
+    return scalar_text(jget(m, k))
 end
 
-def docker_inspect_lines(kind, id, res)
-    lines = []
+def docker_display_text(s)
+    t = replace(s, "\r", " ")
+    t = replace(t, "\n", " ")
+    t = replace(t, "\t", " ")
+    t = replace(t, "[[:cntrl:]]", " ")
+    return t
+end
+
+def docker_sh_quote(s)
+    return if s == "", "''"
+    return if s ~ "^[A-Za-z0-9_./:@%+=,-]+$", s
+    return "'" + replace(s, "'", "'\"'\"'") + "'"
+end
+
+def docker_yaml_quote(s)
+    bs = char(92)
+    out = "\""
+    parts = s.split("")
+    if parts.len > 0
+        for i = 0 to parts.len - 1
+            ch = parts[i]
+            if ch == bs
+                out += bs + bs
+            else if ch == "\""
+                out += bs + "\""
+            else if ch == "\n"
+                out += bs + "n"
+            else if ch == "\r"
+                out += bs + "r"
+            else if ch == "\t"
+                out += bs + "t"
+            else if ch == "$"
+                out += "$$"
+            else if ch ~ "^[[:cntrl:]]$"
+                out += bs + "x" + hex_encode(ch)
+            else
+                out += ch
+            endif
+        endfor
+    endif
+    out += "\""
+    return out
+end
+
+def docker_env_redacted(evs)
+    idx = strpos(evs, "=")
+    return if idx >= 0, evs[:idx] + "=<redacted>"
+    return evs + "=<redacted>"
+end
+
+def docker_port_binding(hip, hp, cport)
+    return if hp == "", ""
+    host = hip
+    if host != "" and strpos(host, ":") >= 0 and host[0] != "["
+        host = "[" + host + "]"
+    endif
+    if host != ""
+        return host + ":" + hp + ":" + cport
+    endif
+    return hp + ":" + cport
+end
+
+def docker_volume_source(m)
+    if jstr(m, "Type") == "volume"
+        nm = jstr(m, "Name")
+        return if nm != "", nm
+    endif
+    return jstr(m, "Source")
+end
+
+def docker_emit(out, disp_line, copy_line)
+    out["disp"] = out["disp"].append(disp_line)
+    out["copy"] = out["copy"].append(copy_line)
+end
+
+def docker_emit_env(out, env, include_env)
+    line = "Environment (" + env.len.as_string + "):"
+    docker_emit(out, line, line)
+    if env.len <= 0
+        docker_emit(out, "  (none)", "  (none)")
+        return
+    endif
+    if not include_env
+        note = "  (values hidden — enable checkbox to show; may contain secrets)"
+        docker_emit(out, note, note)
+    endif
+    foreach e in env
+        raw = scalar_text(e)
+        if include_env
+            docker_emit(out, "  " + docker_display_text(raw), "  " + raw)
+        else
+            red = "  " + docker_display_text(docker_env_redacted(raw))
+            docker_emit(out, red, red)
+        endif
+    endfor
+end
+
+def docker_emit_ports(out, ports)
+    docker_emit(out, "", "")
+    docker_emit(out, "Ports:", "Ports:")
+    if ports is map
+        pks = keys(ports)
+        pks = pks.sort()
+        if pks.len > 0
+            for pi = 0 to pks.len - 1
+                pk = pks[pi].as_string
+                pv = ports[pks[pi]]
+                specs = []
+                if pv != nil and type(pv) == "[]any"
+                    for bi = 0 to pv.len - 1
+                        b = pv[bi]
+                        spec = docker_port_binding(jstr(b, "HostIp"), jstr(b, "HostPort"), pk)
+                        on spec != "" do specs = specs.append(spec)
+                    endfor
+                endif
+                line = "  " + docker_display_text(pk)
+                if specs.len > 0
+                    line += " -> " + docker_display_text(specs.join(", "))
+                else
+                    line += " (not published)"
+                endif
+                docker_emit(out, line, line)
+            endfor
+        else
+            docker_emit(out, "  (none)", "  (none)")
+        endif
+    else if ports != nil
+        docker_emit(out, "  (invalid port data)", "  (invalid port data)")
+    else
+        docker_emit(out, "  (none)", "  (none)")
+    endif
+end
+
+def docker_emit_mounts(out, mounts)
+    docker_emit(out, "", "")
+    line = "Mounts (" + mounts.len.as_string + "):"
+    docker_emit(out, line, line)
+    if mounts.len > 0
+        foreach m in mounts
+            tp = docker_display_text(jstr(m, "Type"))
+            src = docker_display_text(docker_volume_source(m))
+            dst = docker_display_text(jstr(m, "Destination"))
+            rw = "rw"
+            on jget(m, "RW") == false do rw = "ro"
+            line = "  " + tp + " " + src + " -> " + dst + " (" + rw + ")"
+            docker_emit(out, line, line)
+        endfor
+    else
+        docker_emit(out, "  (none)", "  (none)")
+    endif
+end
+
+def docker_emit_partial_notes(out, env, include_env)
+    docker_emit(out, "  # Review before running. Not reconstructed:", "  # Review before running. Not reconstructed:")
+    docker_emit(out, "  # entrypoint/cmd/workdir/user overrides, networks, resource limits,", "  # entrypoint/cmd/workdir/user overrides, networks, resource limits,")
+    docker_emit(out, "  # security/capability options, healthchecks, labels, and other settings.", "  # security/capability options, healthchecks, labels, and other settings.")
+    if env.len > 0
+        if include_env
+            line = "  # Environment values included — copied output may contain secrets."
+        else
+            line = "  # Environment values omitted (" + env.len.as_string + " entries) — use checkbox to include (may contain secrets)."
+        endif
+        docker_emit(out, line, line)
+    endif
+end
+
+def docker_inspect_content(kind, id, res, include_env)
+    out = map(.disp [], .copy [])
     if res["ok"] != true or res["obj"] == nil
-        lines = lines.append("Unable to inspect " + kind + " " + id)
-        on res["err"] != "" do lines = lines.append(res["err"])
-        return lines
+        line = "Unable to inspect " + kind + " " + id
+        docker_emit(out, line, line)
+        if res["err"] != ""
+            err = docker_display_text(res["err"])
+            docker_emit(out, err, err)
+        endif
+        return out
     endif
     obj = res["obj"]
     if kind == "image"
-        lines = lines.append("IMAGE " + jstr(obj, "Id"))
+        line = "IMAGE " + docker_display_text(jstr(obj, "Id"))
+        docker_emit(out, line, line)
         tags = docker_join_value(jget(obj, "RepoTags"))
         on tags == "" do tags = "<none>"
-        lines = lines.append("Tags: " + tags)
+        line = "Tags: " + tags
+        docker_emit(out, line, line)
         digests = docker_join_value(jget(obj, "RepoDigests"))
-        on digests != "" do lines = lines.append("Digests: " + digests)
-        lines = lines.append("Created: " + jstr(obj, "Created"))
-        lines = lines.append("Size: " + fmt_compact(jnum(obj, "Size", 0f)) + " (" + format("%.0f", jnum(obj, "Size", 0f)) + " bytes)")
-        lines = lines.append("Platform: " + jstr(obj, "Os") + "/" + jstr(obj, "Architecture") + " · variant " + docker_clean(jstr(obj, "Variant")))
+        if digests != ""
+            line = "Digests: " + digests
+            docker_emit(out, line, line)
+        endif
+        line = "Created: " + docker_display_text(jstr(obj, "Created"))
+        docker_emit(out, line, line)
+        line = "Size: " + fmt_compact(jnum(obj, "Size", 0f)) + " (" + format("%.0f", jnum(obj, "Size", 0f)) + " bytes)"
+        docker_emit(out, line, line)
+        line = "Platform: " + docker_display_text(jstr(obj, "Os")) + "/" + docker_display_text(jstr(obj, "Architecture")) + " · variant " + docker_display_text(jstr(obj, "Variant"))
+        docker_emit(out, line, line)
+        env = []
         cfg = jget(obj, "Config")
         if cfg != nil
             ep = docker_join_value(jget(cfg, "Entrypoint"))
-            on ep != "" do lines = lines.append("Entrypoint: " + ep)
+            on ep != "" do docker_emit(out, "Entrypoint: " + ep, "Entrypoint: " + ep)
             cmd = docker_join_value(jget(cfg, "Cmd"))
-            on cmd != "" do lines = lines.append("Cmd: " + cmd)
-            wd = jstr(cfg, "WorkingDir")
-            on wd != "" do lines = lines.append("WorkingDir: " + wd)
+            on cmd != "" do docker_emit(out, "Cmd: " + cmd, "Cmd: " + cmd)
+            wd = docker_display_text(jstr(cfg, "WorkingDir"))
+            on wd != "" do docker_emit(out, "WorkingDir: " + wd, "WorkingDir: " + wd)
             env = jarr(cfg, "Env")
-            if env.len > 0
-                lines = lines.append("Environment (" + env.len.as_string + "):")
-                foreach e in env
-                    lines = lines.append("  " + docker_clean(e.as_string))
-                endfor
-            endif
+            docker_emit_env(out, env, include_env)
             labels = jget(cfg, "Labels")
             if labels is map
                 lks = keys(labels)
+                lks = lks.sort()
                 if lks.len > 0
-                    lines = lines.append("Labels (" + lks.len.as_string + "):")
+                    line = "Labels (" + lks.len.as_string + "):"
+                    docker_emit(out, line, line)
                     for li = 0 to lks.len - 1
-                        lines = lines.append("  " + docker_clean(lks[li].as_string) + "=" + docker_clean(docker_join_value(labels[lks[li]])))
+                        line = "  " + docker_display_text(lks[li].as_string) + "=" + docker_display_text(docker_join_value(labels[lks[li]]))
+                        docker_emit(out, line, line)
                     endfor
                 endif
             endif
         endif
-        tag_for_run = jstr(obj, "Id")
+        raw_tag = jstr(obj, "Id")
         rtags = jget(obj, "RepoTags")
         if rtags != nil and type(rtags) == "[]any" and rtags.len > 0
-            cand = docker_clean(rtags[0].as_string)
-            on cand != "" and cand != "<none>:<none>" do tag_for_run = cand
+            cand = scalar_text(rtags[0])
+            on cand != "" and cand != "<none>:<none>" do raw_tag = cand
         endif
-        lines = lines.append("")
-        lines = lines.append("Derived docker run (copyable):")
-        lines = lines.append("  docker run --rm " + docker_sh_quote(tag_for_run))
-        lines = lines.append("Derived Compose service:")
-        lines = lines.append("  services:")
-        lines = lines.append("    image_service:")
-        lines = lines.append("      image: " + tag_for_run)
-        return lines
+        heading = "Derived docker run (partial template — review before use):"
+        docker_emit(out, "", "")
+        docker_emit(out, heading, heading)
+        runline = "docker run --rm " + docker_sh_quote(raw_tag)
+        docker_emit(out, "  " + docker_display_text(runline), "  " + runline)
+        docker_emit_partial_notes(out, env, include_env)
+        heading = "Derived Compose service (partial template — review before use):"
+        docker_emit(out, "", "")
+        docker_emit(out, heading, heading)
+        docker_emit(out, "  services:", "  services:")
+        docker_emit(out, "    image_service:", "    image_service:")
+        line = "      image: " + docker_yaml_quote(raw_tag)
+        docker_emit(out, line, line)
+        docker_emit_partial_notes(out, env, include_env)
+        return out
     endif
-    name = docker_clean(jstr(obj, "Name"))
-    on name == "" do name = "unknown"
+    raw_name = jstr(obj, "Name")
+    name_disp = docker_display_text(raw_name)
+    on name_disp == "" do name_disp = "unknown"
     state = jget(obj, "State")
-    status = jstr(state, "Status")
+    status = docker_display_text(jstr(state, "Status"))
     health = ""
     if state != nil
         hs = jget(state, "Health")
-        on hs != nil do health = jstr(hs, "Status")
+        on hs != nil do health = docker_display_text(jstr(hs, "Status"))
     endif
     cfg = jget(obj, "Config")
     on cfg == nil do cfg = map()
@@ -5137,137 +5320,97 @@ def docker_inspect_lines(kind, id, res)
     on hc == nil do hc = map()
     ns = jget(obj, "NetworkSettings")
     on ns == nil do ns = map()
-    image_name = docker_clean(jstr(cfg, "Image"))
-    lines = lines.append("CONTAINER " + name + "  (" + id + ")")
+    image_raw = jstr(cfg, "Image")
+    line = "CONTAINER " + name_disp + "  (" + docker_display_text(id) + ")"
+    docker_emit(out, line, line)
     st_txt = status
     on st_txt == "" do st_txt = "unknown"
     on health != "" do st_txt += " · health " + health
-    lines = lines.append("State: " + st_txt + " · Created: " + jstr(obj, "Created"))
-    lines = lines.append("Image: " + image_name)
+    line = "State: " + st_txt + " · Created: " + docker_display_text(jstr(obj, "Created"))
+    docker_emit(out, line, line)
+    line = "Image: " + docker_display_text(image_raw)
+    docker_emit(out, line, line)
     rid = jstr(obj, "Image")
-    on rid != "" do lines = lines.append("Image ID: " + rid)
+    if rid != ""
+        line = "Image ID: " + docker_display_text(rid)
+        docker_emit(out, line, line)
+    endif
     ep = docker_join_value(jget(cfg, "Entrypoint"))
-    on ep != "" do lines = lines.append("Entrypoint: " + ep)
+    on ep != "" do docker_emit(out, "Entrypoint: " + ep, "Entrypoint: " + ep)
     cmd = docker_join_value(jget(cfg, "Cmd"))
-    on cmd != "" do lines = lines.append("Cmd: " + cmd)
-    wd = jstr(cfg, "WorkingDir")
-    on wd != "" do lines = lines.append("WorkingDir: " + wd)
+    on cmd != "" do docker_emit(out, "Cmd: " + cmd, "Cmd: " + cmd)
+    wd = docker_display_text(jstr(cfg, "WorkingDir"))
+    on wd != "" do docker_emit(out, "WorkingDir: " + wd, "WorkingDir: " + wd)
     rp = jget(hc, "RestartPolicy")
     rpname = jstr(rp, "Name")
-    on rpname != "" do lines = lines.append("Restart policy: " + rpname)
-    on jstr(obj, "Driver") != "" do lines = lines.append("Storage driver: " + jstr(obj, "Driver"))
-    lines = lines.append("")
-    lines = lines.append("Environment:")
+    if rpname != ""
+        line = "Restart policy: " + docker_display_text(rpname)
+        docker_emit(out, line, line)
+    endif
+    if jstr(obj, "Driver") != ""
+        line = "Storage driver: " + docker_display_text(jstr(obj, "Driver"))
+        docker_emit(out, line, line)
+    endif
+    docker_emit(out, "", "")
     env = jarr(cfg, "Env")
-    if env.len > 0
-        foreach e in env
-            lines = lines.append("  " + docker_clean(e.as_string))
-        endfor
-    else
-        lines = lines.append("  (none)")
-    endif
-    lines = lines.append("")
-    lines = lines.append("Ports:")
+    docker_emit_env(out, env, include_env)
     ports = jget(ns, "Ports")
-    if ports is map
-        pks = keys(ports)
-        if pks.len > 0
-            for pi = 0 to pks.len - 1
-                pk = pks[pi].as_string
-                pv = ports[pks[pi]]
-                hostpart = ""
-                if pv != nil and type(pv) == "[]any"
-                    for bi = 0 to pv.len - 1
-                        b = pv[bi]
-                        on bi > 0 do hostpart += ", "
-                        hostpart += jstr(b, "HostIp") + ":" + jstr(b, "HostPort")
-                    endfor
-                endif
-                if hostpart != ""
-                    lines = lines.append("  " + pk + " -> " + hostpart)
-                else
-                    lines = lines.append("  " + pk + " (not published)")
-                endif
-            endfor
-        else
-            lines = lines.append("  (none)")
-        endif
-    else if ports != nil
-        lines = lines.append("  (invalid port data)")
-    else
-        lines = lines.append("  (none)")
-    endif
+    docker_emit_ports(out, ports)
     mounts = jarr(obj, "Mounts")
-    lines = lines.append("")
-    lines = lines.append("Mounts (" + mounts.len.as_string + "):")
-    if mounts.len > 0
-        foreach m in mounts
-            src = jstr(m, "Source")
-            dst = jstr(m, "Destination")
-            tp = jstr(m, "Type")
-            rw = "rw"
-            on jget(m, "RW") == false do rw = "ro"
-            lines = lines.append("  " + tp + " " + src + " -> " + dst + " (" + rw + ")")
-        endfor
-    else
-        lines = lines.append("  (none)")
-    endif
-    lines = lines.append("")
-    lines = lines.append("Networks:")
+    docker_emit_mounts(out, mounts)
+    docker_emit(out, "", "")
+    docker_emit(out, "Networks:", "Networks:")
     nets = jget(ns, "Networks")
     if nets is map
         nks = keys(nets)
+        nks = nks.sort()
         if nks.len > 0
             for ni = 0 to nks.len - 1
                 nk = nks[ni].as_string
                 nv = nets[nks[ni]]
-                ip = jstr(nv, "IPAddress")
-                gw = jstr(nv, "Gateway")
-                lines = lines.append("  " + nk + " · IP " + ip + " · gw " + gw)
+                ip = docker_display_text(jstr(nv, "IPAddress"))
+                gw = docker_display_text(jstr(nv, "Gateway"))
+                line = "  " + docker_display_text(nk) + " · IP " + ip + " · gw " + gw
+                docker_emit(out, line, line)
             endfor
         else
-            lines = lines.append("  (none)")
+            docker_emit(out, "  (none)", "  (none)")
         endif
     else if nets != nil
-        lines = lines.append("  (invalid network data)")
+        docker_emit(out, "  (invalid network data)", "  (invalid network data)")
     else
-        lines = lines.append("  (none)")
+        docker_emit(out, "  (none)", "  (none)")
     endif
     labels = jget(cfg, "Labels")
     if labels is map
         lks = keys(labels)
+        lks = lks.sort()
         if lks.len > 0
-            lines = lines.append("")
-            lines = lines.append("Labels (" + lks.len.as_string + "):")
+            docker_emit(out, "", "")
+            line = "Labels (" + lks.len.as_string + "):"
+            docker_emit(out, line, line)
             for li = 0 to lks.len - 1
-                lines = lines.append("  " + docker_clean(lks[li].as_string) + "=" + docker_clean(docker_join_value(labels[lks[li]])))
+                line = "  " + docker_display_text(lks[li].as_string) + "=" + docker_display_text(docker_join_value(labels[lks[li]]))
+                docker_emit(out, line, line)
             endfor
         endif
     endif
-    lines = lines.append("")
-    lines = lines.append("Derived docker run (copyable):")
-    runname = docker_sh_quote(trim(name, 0, "/"))
-    runline = "  docker run -d --name " + runname
+    runline = "docker run -d --name " + docker_sh_quote(trim(raw_name, 0, "/"))
     on rpname != "" and rpname != "no" do runline += " --restart " + docker_sh_quote(rpname)
     comp_ports = []
     if ports is map
         pks = keys(ports)
+        pks = pks.sort()
         for pi = 0 to pks.len - 1
             pk = pks[pi].as_string
             pv = ports[pks[pi]]
             if pv != nil and type(pv) == "[]any"
                 for bi = 0 to pv.len - 1
                     b = pv[bi]
-                    hp = jstr(b, "HostPort")
-                    hip = jstr(b, "HostIp")
-                    if hp != ""
-                        if hip != "" and hip != "0.0.0.0" and hip != "::"
-                            runline += " -p " + docker_sh_quote(hip + ":" + hp + ":" + pk)
-                            comp_ports = comp_ports.append(docker_sh_quote(hip + ":" + hp + ":" + pk))
-                        else
-                            runline += " -p " + docker_sh_quote(hp + ":" + pk)
-                            comp_ports = comp_ports.append(docker_sh_quote(hp + ":" + pk))
-                        endif
+                    spec = docker_port_binding(jstr(b, "HostIp"), jstr(b, "HostPort"), pk)
+                    if spec != ""
+                        runline += " -p " + docker_sh_quote(spec)
+                        comp_ports = comp_ports.append(spec)
                     endif
                 endfor
             endif
@@ -5275,66 +5418,72 @@ def docker_inspect_lines(kind, id, res)
     endif
     comp_vols = []
     foreach m in mounts
-        src = docker_clean(jstr(m, "Source"))
-        dst = docker_clean(jstr(m, "Destination"))
+        src = docker_volume_source(m)
+        dst = jstr(m, "Destination")
         if src != "" and dst != ""
-            volspec = docker_sh_quote(src + ":" + dst)
-            if jget(m, "RW") == false
-                runline += " -v " + docker_sh_quote(src + ":" + dst + ":ro")
-                comp_vols = comp_vols.append(docker_sh_quote(src + ":" + dst + ":ro"))
-            else
-                runline += " -v " + volspec
-                comp_vols = comp_vols.append(volspec)
-            endif
+            spec = src + ":" + dst
+            on jget(m, "RW") == false do spec += ":ro"
+            runline += " -v " + docker_sh_quote(spec)
+            comp_vols = comp_vols.append(spec)
         endif
     endfor
     comp_env = []
-    foreach e in env
-        evs = docker_clean(e.as_string)
-        if evs != ""
-            runline += " -e " + docker_sh_quote(evs)
-            comp_env = comp_env.append(docker_sh_quote(evs))
-        endif
-    endfor
-    if image_name != ""
-        runline += " " + docker_sh_quote(image_name)
-    else
-        runline += " " + docker_sh_quote(id)
+    if include_env
+        foreach e in env
+            raw = scalar_text(e)
+            if raw != ""
+                runline += " -e " + docker_sh_quote(raw)
+                comp_env = comp_env.append(raw)
+            endif
+        endfor
     endif
-    lines = lines.append(runline)
-    svc = $lc trim(name, 0, "/")
+    image_arg = image_raw
+    on image_arg == "" do image_arg = id
+    runline += " " + docker_sh_quote(image_arg)
+    heading = "Derived docker run (partial template — review before use):"
+    docker_emit(out, "", "")
+    docker_emit(out, heading, heading)
+    docker_emit(out, "  " + docker_display_text(runline), "  " + runline)
+    docker_emit_partial_notes(out, env, include_env)
+    svc = $lc trim(raw_name, 0, "/")
     svc = replace(svc, "[^a-zA-Z0-9_-]", "-")
     on svc == "" do svc = "service"
-    lines = lines.append("")
-    lines = lines.append("Derived Compose service (copyable):")
-    lines = lines.append("  services:")
-    lines = lines.append("    " + svc + ":")
-    if image_name != ""
-        lines = lines.append("      image: " + image_name)
-    else
-        lines = lines.append("      image: " + id)
-    endif
-    lines = lines.append("      container_name: " + trim(name, 0, "/"))
-    on rpname != "" and rpname != "no" do lines = lines.append("      restart: " + rpname)
+    heading = "Derived Compose service (partial template — review before use):"
+    docker_emit(out, "", "")
+    docker_emit(out, heading, heading)
+    docker_emit(out, "  services:", "  services:")
+    docker_emit(out, "    " + svc + ":", "    " + svc + ":")
+    line = "      image: " + docker_yaml_quote(image_arg)
+    docker_emit(out, line, line)
+    line = "      container_name: " + docker_yaml_quote(trim(raw_name, 0, "/"))
+    docker_emit(out, line, line)
+    on rpname != "" and rpname != "no" do docker_emit(out, "      restart: " + docker_yaml_quote(rpname), "      restart: " + docker_yaml_quote(rpname))
     if comp_ports.len > 0
-        lines = lines.append("      ports:")
+        docker_emit(out, "      ports:", "      ports:")
         foreach cp in comp_ports
-            lines = lines.append("        - \"" + cp + "\"")
+            line = "        - " + docker_yaml_quote(cp)
+            docker_emit(out, line, line)
         endfor
     endif
     if comp_vols.len > 0
-        lines = lines.append("      volumes:")
+        docker_emit(out, "      volumes:", "      volumes:")
         foreach cv in comp_vols
-            lines = lines.append("        - \"" + cv + "\"")
+            line = "        - " + docker_yaml_quote(cv)
+            docker_emit(out, line, line)
         endfor
     endif
     if comp_env.len > 0
-        lines = lines.append("      environment:")
+        docker_emit(out, "      environment:", "      environment:")
         foreach ce in comp_env
-            lines = lines.append("        - \"" + replace(ce, "\"", "\\\"") + "\"")
+            line = "        - " + docker_yaml_quote(ce)
+            docker_emit(out, line, line)
         endfor
+    else if env.len > 0
+        line = "      # environment omitted (" + env.len.as_string + " entries); use checkbox to include (may contain secrets)"
+        docker_emit(out, line, line)
     endif
-    return lines
+    docker_emit_partial_notes(out, env, include_env)
+    return out
 end
 
 def docker_action_command(action, kind, id)
@@ -5388,6 +5537,24 @@ def docker_run_action(action, kind, id)
     return out
 end
 
+def docker_join_lines(lines)
+    out = ""
+    for li = 0 to lines.len - 1
+        on li > 0 do out += "\n"
+        out += lines[li]
+    endfor
+    return out
+end
+
+def docker_update_detail_content(kind, id, res, note)
+    content = docker_inspect_content(kind, id, res, docker_include_env)
+    disp = content["disp"]
+    copy_lines = content["copy"]
+    @docker_detail_copy_text = docker_join_lines(copy_lines)
+    rt::set(docker_detail_view, map(.items disp))
+    rt::set(docker_detail_msg, map(.text note))
+end
+
 def open_docker_detail(kind, id, note)
     if not docker_id_safe(kind, id)
         @status_note = "invalid Docker ID"
@@ -5396,7 +5563,6 @@ def open_docker_detail(kind, id, note)
         return
     endif
     res = docker_inspect_run(kind, id)
-    lines = docker_inspect_lines(kind, id, res)
     state = ""
     if kind == "container"
         on res["ok"] == true and res["obj"] != nil do state = $lc docker_clean(jstr(jget(res["obj"], "State"), "Status"))
@@ -5405,6 +5571,8 @@ def open_docker_detail(kind, id, note)
     @docker_detail_kind = kind
     @docker_detail_id = id
     @docker_detail_state = state
+    @docker_detail_res = res
+    @docker_include_env = false
     is_c = kind == "container"
     ok_obj = res["ok"] == true and res["obj"] != nil
     show_start = is_c and ok_obj and (state == "created" or state == "exited" or state == "dead")
@@ -5420,14 +5588,8 @@ def open_docker_detail(kind, id, note)
     rt::set(btn_docker_pause, map(.hidden not show_pause, .enabled show_pause))
     rt::set(btn_docker_unpause, map(.hidden not show_unpause, .enabled show_unpause))
     rt::set(btn_docker_remove, map(.hidden not show_remove, .enabled show_remove))
-    copy_txt = ""
-    for li = 0 to lines.len - 1
-        on li > 0 do copy_txt += "\n"
-        copy_txt += lines[li]
-    endfor
-    @docker_detail_copy_text = copy_txt
-    rt::set(docker_detail_view, map(.items lines))
-    rt::set(docker_detail_msg, map(.text note))
+    rt::set(chk_docker_env, map(.checked false, .hidden not ok_obj))
+    docker_update_detail_content(kind, id, res, note)
     title_txt = "Docker Inspect — "
     if kind == "image"
         title_txt += "Image " + id
@@ -5457,6 +5619,8 @@ def close_docker_detail()
     @docker_detail_id = ""
     @docker_detail_kind = ""
     @docker_detail_state = ""
+    @docker_detail_res = map()
+    @docker_include_env = false
     rt::set(docker_detail_modal, map(.hidden true))
     focus_page(tab_index)
     update_status()
@@ -6337,6 +6501,9 @@ btn_docker_copy = 0
 btn_docker_copy_text = 0
 btn_docker_close = 0
 docker_detail_copy_text = ""
+docker_detail_res = map()
+docker_include_env = false
+chk_docker_env = 0
 docker_detail_visible = false
 docker_detail_kind = ""
 docker_detail_id = ""
@@ -7226,6 +7393,13 @@ try
         .style_role "muted",
         .ellipsis true,
         .text ""
+    ))
+    chk_docker_env = add_widget(docker_detail_modal, "checkbox", map(
+        .text "Include env values in inspect/copy (may contain secrets)",
+        .checked false,
+        .height 1,
+        .expand false,
+        .tooltip "Off: environment values are hidden/omitted. On: raw environment values are included in inspect details and generated commands."
     ))
     docker_detail_buttons = add_widget(docker_detail_modal, "container", map(
         .layout "horizontal",
@@ -8426,6 +8600,17 @@ try
                         quit = true
                         continue
                     endif
+                    continue
+                endif
+                if kind == "change" and ev["widget"] == chk_docker_env and docker_detail_visible
+                    @docker_include_env = ev["checked"] == true
+                    if docker_include_env
+                        msg = "Env values included — copied output may contain secrets"
+                    else
+                        msg = "Env values hidden — generated commands omit environment settings"
+                    endif
+                    docker_update_detail_content(docker_detail_kind, docker_detail_id, docker_detail_res, msg)
+                    rt::render()
                     continue
                 endif
                 if kind == "activate"
