@@ -3739,6 +3739,79 @@ if not uuid_validate("not-a-uuid")
 endif
 ```
 
+### 38.20 Command-line arguments (`args::`)
+
+`args::` provides a structured argument parser alongside the existing `INPUT`,
+`argc()`/`argv()`, manual parsing, and module-based approaches. It is an
+alternative, not a replacement: it does not read, modify, or consume `argv()`
+unless you pass it explicitly.
+
+- `args::parse(spec[, arguments])` returns a result map. It never prints or exits.
+- `args::run(spec[, arguments][, options])` is a convenience CLI wrapper: it prints
+  help and exits 0 on help, prints an error and hint to stderr and exits 2 on
+  invalid usage, or returns the successful result map. `options` may override
+  `error_exit`, `help_exit`, and `hint`.
+- `args::help(spec[, context][, options])` returns formatted help text.
+- Spec fields include `.program`, `.usage`, `.description`, `.footer`,
+  `.options`, `.positionals`, `.commands`, `.help_format`, `.color`,
+  `.auto_help`, and `.help_width`.
+- Short and long options are supported, including clusters (`-abc`),
+  attached values (`-oFILE`), equals forms (`--output=FILE`), and `--` termination.
+- Option types: `bool`, `string`, `int`, `number`, and `count`.
+- Options may be required, have defaults/choices, or be repeatable.
+- Positionals may be required, optional, typed, or variadic.
+- Optional one-level subcommands provide context-sensitive help.
+- `-h`/`--help` are added automatically unless `.auto_help false` or a declared
+  option claims those spellings. A boolean option with `.help_view "text"` or
+  `.help_view "markdown"` acts as a first-class help request: the parser stops,
+  bypasses required-argument validation, and returns `.help true`,
+  `.help_context`, and `.help_text` in that format.
+- Help text supports multiline strings, `\n`/`[#SOL]` breaks, Za colour markup
+  such as `[#4]`, `[#bold]`, and `[#-]`, and optional Markdown rendering via
+  `md2ansi` with `.help_format "markdown"`.
+- `.color false`, or an `args::help(..., map(.color false))` override, produces
+  plain text with Za colour codes stripped.
+
+```za
+spec = map(
+    .program "mytool",
+    .usage "COMMAND [options] [ARGS]",
+    .description "Example tool.",
+    .help_format "markdown",   # or "text" (default)
+    .options [
+        map(.name "verbose", .short "v", .type "count", .help "Increase verbosity"),
+    ],
+    .commands map(
+        .convert map(
+            .help "Convert files",
+            .options [
+                map(.name "output", .short "o", .type "string", .metavar "FILE", .required true),
+                map(.name "tag", .long "tag", .type "string", .repeatable true),
+            ],
+            .positionals [
+                map(.name "input", .type "string", .required true),
+                map(.name "extra", .type "string", .variadic true),
+            ],
+        ),
+    ),
+)
+
+res = args::run(spec, argv())
+opts = res.options
+println opts.verbose
+println res.positionals
+```
+
+Useful result fields are `.ok`, `.options`, `.provided`, `.positionals`,
+`.command`, `.help`, `.help_context`, `.help_text`, `.error`, and `.errors`
+(accessed with dot syntax such as `res.help`; use brackets only for
+hyphenated or dynamic keys). For command help, use
+`args::help(spec, "convert")`, `convert --help`, or a declared help-view
+option such as `convert --plain-help`.
+
+See `eg/args` for the current example and `eg/args.legacy` for the preserved
+older `argv`/`argc`, `INPUT`, and manual parsing demonstrations.
+
 ---
 
 # Part XI — Sysadmin Cookbook
@@ -4871,6 +4944,14 @@ This appendix lists the available calls **by category**.
 
 > This appendix does not repeat full per-function documentation. The Za REPL supports `help` and `func(...)` lookups.
 > Also, the library is covered here: [za standard library](https://zalang.org/user/data/za/funpages/)
+
+## args
+
+**Functions (3):**
+
+These functions are namespace-local and are called with the `args::` prefix.
+
+args::help, args::parse, args::run, args::run
 
 ## array
 

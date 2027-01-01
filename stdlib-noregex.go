@@ -16,6 +16,7 @@ func buildStandardLib() {
 	resetNamespaceRegistrationWindow()
 	resetStdCategoryLocalFunctions()
 	buildInternalLib()
+	buildArgsLib()
 	buildPackageLib()
 	buildStringLib()
 	buildOsLib()

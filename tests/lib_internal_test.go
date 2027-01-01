@@ -154,7 +154,7 @@ func TestNamespaceFunctionMetadataAndFuncs(t *testing.T) {
 		t.Fatal("namespace metadata changed flat remove metadata")
 	}
 
-	// Structured namespace metadata lists all RTUI functions with their details.
+	// Structured namespace metadata lists namespace-local functions with details.
 	expected := []string{
 		"open", "close", "size", "clear", "put", "render", "invalidate",
 		"color_rgb", "color_index", "theme_default", "theme_set", "theme_get",
@@ -163,23 +163,29 @@ func TestNamespaceFunctionMetadataAndFuncs(t *testing.T) {
 		"clipboard_set", "clipboard_get", "set_title", "notify", "synchronized_output",
 		"bind_key", "unbind_key",
 	}
+	expectedArgs := []string{"help", "parse", "run"}
 	infos := sortedStdNamespaceFunctions()
-	if len(infos) != len(expected) {
-		t.Fatalf("namespace metadata has %d entries, want %d", len(infos), len(expected))
+	if len(infos) != len(expected)+len(expectedArgs) {
+		t.Fatalf("namespace metadata has %d entries, want %d", len(infos), len(expected)+len(expectedArgs))
 	}
 	seen := map[string]bool{}
 	for _, info := range infos {
-		if info.Category != "rt" {
+		if info.Category != "rt" && info.Category != "args" {
 			t.Fatalf("unexpected namespace category %q", info.Category)
 		}
-		if info.Qualified != "rt::"+info.Name || info.Help.action == "" {
+		if info.Qualified != info.Category+"::"+info.Name || info.Help.action == "" {
 			t.Fatalf("incomplete namespace metadata: %+v", info)
 		}
-		seen[info.Name] = true
+		seen[info.Qualified] = true
 	}
 	for _, name := range expected {
-		if !seen[name] {
+		if !seen["rt::"+name] {
 			t.Fatalf("namespace metadata missing rt::%s", name)
+		}
+	}
+	for _, name := range expectedArgs {
+		if !seen["args::"+name] {
+			t.Fatalf("namespace metadata missing args::%s", name)
 		}
 	}
 	if _, ok := lookupNamespaceFunctionHelp("rt::missing"); ok {
@@ -489,4 +495,405 @@ func keysOfStringSliceMap(m map[string][]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func argsTestSpec() map[string]any {
+	return map[string]any{
+		"program":     "demo",
+		"description": "Demo tool.",
+		"options": []any{
+			map[string]any{"name": "verbose", "short": "v", "type": "count", "help": "Increase verbosity"},
+			map[string]any{"name": "output", "short": "o", "long": "output", "type": "string", "metavar": "FILE", "help": "Output file"},
+			map[string]any{"name": "jobs", "short": "j", "long": "jobs", "type": "int", "default": 1, "choices": []any{1, 2, 4}, "help": "Worker count"},
+			map[string]any{"name": "tag", "long": "tag", "type": "string", "repeatable": true, "help": "Add tag"},
+			map[string]any{"name": "color", "long": "color", "type": "bool", "default": true, "help": "Use colour"},
+			map[string]any{"name": "need", "long": "need", "type": "string", "required": true, "help": "Required value"},
+		},
+		"positionals": []any{
+			map[string]any{"name": "input", "type": "string", "required": true, "help": "Input path"},
+			map[string]any{"name": "extra", "type": "string", "variadic": true, "help": "Extra paths"},
+		},
+	}
+}
+
+func TestArgsParseShortLongAndPositionals(t *testing.T) {
+	specRaw := argsTestSpec()
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := argsRunParse(spec, []string{
+		"-vv", "-j2", "-oout.txt", "--tag=one", "--tag", "two",
+		"--color=false", "--need", "value", "input.txt", "a.txt", "b.txt",
+	})
+	if res["ok"] != true {
+		t.Fatalf("parse failed: %v", res)
+	}
+	opts := res["options"].(map[string]any)
+	if opts["verbose"] != 2 || opts["jobs"] != 2 || opts["output"] != "out.txt" {
+		t.Fatalf("parsed options = %#v", opts)
+	}
+	if opts["color"] != false || opts["need"] != "value" {
+		t.Fatalf("parsed bool/required = %#v", opts)
+	}
+	tags, _ := opts["tag"].([]any)
+	if len(tags) != 2 || tags[0] != "one" || tags[1] != "two" {
+		t.Fatalf("repeatable tags = %#v", opts["tag"])
+	}
+	pos, _ := res["positionals"].([]any)
+	if len(pos) != 3 || pos[0] != "input.txt" || pos[1] != "a.txt" || pos[2] != "b.txt" {
+		t.Fatalf("positionals = %#v", res["positionals"])
+	}
+	prov := res["provided"].(map[string]any)
+	if prov["verbose"] != true || prov["jobs"] != true || prov["tag"] != true {
+		t.Fatalf("provided = %#v", prov)
+	}
+	if prov["color"] != true {
+		t.Fatalf("explicit bool option not marked provided: %#v", prov)
+	}
+	if _, ok := prov["output"]; !ok {
+		t.Fatalf("provided output missing: %#v", prov)
+	}
+}
+
+func TestArgsParseDefaultsTerminatorAndErrors(t *testing.T) {
+	spec, err := argsParseSpec(argsTestSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--need", "x", "in"}
+	res := argsRunParse(spec, base)
+	if res["ok"] != true {
+		t.Fatalf("defaults parse failed: %v", res)
+	}
+	opts := res["options"].(map[string]any)
+	if opts["jobs"] != 1 || opts["color"] != true || opts["verbose"] != 0 {
+		t.Fatalf("defaults = %#v", opts)
+	}
+	// -- terminates option parsing, so -x is a positional.
+	res = argsRunParse(spec, append(append([]string{}, base...), "--", "-x"))
+	if res["ok"] != true {
+		t.Fatalf("terminator parse failed: %v", res)
+	}
+	pos := res["positionals"].([]any)
+	if len(pos) != 2 || pos[1] != "-x" {
+		t.Fatalf("terminator positionals = %#v", pos)
+	}
+	cases := []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"unknown long", []string{"--need", "x", "--bogus"}, "unknown option '--bogus'"},
+		{"unknown short", []string{"--need", "x", "-q"}, "unknown option '-q'"},
+		{"missing value", []string{"--need", "x", "--output"}, "requires a value"},
+		{"invalid choice", []string{"--need", "x", "--jobs", "3"}, "expected one of"},
+		{"duplicate", []string{"--need", "x", "--output", "a", "--output", "b"}, "more than once"},
+		{"missing required option", []string{"in"}, "missing required option --need"},
+		{"missing positional", []string{"--need", "x"}, "missing required argument INPUT"},
+		{"unknown command", []string{"--need", "x"}, "missing required argument"},
+	}
+	for _, tc := range cases {
+		r := argsRunParse(spec, tc.argv)
+		if r["ok"] != false || !strings.Contains(r["error"].(string), tc.want) {
+			t.Fatalf("%s: res=%#v want %q", tc.name, r, tc.want)
+		}
+	}
+}
+
+func TestArgsHelpTextMarkupMultilineAndColor(t *testing.T) {
+	specRaw := argsTestSpec()
+	specRaw["description"] = "First line\nSecond line[#SOL]Third [#bold]bold[#-] line"
+	specRaw["footer"] = "Footer [i]line[/i]"
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := argsBuildContext(spec, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := argsRenderHelp(ctx, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "[#4][#bold]demo[#-]") || !strings.Contains(out, "[#6][#bold]Usage:[#-]") {
+		t.Fatalf("text help missing generated styling: %q", out)
+	}
+	if !strings.Contains(out, "First line\nSecond line\nThird [#bold]bold[#-] line") {
+		t.Fatalf("text help did not preserve multiline/markup: %q", out)
+	}
+	if !strings.Contains(out, "-h, --help") || !strings.Contains(out, "--output FILE") || !strings.Contains(out, "INPUT") {
+		t.Fatalf("text help missing rows: %q", out)
+	}
+	plainOverride := false
+	plain, err := argsRenderHelp(ctx, "text", &plainOverride, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain, "[#") || !strings.Contains(plain, "Usage:") || !strings.Contains(plain, "Third bold line") {
+		t.Fatalf("plain help still contains markup or lost text: %q", plain)
+	}
+}
+
+func TestArgsMarkdownHelpAndFormatOverrides(t *testing.T) {
+	specRaw := argsTestSpec()
+	specRaw["help_format"] = "markdown"
+	specRaw["description"] = "A **markdown** description."
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := argsBuildContext(spec, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := argsRenderHelp(ctx, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "[#bold]") || strings.Contains(out, "## Options") {
+		t.Fatalf("markdown help was not rendered through md2ansi: %q", out)
+	}
+	plainOverride := false
+	plain, err := argsRenderHelp(ctx, "markdown", &plainOverride, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain, "[#") || !strings.Contains(plain, "Options") || !strings.Contains(plain, "A markdown description.") {
+		t.Fatalf("plain markdown help = %q", plain)
+	}
+	text, err := argsRenderHelp(ctx, "text", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "[#6][#bold]Options:[#-]") {
+		t.Fatalf("text override failed: %q", text)
+	}
+}
+
+func TestArgsParseAutoHelpAndCommands(t *testing.T) {
+	specRaw := map[string]any{
+		"program": "tool",
+		"options": []any{
+			map[string]any{"name": "verbose", "short": "v", "type": "bool"},
+		},
+		"commands": map[string]any{
+			"build": map[string]any{
+				"help":        "Build artifacts",
+				"description": "Build description\nwith detail",
+				"options": []any{
+					map[string]any{"name": "target", "short": "t", "type": "string", "required": true},
+				},
+				"positionals": []any{
+					map[string]any{"name": "dir", "type": "string", "required": true},
+				},
+			},
+			"run": map[string]any{
+				"help": "Run service",
+				"options": []any{
+					map[string]any{"name": "port", "short": "p", "type": "int", "default": 8080},
+				},
+			},
+		},
+	}
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := argsRunParse(spec, []string{"--help"})
+	if res["ok"] != true || res["help"] != true || res["help_context"] != "" {
+		t.Fatalf("global help = %#v", res)
+	}
+	if !strings.Contains(res["help_text"].(string), "Commands:") || !strings.Contains(res["help_text"].(string), "build") {
+		t.Fatalf("global help text = %q", res["help_text"])
+	}
+	res = argsRunParse(spec, []string{"build", "--help"})
+	if res["ok"] != true || res["help"] != true || res["help_context"] != "build" {
+		t.Fatalf("command help = %#v", res)
+	}
+	helpText := res["help_text"].(string)
+	if !strings.Contains(helpText, "tool build") || !strings.Contains(helpText, "-t") || !strings.Contains(helpText, "Build description") {
+		t.Fatalf("command help text = %q", helpText)
+	}
+	res = argsRunParse(spec, []string{"-v", "build", "-t", "release", "dist"})
+	if res["ok"] != true || res["command"] != "build" {
+		t.Fatalf("command parse = %#v", res)
+	}
+	opts := res["options"].(map[string]any)
+	if opts["verbose"] != true || opts["target"] != "release" {
+		t.Fatalf("command options = %#v", opts)
+	}
+	if pos := res["positionals"].([]any); len(pos) != 1 || pos[0] != "dist" {
+		t.Fatalf("command positionals = %#v", res["positionals"])
+	}
+	res = argsRunParse(spec, []string{"bogus"})
+	if res["ok"] != false || !strings.Contains(res["error"].(string), "unknown command") {
+		t.Fatalf("unknown command = %#v", res)
+	}
+	res = argsRunParse(spec, []string{})
+	if res["ok"] != false || !strings.Contains(res["error"].(string), "missing command") {
+		t.Fatalf("missing command = %#v", res)
+	}
+	// A command option may override auto-help for its short spelling.
+	specRaw["commands"].(map[string]any)["build"].(map[string]any)["options"] = []any{
+		map[string]any{"name": "host", "short": "h", "type": "string"},
+	}
+	spec2, err := argsParseSpec(specRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = argsRunParse(spec2, []string{"build", "-h", "localhost", "dist"})
+	if res["ok"] != true || res["options"].(map[string]any)["host"] != "localhost" {
+		t.Fatalf("short help conflict = %#v", res)
+	}
+	_ = argsStdHelp
+}
+
+func TestArgsHelpViewOption(t *testing.T) {
+	specRaw := map[string]any{
+		"program":     "tool",
+		"help_format": "markdown",
+		"options": []any{
+			map[string]any{
+				"name": "plain-help", "long": "plain-help", "type": "bool",
+				"help_view": "text", "help": "Show plain text help",
+			},
+			map[string]any{
+				"name": "md-help", "long": "md-help", "type": "bool",
+				"help_view": "markdown", "help": "Show markdown help",
+			},
+		},
+		"commands": map[string]any{
+			"build": map[string]any{
+				"help": "Build",
+				"options": []any{
+					map[string]any{"name": "target", "short": "t", "type": "string", "required": true},
+				},
+				"positionals": []any{
+					map[string]any{"name": "dir", "type": "string", "required": true},
+				},
+			},
+		},
+	}
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Custom help options bypass required option/positional validation.
+	res := argsRunParse(spec, []string{"build", "--plain-help"})
+	if res["ok"] != true || res["help"] != true || res["help_context"] != "build" {
+		t.Fatalf("plain help_view result = %#v", res)
+	}
+	plain := res["help_text"].(string)
+	if strings.Contains(plain, "## Options") || !strings.Contains(plain, "[#6][#bold]Usage:[#-]") || !strings.Contains(plain, "--target") {
+		t.Fatalf("plain help_view text = %q", plain)
+	}
+	res = argsRunParse(spec, []string{"--md-help"})
+	if res["ok"] != true || res["help"] != true || res["help_context"] != "" {
+		t.Fatalf("markdown help_view result = %#v", res)
+	}
+	md := res["help_text"].(string)
+	if !strings.Contains(md, "[#bold]") || strings.Contains(md, "## Options") {
+		t.Fatalf("markdown help_view text = %q", md)
+	}
+	// Normal parsing still validates required arguments.
+	res = argsRunParse(spec, []string{"build"})
+	if res["ok"] != false || !strings.Contains(res["error"].(string), "missing required option") {
+		t.Fatalf("normal validation changed: %#v", res)
+	}
+	bad := argsTestSpec()
+	bad["options"].([]any)[0].(map[string]any)["help_view"] = "text" // count option
+	if _, err := argsParseSpec(bad); err == nil || !strings.Contains(err.Error(), "only valid for bool") {
+		t.Fatalf("invalid help_view type error = %v", err)
+	}
+	bad = argsTestSpec()
+	bad["options"].([]any)[0].(map[string]any)["help_view"] = "xml"
+	if _, err := argsParseSpec(bad); err == nil || !strings.Contains(err.Error(), "help_view must be") {
+		t.Fatalf("invalid help_view format error = %v", err)
+	}
+}
+
+func TestArgsRunInternalPolicyAndHelpErrors(t *testing.T) {
+	specRaw := map[string]any{
+		"program": "tool",
+		"options": []any{
+			map[string]any{"name": "verbose", "short": "v", "type": "bool"},
+		},
+		"commands": map[string]any{
+			"build": map[string]any{
+				"help": "Build",
+				"positionals": []any{
+					map[string]any{"name": "dir", "type": "string", "required": true},
+				},
+			},
+		},
+	}
+	// Success returns parsed result and does not exit.
+	res, exit, code, outText, errText := argsRunInternal(specRaw, []string{"build", "dist"}, nil)
+	if exit || code != 0 || outText != "" || errText != "" || res["ok"] != true {
+		t.Fatalf("run success = exit %v code %d out %q err %q res %#v", exit, code, outText, errText, res)
+	}
+	// Help prints help and exits with configured/default code.
+	res, exit, code, outText, errText = argsRunInternal(specRaw, []string{"build", "--help"}, nil)
+	if !exit || code != 0 || !strings.Contains(outText, "Usage:") || errText != "" || res["help"] != true {
+		t.Fatalf("run help = exit %v code %d out %q err %q res %#v", exit, code, outText, errText, res)
+	}
+	// Missing required positional prints error + hint and exits 2.
+	res, exit, code, outText, errText = argsRunInternal(specRaw, []string{"build"}, nil)
+	if !exit || code != 2 || outText != "" || !strings.Contains(errText, "error:") || !strings.Contains(errText, "Try '--help'") {
+		t.Fatalf("run error = exit %v code %d out %q err %q res %#v", exit, code, outText, errText, res)
+	}
+	// Options override exits and suppress hint.
+	opts := map[string]any{"error_exit": 7, "help_exit": 3, "hint": false}
+	_, exit, code, _, errText = argsRunInternal(specRaw, []string{"build"}, opts)
+	if !exit || code != 7 || strings.Contains(errText, "Try '--help'") {
+		t.Fatalf("run custom error = exit %v code %d err %q", exit, code, errText)
+	}
+	_, exit, code, outText, _ = argsRunInternal(specRaw, []string{"--help"}, opts)
+	if !exit || code != 3 || !strings.Contains(outText, "Usage:") {
+		t.Fatalf("run custom help = exit %v code %d out %q", exit, code, outText)
+	}
+	// Stale errors before --help are cleared in the help result.
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = argsRunParse(spec, []string{"--bogus", "--help"})
+	if res["ok"] != true || res["help"] != true || res["error"] != "" {
+		t.Fatalf("help stale error not cleared: %#v", res)
+	}
+	if errs, ok := res["errors"].([]any); !ok || len(errs) != 0 {
+		t.Fatalf("help stale errors not cleared: %#v", res["errors"])
+	}
+}
+
+func TestArgsStdlibNamespaceRegistrationAndCalls(t *testing.T) {
+	buildStandardLib()
+	if stdCategoryLocalFunctions["args"] == nil {
+		t.Fatal("args namespace not registered")
+	}
+	if stdCategoryLocalFunctions["args"]["parse"] == nil || stdCategoryLocalFunctions["args"]["help"] == nil {
+		t.Fatal("args::parse/help missing")
+	}
+	if stdlib["args::parse"] != nil {
+		t.Fatal("args namespace should not register flat global names")
+	}
+	if _, ok := lookupNamespaceFunctionHelp("args::parse"); !ok {
+		t.Fatal("args::parse help metadata missing")
+	}
+	out, err := argsStdHelp("", 0, nil, argsTestSpec())
+	if err != nil {
+		t.Fatalf("args::help error: %v", err)
+	}
+	if !strings.Contains(out.(string), "Usage:") {
+		t.Fatalf("args::help output = %q", out)
+	}
+	mismatch, err := argsStdParse("", 0, nil, argsTestSpec(), []any{"-v", "--need", "x", "in"})
+	if err != nil {
+		t.Fatalf("args::parse error: %v", err)
+	}
+	if mismatch.(map[string]any)["ok"] != true {
+		t.Fatalf("args::parse failed: %#v", mismatch)
+	}
 }

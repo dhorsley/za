@@ -16,11 +16,13 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	str "strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/VictoriaMetrics/metrics"
@@ -4144,6 +4146,1844 @@ func buildInternalLib() {
 		return hasErrors, nil
 	}
 
+}
+
+type argsOptionSpec struct {
+	Name       string
+	Short      string
+	Long       string
+	Type       string
+	Repeatable bool
+	Required   bool
+	HasDefault bool
+	Default    any
+	HasChoices bool
+	Choices    []any
+	Metavar    string
+	Help       string
+	HelpView   string
+}
+
+type argsPositionalSpec struct {
+	Name       string
+	Type       string
+	Required   bool
+	Variadic   bool
+	HasChoices bool
+	Choices    []any
+	Metavar    string
+	Help       string
+}
+
+type argsCommandSpec struct {
+	Name           string
+	Help           string
+	Description    string
+	Usage          string
+	Footer         string
+	Options        []argsOptionSpec
+	Positionals    []argsPositionalSpec
+	HasPositionals bool
+}
+
+type argsSpec struct {
+	Program      string
+	Usage        string
+	Description  string
+	Footer       string
+	HelpFormat   string
+	AutoHelp     bool
+	Color        bool
+	HelpWidth    int
+	Options      []argsOptionSpec
+	Positionals  []argsPositionalSpec
+	Commands     map[string]argsCommandSpec
+	CommandOrder []string
+}
+
+type argsContextSpec struct {
+	Spec         *argsSpec
+	Command      string
+	Usage        string
+	Description  string
+	Footer       string
+	Options      []argsOptionSpec
+	Positionals  []argsPositionalSpec
+	ShowCommands bool
+	HelpShort    string
+	HelpLong     string
+}
+
+func argsMapValue(m map[string]any, key string) (any, bool) {
+	if m == nil {
+		return nil, false
+	}
+	v, ok := m[key]
+	return v, ok
+}
+
+func argsStringOption(m map[string]any, key, def string) (string, error) {
+	v, ok := argsMapValue(m, key)
+	if !ok || v == nil {
+		return def, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be a string", key)
+	}
+	return s, nil
+}
+
+func argsBoolOption(m map[string]any, key string, def bool) (bool, error) {
+	v, ok := argsMapValue(m, key)
+	if !ok || v == nil {
+		return def, nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, fmt.Errorf("%s must be a bool", key)
+	}
+	return b, nil
+}
+
+func argsIntOption(m map[string]any, key string, def int) (int, error) {
+	v, ok := argsMapValue(m, key)
+	if !ok || v == nil {
+		return def, nil
+	}
+	switch n := v.(type) {
+	case int:
+		return n, nil
+	case int64:
+		return int(n), nil
+	case float64:
+		if float64(int(n)) != n {
+			return 0, fmt.Errorf("%s must be an integer", key)
+		}
+		return int(n), nil
+	default:
+		return 0, fmt.Errorf("%s must be an integer", key)
+	}
+}
+
+func argsNormalizeType(raw string) (string, error) {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	switch t {
+	case "", "string", "str":
+		return "string", nil
+	case "bool", "flag":
+		return "bool", nil
+	case "int", "integer":
+		return "int", nil
+	case "number", "float":
+		return "number", nil
+	case "count":
+		return "count", nil
+	default:
+		return "", fmt.Errorf("unknown option type %q", raw)
+	}
+}
+
+func argsNormalizeChoices(v any) ([]any, bool, error) {
+	if v == nil {
+		return nil, false, nil
+	}
+	arr, ok := v.([]any)
+	if !ok {
+		if ss, ok := v.([]string); ok {
+			arr = make([]any, len(ss))
+			for i, s := range ss {
+				arr[i] = s
+			}
+		} else {
+			return nil, false, fmt.Errorf("choices must be an array")
+		}
+	}
+	return arr, true, nil
+}
+
+func argsChoiceAllowed(v any, choices []any) bool {
+	for _, c := range choices {
+		if fmt.Sprint(v) == fmt.Sprint(c) {
+			return true
+		}
+	}
+	return false
+}
+
+func argsConvertScalar(typ, raw string, choices []any, hasChoices bool) (any, error) {
+	var out any
+	switch typ {
+	case "string":
+		out = raw
+	case "int":
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return nil, fmt.Errorf("expected integer, got %q", raw)
+		}
+		out = n
+	case "number":
+		n, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, fmt.Errorf("expected number, got %q", raw)
+		}
+		out = n
+	case "bool":
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			return nil, fmt.Errorf("expected boolean, got %q", raw)
+		}
+		out = b
+	default:
+		return nil, fmt.Errorf("unsupported option type %q", typ)
+	}
+	if hasChoices && !argsChoiceAllowed(out, choices) {
+		vals := make([]string, 0, len(choices))
+		for _, c := range choices {
+			vals = append(vals, fmt.Sprint(c))
+		}
+		return nil, fmt.Errorf("expected one of %s, got %q", strings.Join(vals, ", "), raw)
+	}
+	return out, nil
+}
+
+func argsZeroValue(def argsOptionSpec) any {
+	if def.Repeatable {
+		return []any{}
+	}
+	switch def.Type {
+	case "bool":
+		return false
+	case "int", "count":
+		return 0
+	case "number":
+		return float64(0)
+	default:
+		return ""
+	}
+}
+
+func argsNormalizeDefault(def argsOptionSpec) (any, error) {
+	if def.Repeatable {
+		arr, ok := def.Default.([]any)
+		if !ok {
+			if ss, ok2 := def.Default.([]string); ok2 {
+				arr = make([]any, len(ss))
+				for i, s := range ss {
+					arr[i] = s
+				}
+			} else {
+				return nil, fmt.Errorf("repeatable option %q default must be an array", def.Name)
+			}
+		}
+		out := make([]any, 0, len(arr))
+		for _, item := range arr {
+			val, err := argsConvertScalar(def.Type, fmt.Sprint(item), def.Choices, def.HasChoices)
+			if err != nil {
+				return nil, fmt.Errorf("invalid default for option %q: %v", def.Name, err)
+			}
+			out = append(out, val)
+		}
+		return out, nil
+	}
+	val, err := argsConvertScalar(def.Type, fmt.Sprint(def.Default), def.Choices, def.HasChoices)
+	if err != nil {
+		return nil, fmt.Errorf("invalid default for option %q: %v", def.Name, err)
+	}
+	return val, nil
+}
+
+func argsParseShort(raw any, name string) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	if b, ok := raw.(bool); ok {
+		if b {
+			return "", fmt.Errorf("short for option %q must be a string", name)
+		}
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("short for option %q must be a string", name)
+	}
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "-")
+	if s == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(s) != 1 || s == "-" || s == "=" {
+		return "", fmt.Errorf("short for option %q must be one character", name)
+	}
+	return s, nil
+}
+
+func argsParseLong(raw any, name string, present bool) (string, error) {
+	if !present {
+		return strings.ReplaceAll(name, "_", "-"), nil
+	}
+	if raw == nil {
+		return "", nil
+	}
+	if b, ok := raw.(bool); ok {
+		if !b {
+			return "", nil
+		}
+		return strings.ReplaceAll(name, "_", "-"), nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("long for option %q must be a string", name)
+	}
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "--")
+	if s == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(s, "-") || strings.ContainsAny(s, "= \t\r\n") {
+		return "", fmt.Errorf("invalid long option name %q", s)
+	}
+	return s, nil
+}
+
+func argsParseOptions(raw any, scope string) ([]argsOptionSpec, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s options must be an array", scope)
+	}
+	out := make([]argsOptionSpec, 0, len(list))
+	names := map[string]bool{}
+	shorts := map[string]bool{}
+	longs := map[string]bool{}
+	for idx, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%s option %d must be a map", scope, idx+1)
+		}
+		name, err := argsStringOption(m, "name", "")
+		if err != nil {
+			return nil, err
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, fmt.Errorf("%s option %d requires a name", scope, idx+1)
+		}
+		if names[name] {
+			return nil, fmt.Errorf("%s option %q is defined more than once", scope, name)
+		}
+		short, err := argsParseShort(m["short"], name)
+		if err != nil {
+			return nil, err
+		}
+		_, hasLong := m["long"]
+		long, err := argsParseLong(m["long"], name, hasLong)
+		if err != nil {
+			return nil, err
+		}
+		if short != "" && shorts[short] {
+			return nil, fmt.Errorf("%s short option -%s is defined more than once", scope, short)
+		}
+		if long != "" && longs[long] {
+			return nil, fmt.Errorf("%s long option --%s is defined more than once", scope, long)
+		}
+		typRaw, err := argsStringOption(m, "type", "string")
+		if err != nil {
+			return nil, err
+		}
+		typ, err := argsNormalizeType(typRaw)
+		if err != nil {
+			return nil, fmt.Errorf("%s option %q: %v", scope, name, err)
+		}
+		repeatable, err := argsBoolOption(m, "repeatable", false)
+		if err != nil {
+			return nil, err
+		}
+		if repeatable && (typ == "bool" || typ == "count") {
+			return nil, fmt.Errorf("%s option %q: repeatable is not valid for %s options", scope, name, typ)
+		}
+		required, err := argsBoolOption(m, "required", false)
+		if err != nil {
+			return nil, err
+		}
+		choices, hasChoices, err := argsNormalizeChoices(m["choices"])
+		if err != nil {
+			return nil, fmt.Errorf("%s option %q: %v", scope, name, err)
+		}
+		help, err := argsStringOption(m, "help", "")
+		if err != nil {
+			return nil, err
+		}
+		helpView, err := argsStringOption(m, "help_view", "")
+		if err != nil {
+			return nil, err
+		}
+		helpView = strings.ToLower(strings.TrimSpace(helpView))
+		if helpView == "md" {
+			helpView = "markdown"
+		}
+		if helpView != "" && helpView != "text" && helpView != "markdown" {
+			return nil, fmt.Errorf("%s option %q: help_view must be \"text\" or \"markdown\"", scope, name)
+		}
+		if helpView != "" && typ != "bool" {
+			return nil, fmt.Errorf("%s option %q: help_view is only valid for bool options", scope, name)
+		}
+		if helpView != "" && required {
+			return nil, fmt.Errorf("%s option %q: help_view option cannot be required", scope, name)
+		}
+		metavar, err := argsStringOption(m, "metavar", "")
+		if err != nil {
+			return nil, err
+		}
+		if metavar == "" && typ != "bool" && typ != "count" {
+			metavar = strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+		}
+		def := argsOptionSpec{
+			Name: name, Short: short, Long: long, Type: typ,
+			Repeatable: repeatable, Required: required,
+			HasChoices: hasChoices, Choices: choices,
+			Metavar: metavar, Help: help, HelpView: helpView,
+		}
+		if rawDef, hasDef := m["default"]; hasDef && rawDef != nil {
+			def.HasDefault = true
+			def.Default = rawDef
+			norm, nerr := argsNormalizeDefault(def)
+			if nerr != nil {
+				return nil, fmt.Errorf("%s %v", scope, nerr)
+			}
+			def.Default = norm
+		}
+		names[name] = true
+		if short != "" {
+			shorts[short] = true
+		}
+		if long != "" {
+			longs[long] = true
+		}
+		out = append(out, def)
+	}
+	return out, nil
+}
+
+func argsParsePositionals(raw any, scope string) ([]argsPositionalSpec, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s positionals must be an array", scope)
+	}
+	out := make([]argsPositionalSpec, 0, len(list))
+	for idx, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%s positional %d must be a map", scope, idx+1)
+		}
+		name, err := argsStringOption(m, "name", "")
+		if err != nil {
+			return nil, err
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, fmt.Errorf("%s positional %d requires a name", scope, idx+1)
+		}
+		typRaw, err := argsStringOption(m, "type", "string")
+		if err != nil {
+			return nil, err
+		}
+		typ, err := argsNormalizeType(typRaw)
+		if err != nil {
+			return nil, fmt.Errorf("%s positional %q: %v", scope, name, err)
+		}
+		if typ == "count" {
+			return nil, fmt.Errorf("%s positional %q: count type is not valid for positionals", scope, name)
+		}
+		required, err := argsBoolOption(m, "required", false)
+		if err != nil {
+			return nil, err
+		}
+		variadic, err := argsBoolOption(m, "variadic", false)
+		if err != nil {
+			return nil, err
+		}
+		if variadic && idx != len(list)-1 {
+			return nil, fmt.Errorf("%s positional %q: variadic must be last", scope, name)
+		}
+		choices, hasChoices, err := argsNormalizeChoices(m["choices"])
+		if err != nil {
+			return nil, fmt.Errorf("%s positional %q: %v", scope, name, err)
+		}
+		help, err := argsStringOption(m, "help", "")
+		if err != nil {
+			return nil, err
+		}
+		metavar, err := argsStringOption(m, "metavar", "")
+		if err != nil {
+			return nil, err
+		}
+		if metavar == "" {
+			metavar = strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+		}
+		out = append(out, argsPositionalSpec{
+			Name: name, Type: typ, Required: required, Variadic: variadic,
+			HasChoices: hasChoices, Choices: choices, Metavar: metavar, Help: help,
+		})
+	}
+	return out, nil
+}
+
+func argsParseSpec(raw any) (*argsSpec, error) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("spec must be a map")
+	}
+	program, err := argsStringOption(m, "program", "program")
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(program) == "" {
+		program = "program"
+	}
+	usage, err := argsStringOption(m, "usage", "")
+	if err != nil {
+		return nil, err
+	}
+	description, err := argsStringOption(m, "description", "")
+	if err != nil {
+		return nil, err
+	}
+	footer, err := argsStringOption(m, "footer", "")
+	if err != nil {
+		return nil, err
+	}
+	helpFormat, err := argsStringOption(m, "help_format", "text")
+	if err != nil {
+		return nil, err
+	}
+	helpFormat = strings.ToLower(strings.TrimSpace(helpFormat))
+	if helpFormat == "md" {
+		helpFormat = "markdown"
+	}
+	if helpFormat != "text" && helpFormat != "markdown" {
+		return nil, fmt.Errorf("help_format must be \"text\" or \"markdown\"")
+	}
+	autoHelp, err := argsBoolOption(m, "auto_help", true)
+	if err != nil {
+		return nil, err
+	}
+	color, err := argsBoolOption(m, "color", true)
+	if err != nil {
+		return nil, err
+	}
+	helpWidth, err := argsIntOption(m, "help_width", 0)
+	if err != nil {
+		return nil, err
+	}
+	if helpWidth < 0 {
+		return nil, fmt.Errorf("help_width cannot be negative")
+	}
+	options, err := argsParseOptions(m["options"], "spec")
+	if err != nil {
+		return nil, err
+	}
+	positionals, err := argsParsePositionals(m["positionals"], "spec")
+	if err != nil {
+		return nil, err
+	}
+	spec := &argsSpec{
+		Program: program, Usage: usage, Description: description, Footer: footer,
+		HelpFormat: helpFormat, AutoHelp: autoHelp, Color: color, HelpWidth: helpWidth,
+		Options: options, Positionals: positionals, Commands: map[string]argsCommandSpec{},
+	}
+	if rawCommands, hasCommands := m["commands"]; hasCommands && rawCommands != nil {
+		cmap, ok := rawCommands.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("commands must be a map")
+		}
+		names := make([]string, 0, len(cmap))
+		for name := range cmap {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if strings.TrimSpace(name) == "" || strings.HasPrefix(name, "-") {
+				return nil, fmt.Errorf("invalid command name %q", name)
+			}
+			cm, ok := cmap[name].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("command %q must be a map", name)
+			}
+			if nested, hasNested := cm["commands"]; hasNested && nested != nil {
+				return nil, fmt.Errorf("command %q: nested commands are not supported", name)
+			}
+			help, err := argsStringOption(cm, "help", "")
+			if err != nil {
+				return nil, err
+			}
+			desc, err := argsStringOption(cm, "description", "")
+			if err != nil {
+				return nil, err
+			}
+			cusage, err := argsStringOption(cm, "usage", "")
+			if err != nil {
+				return nil, err
+			}
+			cfooter, err := argsStringOption(cm, "footer", "")
+			if err != nil {
+				return nil, err
+			}
+			copts, err := argsParseOptions(cm["options"], "command "+name)
+			if err != nil {
+				return nil, err
+			}
+			cpos, err := argsParsePositionals(cm["positionals"], "command "+name)
+			if err != nil {
+				return nil, err
+			}
+			_, hasPos := cm["positionals"]
+			c := argsCommandSpec{
+				Name: name, Help: help, Description: desc, Usage: cusage, Footer: cfooter,
+				Options: copts, Positionals: cpos, HasPositionals: hasPos,
+			}
+			spec.Commands[name] = c
+			spec.CommandOrder = append(spec.CommandOrder, name)
+		}
+	}
+	// Validate option conflicts in command contexts.
+	for _, name := range spec.CommandOrder {
+		c := spec.Commands[name]
+		merged := append(append([]argsOptionSpec{}, spec.Options...), c.Options...)
+		if err := argsValidateOptionSet(merged); err != nil {
+			return nil, fmt.Errorf("command %q: %v", name, err)
+		}
+	}
+	if err := argsValidateOptionSet(spec.Options); err != nil {
+		return nil, err
+	}
+	return spec, nil
+}
+
+func argsValidateOptionSet(defs []argsOptionSpec) error {
+	names := map[string]bool{}
+	shorts := map[string]bool{}
+	longs := map[string]bool{}
+	for _, d := range defs {
+		if names[d.Name] {
+			return fmt.Errorf("option %q is defined more than once", d.Name)
+		}
+		if d.Short != "" && shorts[d.Short] {
+			return fmt.Errorf("short option -%s is defined more than once", d.Short)
+		}
+		if d.Long != "" && longs[d.Long] {
+			return fmt.Errorf("long option --%s is defined more than once", d.Long)
+		}
+		names[d.Name] = true
+		if d.Short != "" {
+			shorts[d.Short] = true
+		}
+		if d.Long != "" {
+			longs[d.Long] = true
+		}
+	}
+	return nil
+}
+
+func argsBuildContext(spec *argsSpec, command string) (*argsContextSpec, error) {
+	ctx := &argsContextSpec{Spec: spec}
+	if command == "" {
+		ctx.Options = append([]argsOptionSpec{}, spec.Options...)
+		ctx.Positionals = append([]argsPositionalSpec{}, spec.Positionals...)
+		ctx.Usage = spec.Usage
+		ctx.Description = spec.Description
+		ctx.Footer = spec.Footer
+		ctx.ShowCommands = len(spec.CommandOrder) > 0
+	} else {
+		c, ok := spec.Commands[command]
+		if !ok {
+			return nil, fmt.Errorf("unknown command %q", command)
+		}
+		ctx.Command = command
+		ctx.Options = append(append([]argsOptionSpec{}, spec.Options...), c.Options...)
+		if c.HasPositionals {
+			ctx.Positionals = append([]argsPositionalSpec{}, c.Positionals...)
+		} else {
+			ctx.Positionals = append([]argsPositionalSpec{}, spec.Positionals...)
+		}
+		ctx.Usage = c.Usage
+		if c.Description != "" {
+			ctx.Description = c.Description
+		} else if c.Help != "" {
+			ctx.Description = c.Help
+		} else {
+			ctx.Description = spec.Description
+		}
+		if c.Footer != "" {
+			ctx.Footer = c.Footer
+		} else {
+			ctx.Footer = spec.Footer
+		}
+	}
+	if spec.AutoHelp {
+		shortUsed, longUsed := false, false
+		for _, d := range ctx.Options {
+			if d.Short == "h" {
+				shortUsed = true
+			}
+			if d.Long == "help" {
+				longUsed = true
+			}
+		}
+		if !shortUsed {
+			ctx.HelpShort = "h"
+		}
+		if !longUsed {
+			ctx.HelpLong = "help"
+		}
+	}
+	return ctx, nil
+}
+
+func argsInitValues(defs []argsOptionSpec, values map[string]any) {
+	for _, d := range defs {
+		if _, exists := values[d.Name]; exists {
+			continue
+		}
+		if d.HasDefault {
+			if d.Repeatable {
+				if arr, ok := d.Default.([]any); ok {
+					values[d.Name] = append([]any{}, arr...)
+				} else {
+					values[d.Name] = []any{}
+				}
+			} else {
+				values[d.Name] = d.Default
+			}
+		} else {
+			values[d.Name] = argsZeroValue(d)
+		}
+	}
+}
+
+func argsFindShort(defs []argsOptionSpec, ch string) int {
+	for i := range defs {
+		if defs[i].Short == ch {
+			return i
+		}
+	}
+	return -1
+}
+
+func argsFindLong(defs []argsOptionSpec, name string) int {
+	for i := range defs {
+		if defs[i].Long == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func argsOptionLabel(def argsOptionSpec) string {
+	if def.Long != "" {
+		return "--" + def.Long
+	}
+	if def.Short != "" {
+		return "-" + def.Short
+	}
+	return def.Name
+}
+
+func argsApplyOption(def argsOptionSpec, raw string, hasRaw bool, values map[string]any, provided map[string]bool) error {
+	if def.Type == "bool" {
+		val := true
+		if hasRaw {
+			b, err := strconv.ParseBool(raw)
+			if err != nil {
+				return fmt.Errorf("option %s expects a boolean, got %q", argsOptionLabel(def), raw)
+			}
+			val = b
+		}
+		values[def.Name] = val
+		provided[def.Name] = true
+		return nil
+	}
+	if def.Type == "count" {
+		if hasRaw {
+			return fmt.Errorf("option %s does not take a value", argsOptionLabel(def))
+		}
+		n := 0
+		if cur, ok := values[def.Name].(int); ok {
+			n = cur
+		}
+		values[def.Name] = n + 1
+		provided[def.Name] = true
+		return nil
+	}
+	if !hasRaw {
+		return fmt.Errorf("option %s requires a value", argsOptionLabel(def))
+	}
+	if !def.Repeatable && provided[def.Name] {
+		return fmt.Errorf("option %s was specified more than once", argsOptionLabel(def))
+	}
+	val, err := argsConvertScalar(def.Type, raw, def.Choices, def.HasChoices)
+	if err != nil {
+		return fmt.Errorf("option %s: %v", argsOptionLabel(def), err)
+	}
+	if def.Repeatable {
+		arr, _ := values[def.Name].([]any)
+		values[def.Name] = append(arr, val)
+	} else {
+		values[def.Name] = val
+	}
+	provided[def.Name] = true
+	return nil
+}
+
+func argsParseResultMap() map[string]any {
+	return map[string]any{
+		"ok":           false,
+		"options":      map[string]any{},
+		"provided":     map[string]any{},
+		"positionals":  []any{},
+		"command":      "",
+		"help":         false,
+		"help_context": "",
+		"help_text":    "",
+		"error":        "",
+		"errors":       []any{},
+	}
+}
+
+func argsSetResultErrors(res map[string]any, errors []string) {
+	errVals := make([]any, len(errors))
+	for i, e := range errors {
+		errVals[i] = e
+	}
+	res["errors"] = errVals
+	res["error"] = strings.Join(errors, "; ")
+	res["ok"] = false
+}
+
+func argsRunParse(spec *argsSpec, tokens []string) map[string]any {
+	res := argsParseResultMap()
+	rootCtx, err := argsBuildContext(spec, "")
+	if err != nil {
+		argsSetResultErrors(res, []string{err.Error()})
+		return res
+	}
+	contexts := map[string]*argsContextSpec{"": rootCtx}
+	for _, name := range spec.CommandOrder {
+		cctx, cerr := argsBuildContext(spec, name)
+		if cerr != nil {
+			argsSetResultErrors(res, []string{cerr.Error()})
+			return res
+		}
+		contexts[name] = cctx
+	}
+	curCtx := rootCtx
+	values := map[string]any{}
+	provided := map[string]bool{}
+	argsInitValues(curCtx.Options, values)
+	command := ""
+	var posTokens []string
+	var errors []string
+	helpRequested := false
+	helpFormatOverride := ""
+	optsDone := false
+	cmdError := func(msg string) {
+		errors = append(errors, msg)
+	}
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if !optsDone && tok == "--" {
+			optsDone = true
+			continue
+		}
+		if !optsDone && strings.HasPrefix(tok, "--") && len(tok) > 2 {
+			body := tok[2:]
+			name := body
+			rawVal := ""
+			hasEq := false
+			if eq := strings.IndexByte(body, '='); eq >= 0 {
+				name = body[:eq]
+				rawVal = body[eq+1:]
+				hasEq = true
+			}
+			if curCtx.HelpLong != "" && name == curCtx.HelpLong {
+				helpRequested = true
+				break
+			}
+			idx := argsFindLong(curCtx.Options, name)
+			if idx < 0 {
+				cmdError(fmt.Sprintf("unknown option '--%s'", name))
+				continue
+			}
+			def := curCtx.Options[idx]
+			if def.HelpView != "" {
+				helpRequested = true
+				helpFormatOverride = def.HelpView
+				break
+			}
+			switch def.Type {
+			case "bool":
+				if aerr := argsApplyOption(def, rawVal, hasEq, values, provided); aerr != nil {
+					cmdError(aerr.Error())
+				}
+			case "count":
+				if aerr := argsApplyOption(def, rawVal, hasEq, values, provided); aerr != nil {
+					cmdError(aerr.Error())
+				}
+			default:
+				val := rawVal
+				if !hasEq {
+					if i+1 >= len(tokens) {
+						cmdError(fmt.Sprintf("option %s requires a value", argsOptionLabel(def)))
+						continue
+					}
+					i++
+					val = tokens[i]
+				}
+				if aerr := argsApplyOption(def, val, true, values, provided); aerr != nil {
+					cmdError(aerr.Error())
+				}
+			}
+			continue
+		}
+		if !optsDone && strings.HasPrefix(tok, "-") && tok != "-" {
+			body := tok[1:]
+			runes := []rune(body)
+			consumed := false
+			for j := 0; j < len(runes); j++ {
+				ch := string(runes[j])
+				if curCtx.HelpShort != "" && ch == curCtx.HelpShort {
+					helpRequested = true
+					break
+				}
+				idx := argsFindShort(curCtx.Options, ch)
+				if idx < 0 {
+					cmdError(fmt.Sprintf("unknown option '-%s'", ch))
+					continue
+				}
+				def := curCtx.Options[idx]
+				if def.HelpView != "" {
+					helpRequested = true
+					helpFormatOverride = def.HelpView
+					break
+				}
+				if def.Type == "bool" || def.Type == "count" {
+					if aerr := argsApplyOption(def, "", false, values, provided); aerr != nil {
+						cmdError(aerr.Error())
+					}
+					continue
+				}
+				rest := string(runes[j+1:])
+				val := ""
+				if rest != "" {
+					if strings.HasPrefix(rest, "=") {
+						rest = rest[1:]
+					}
+					val = rest
+				} else {
+					if i+1 >= len(tokens) {
+						cmdError(fmt.Sprintf("option %s requires a value", argsOptionLabel(def)))
+						consumed = true
+						break
+					}
+					i++
+					val = tokens[i]
+				}
+				if aerr := argsApplyOption(def, val, true, values, provided); aerr != nil {
+					cmdError(aerr.Error())
+				}
+				consumed = true
+				break
+			}
+			if helpRequested {
+				break
+			}
+			if consumed {
+				continue
+			}
+			continue
+		}
+		if command == "" && len(spec.CommandOrder) > 0 {
+			cctx, ok := contexts[tok]
+			if !ok {
+				cmdError(fmt.Sprintf("unknown command %q", tok))
+				continue
+			}
+			command = tok
+			curCtx = cctx
+			argsInitValues(curCtx.Options, values)
+			continue
+		}
+		posTokens = append(posTokens, tok)
+	}
+	if helpRequested {
+		ctx := curCtx
+		if command != "" {
+			if c, ok := contexts[command]; ok {
+				ctx = c
+			}
+		}
+		helpText, herr := argsRenderHelp(ctx, helpFormatOverride, nil, nil)
+		if herr != nil {
+			argsSetResultErrors(res, []string{herr.Error()})
+			return res
+		}
+		res["ok"] = true
+		res["help"] = true
+		res["help_context"] = command
+		res["help_text"] = helpText
+		res["error"] = ""
+		res["errors"] = []any{}
+		res["command"] = command
+		res["options"] = values
+		prov := map[string]any{}
+		for k, v := range provided {
+			prov[k] = v
+		}
+		res["provided"] = prov
+		return res
+	}
+	// Positionals
+	counts := make([]int, len(curCtx.Positionals))
+	posVals := []any{}
+	if len(spec.CommandOrder) > 0 && command == "" {
+		cmdError("missing command")
+		posTokens = nil
+	}
+	posIdx := 0
+	for _, tok := range posTokens {
+		if posIdx >= len(curCtx.Positionals) {
+			cmdError(fmt.Sprintf("unexpected argument %q", tok))
+			continue
+		}
+		def := curCtx.Positionals[posIdx]
+		val, cerr := argsConvertScalar(def.Type, tok, def.Choices, def.HasChoices)
+		if cerr != nil {
+			cmdError(fmt.Sprintf("argument %s: %v", def.Metavar, cerr))
+		} else {
+			posVals = append(posVals, val)
+		}
+		counts[posIdx]++
+		if !def.Variadic {
+			posIdx++
+		}
+	}
+	for idx, def := range curCtx.Positionals {
+		if def.Required && counts[idx] == 0 {
+			cmdError(fmt.Sprintf("missing required argument %s", def.Metavar))
+		}
+	}
+	for _, def := range curCtx.Options {
+		if def.Required && !provided[def.Name] {
+			cmdError(fmt.Sprintf("missing required option %s", argsOptionLabel(def)))
+		}
+	}
+	prov := map[string]any{}
+	for k, v := range provided {
+		prov[k] = v
+	}
+	res["options"] = values
+	res["provided"] = prov
+	res["positionals"] = posVals
+	res["command"] = command
+	if len(errors) > 0 {
+		argsSetResultErrors(res, errors)
+		return res
+	}
+	res["ok"] = true
+	return res
+}
+
+func argsStripZaMarkup(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '[' && i+1 < len(s) && s[i+1] == '#' {
+			if j := strings.IndexByte(s[i:], ']'); j >= 0 {
+				i += j + 1
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return Strip(b.String())
+}
+
+func argsVisibleWidth(s string) int {
+	plain := argsStripZaMarkup(s)
+	w := 0
+	for _, r := range plain {
+		if r == '\n' {
+			continue
+		}
+		w += rtuiRuneWidth(r)
+	}
+	return w
+}
+
+func argsSpaces(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat(" ", n)
+}
+
+func argsExpandBreaks(s string) []string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.ReplaceAll(s, "[#SOL]", "\n")
+	return strings.Split(s, "\n")
+}
+
+type argsMarkupToken struct {
+	text  string
+	width int
+}
+
+func argsMarkupTokens(line string) []argsMarkupToken {
+	tokens := []argsMarkupToken{}
+	var cur strings.Builder
+	curW := 0
+	pending := ""
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, argsMarkupToken{text: pending + cur.String(), width: curW})
+			cur.Reset()
+			pending = ""
+			curW = 0
+		}
+	}
+	i := 0
+	for i < len(line) {
+		if line[i] == '[' && i+1 < len(line) && line[i+1] == '#' {
+			if j := strings.IndexByte(line[i:], ']'); j >= 0 {
+				tag := line[i : i+j+1]
+				i += j + 1
+				if cur.Len() == 0 {
+					pending += tag
+				} else {
+					cur.WriteString(tag)
+				}
+				continue
+			}
+		}
+		if line[i] == '\x1b' {
+			j := i + 1
+			if j < len(line) && line[j] == '[' {
+				j++
+				for j < len(line) && (line[j] < '@' || line[j] > '~') {
+					j++
+				}
+				if j < len(line) {
+					j++
+				}
+			} else if j < len(line) {
+				j++
+			}
+			tag := line[i:j]
+			i = j
+			if cur.Len() == 0 {
+				pending += tag
+			} else {
+				cur.WriteString(tag)
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if r == ' ' || r == '\t' {
+			flush()
+			i += size
+			continue
+		}
+		if cur.Len() == 0 && pending != "" {
+			cur.WriteString(pending)
+			pending = ""
+		}
+		cur.WriteRune(r)
+		curW += rtuiRuneWidth(r)
+		i += size
+	}
+	flush()
+	if pending != "" {
+		if len(tokens) > 0 {
+			tokens[len(tokens)-1].text += pending
+		} else {
+			tokens = append(tokens, argsMarkupToken{text: pending, width: 0})
+		}
+	}
+	return tokens
+}
+
+func argsWrapMarkup(text string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	out := []string{}
+	for _, raw := range argsExpandBreaks(text) {
+		tokens := argsMarkupTokens(raw)
+		if len(tokens) == 0 {
+			out = append(out, "")
+			continue
+		}
+		line := ""
+		lw := 0
+		for _, tok := range tokens {
+			if lw > 0 && lw+1+tok.width > width {
+				out = append(out, line)
+				line = tok.text
+				lw = tok.width
+			} else {
+				if lw > 0 {
+					line += " "
+					lw++
+				}
+				line += tok.text
+				lw += tok.width
+			}
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func argsStyle(text, open string) string {
+	if open == "" {
+		return text
+	}
+	return open + text + "[#-]"
+}
+
+func argsOptionFlags(def argsOptionSpec) string {
+	parts := []string{}
+	if def.Short != "" {
+		parts = append(parts, "-"+def.Short)
+	}
+	if def.Long != "" {
+		parts = append(parts, "--"+def.Long)
+	}
+	flags := strings.Join(parts, ", ")
+	if def.Type != "bool" && def.Type != "count" && def.Metavar != "" {
+		if flags != "" {
+			flags += " " + def.Metavar
+		} else {
+			flags = def.Metavar
+		}
+	}
+	return flags
+}
+
+func argsOptionAnnotations(def argsOptionSpec) string {
+	ann := []string{}
+	if def.Required {
+		ann = append(ann, "required")
+	}
+	if def.HasChoices {
+		vals := make([]string, 0, len(def.Choices))
+		for _, c := range def.Choices {
+			vals = append(vals, fmt.Sprint(c))
+		}
+		ann = append(ann, "choices: "+strings.Join(vals, ", "))
+	}
+	if def.HasDefault {
+		ann = append(ann, "default: "+fmt.Sprint(def.Default))
+	}
+	if len(ann) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(ann, "; ") + ")"
+}
+
+func argsOptionDescription(def argsOptionSpec) string {
+	desc := def.Help
+	ann := argsOptionAnnotations(def)
+	if ann != "" {
+		if desc != "" {
+			desc += " "
+		}
+		desc += ann
+	}
+	return desc
+}
+
+func argsPositionalFlags(def argsPositionalSpec) string {
+	base := def.Metavar
+	if def.Variadic {
+		base += "..."
+	}
+	if !def.Required {
+		return "[" + base + "]"
+	}
+	return base
+}
+
+func argsPositionalDescription(def argsPositionalSpec) string {
+	desc := def.Help
+	ann := []string{}
+	if def.HasChoices {
+		vals := make([]string, 0, len(def.Choices))
+		for _, c := range def.Choices {
+			vals = append(vals, fmt.Sprint(c))
+		}
+		ann = append(ann, "choices: "+strings.Join(vals, ", "))
+	}
+	if len(ann) > 0 {
+		suffix := "(" + strings.Join(ann, "; ") + ")"
+		if desc != "" {
+			desc += " "
+		}
+		desc += suffix
+	}
+	return desc
+}
+
+func argsGeneratedUsage(ctx *argsContextSpec) string {
+	parts := []string{}
+	if ctx.Command != "" {
+		parts = append(parts, ctx.Command)
+	}
+	if len(ctx.Options) > 0 || ctx.HelpShort != "" || ctx.HelpLong != "" {
+		parts = append(parts, "[options]")
+	}
+	if ctx.ShowCommands {
+		parts = append(parts, "COMMAND")
+	}
+	for _, p := range ctx.Positionals {
+		parts = append(parts, argsPositionalFlags(p))
+	}
+	return strings.Join(parts, " ")
+}
+
+func argsContextUsage(ctx *argsContextSpec) string {
+	usage := ctx.Usage
+	if usage == "" {
+		usage = argsGeneratedUsage(ctx)
+	} else if ctx.Command != "" {
+		usage = ctx.Command + " " + usage
+	}
+	usage = strings.TrimSpace(usage)
+	if usage == "" {
+		return ctx.Spec.Program
+	}
+	return ctx.Spec.Program + " " + usage
+}
+
+type argsHelpRow struct {
+	flags string
+	desc  string
+}
+
+func argsHelpOptionRows(ctx *argsContextSpec) []argsHelpRow {
+	rows := make([]argsHelpRow, 0, len(ctx.Options)+1)
+	for _, d := range ctx.Options {
+		rows = append(rows, argsHelpRow{flags: argsOptionFlags(d), desc: argsOptionDescription(d)})
+	}
+	if ctx.HelpShort != "" || ctx.HelpLong != "" {
+		parts := []string{}
+		if ctx.HelpShort != "" {
+			parts = append(parts, "-"+ctx.HelpShort)
+		}
+		if ctx.HelpLong != "" {
+			parts = append(parts, "--"+ctx.HelpLong)
+		}
+		rows = append(rows, argsHelpRow{flags: strings.Join(parts, ", "), desc: "Show help"})
+	}
+	return rows
+}
+
+func argsRenderRows(rows []argsHelpRow, width int, color bool) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	maxFlags := 0
+	for _, r := range rows {
+		if w := argsVisibleWidth(r.flags); w > maxFlags {
+			maxFlags = w
+		}
+	}
+	descCol := 2 + maxFlags + 2
+	inline := descCol+20 <= width
+	var b strings.Builder
+	for _, r := range rows {
+		shown := r.flags
+		if color {
+			shown = argsStyle(r.flags, "[#4]")
+		}
+		if r.desc == "" {
+			b.WriteString("  " + shown + "\n")
+			continue
+		}
+		if inline {
+			pad := maxFlags - argsVisibleWidth(r.flags) + 2
+			lines := argsWrapMarkup(r.desc, width-descCol)
+			b.WriteString("  " + shown + argsSpaces(pad))
+			if len(lines) > 0 {
+				b.WriteString(lines[0])
+			}
+			b.WriteByte('\n')
+			for _, l := range lines[1:] {
+				b.WriteString(argsSpaces(descCol) + l + "\n")
+			}
+		} else {
+			b.WriteString("  " + shown + "\n")
+			for _, l := range argsWrapMarkup(r.desc, width-4) {
+				b.WriteString("    " + l + "\n")
+			}
+		}
+	}
+	return b.String()
+}
+
+func argsRenderTextHelp(ctx *argsContextSpec, width int, color bool) string {
+	var b strings.Builder
+	title := ctx.Spec.Program
+	if ctx.Command != "" {
+		title += " " + ctx.Command
+	}
+	if color {
+		b.WriteString(argsStyle(title, "[#4][#bold]"))
+	} else {
+		b.WriteString(title)
+	}
+	b.WriteByte('\n')
+	if strings.TrimSpace(ctx.Description) != "" {
+		b.WriteByte('\n')
+		for _, l := range argsWrapMarkup(ctx.Description, width) {
+			b.WriteString(l)
+			b.WriteByte('\n')
+		}
+	}
+	b.WriteByte('\n')
+	usageLabel := "Usage:"
+	if color {
+		usageLabel = argsStyle("Usage:", "[#6][#bold]")
+	}
+	usageLines := argsWrapMarkup(argsContextUsage(ctx), width-7)
+	b.WriteString(usageLabel + " ")
+	if len(usageLines) > 0 {
+		b.WriteString(usageLines[0])
+	}
+	b.WriteByte('\n')
+	for _, l := range usageLines[1:] {
+		b.WriteString(argsSpaces(7) + l + "\n")
+	}
+	optRows := argsHelpOptionRows(ctx)
+	if len(optRows) > 0 {
+		heading := "Options:"
+		if color {
+			heading = argsStyle(heading, "[#6][#bold]")
+		}
+		b.WriteString("\n" + heading + "\n")
+		b.WriteString(argsRenderRows(optRows, width, color))
+	}
+	if len(ctx.Positionals) > 0 {
+		rows := make([]argsHelpRow, 0, len(ctx.Positionals))
+		for _, p := range ctx.Positionals {
+			rows = append(rows, argsHelpRow{flags: argsPositionalFlags(p), desc: argsPositionalDescription(p)})
+		}
+		heading := "Arguments:"
+		if color {
+			heading = argsStyle(heading, "[#6][#bold]")
+		}
+		b.WriteString("\n" + heading + "\n")
+		b.WriteString(argsRenderRows(rows, width, color))
+	}
+	if ctx.ShowCommands && len(ctx.Spec.CommandOrder) > 0 {
+		rows := make([]argsHelpRow, 0, len(ctx.Spec.CommandOrder))
+		for _, name := range ctx.Spec.CommandOrder {
+			c := ctx.Spec.Commands[name]
+			desc := c.Help
+			if desc == "" {
+				desc = c.Description
+			}
+			rows = append(rows, argsHelpRow{flags: name, desc: desc})
+		}
+		heading := "Commands:"
+		if color {
+			heading = argsStyle(heading, "[#6][#bold]")
+		}
+		b.WriteString("\n" + heading + "\n")
+		b.WriteString(argsRenderRows(rows, width, color))
+	}
+	if strings.TrimSpace(ctx.Footer) != "" {
+		b.WriteByte('\n')
+		for _, l := range argsWrapMarkup(ctx.Footer, width) {
+			b.WriteString(l)
+			b.WriteByte('\n')
+		}
+	}
+	out := strings.TrimRight(b.String(), "\n")
+	if !color {
+		out = argsStripZaMarkup(out)
+	}
+	return out
+}
+
+func argsMarkdownEscapeCell(s string) string {
+	return strings.ReplaceAll(s, "`", "\\`")
+}
+
+func argsRenderMarkdownHelp(ctx *argsContextSpec, width int, color bool) string {
+	var b strings.Builder
+	title := ctx.Spec.Program
+	if ctx.Command != "" {
+		title += " " + ctx.Command
+	}
+	b.WriteString("# " + title + "\n\n")
+	if strings.TrimSpace(ctx.Description) != "" {
+		b.WriteString(ctx.Description)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("## Usage\n\n")
+	b.WriteString("`" + argsMarkdownEscapeCell(argsContextUsage(ctx)) + "`\n\n")
+	optRows := argsHelpOptionRows(ctx)
+	if len(optRows) > 0 {
+		b.WriteString("## Options\n\n")
+		for _, r := range optRows {
+			b.WriteString("- **`" + argsMarkdownEscapeCell(r.flags) + "`**")
+			if strings.TrimSpace(r.desc) != "" {
+				mdDesc := strings.ReplaceAll(strings.ReplaceAll(r.desc, "\r\n", "\n"), "\r", "\n")
+				mdDesc = strings.ReplaceAll(mdDesc, "[#SOL]", "\n")
+				mdDesc = strings.ReplaceAll(mdDesc, "\n", "\n  ")
+				b.WriteString(" — " + mdDesc)
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	if len(ctx.Positionals) > 0 {
+		b.WriteString("## Arguments\n\n")
+		for _, p := range ctx.Positionals {
+			flags := argsPositionalFlags(p)
+			desc := argsPositionalDescription(p)
+			b.WriteString("- **`" + argsMarkdownEscapeCell(flags) + "`**")
+			if strings.TrimSpace(desc) != "" {
+				mdDesc := strings.ReplaceAll(strings.ReplaceAll(desc, "\r\n", "\n"), "\r", "\n")
+				mdDesc = strings.ReplaceAll(mdDesc, "[#SOL]", "\n")
+				mdDesc = strings.ReplaceAll(mdDesc, "\n", "\n  ")
+				b.WriteString(" — " + mdDesc)
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	if ctx.ShowCommands && len(ctx.Spec.CommandOrder) > 0 {
+		b.WriteString("## Commands\n\n")
+		for _, name := range ctx.Spec.CommandOrder {
+			c := ctx.Spec.Commands[name]
+			desc := c.Help
+			if desc == "" {
+				desc = c.Description
+			}
+			b.WriteString("- **`" + argsMarkdownEscapeCell(name) + "`**")
+			if strings.TrimSpace(desc) != "" {
+				mdDesc := strings.ReplaceAll(strings.ReplaceAll(desc, "\r\n", "\n"), "\r", "\n")
+				mdDesc = strings.ReplaceAll(mdDesc, "[#SOL]", "\n")
+				mdDesc = strings.ReplaceAll(mdDesc, "\n", "\n  ")
+				b.WriteString(" — " + mdDesc)
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	if strings.TrimSpace(ctx.Footer) != "" {
+		b.WriteString(ctx.Footer)
+		b.WriteByte('\n')
+	}
+	md := strings.TrimRight(b.String(), "\n")
+	out := md2ansi(md)
+	out = strings.TrimRight(out, "\n")
+	if !color {
+		out = argsStripZaMarkup(out)
+	}
+	return out
+}
+
+func argsRenderHelp(ctx *argsContextSpec, formatOverride string, colorOverride *bool, widthOverride *int) (string, error) {
+	format := ctx.Spec.HelpFormat
+	if formatOverride != "" {
+		f := strings.ToLower(strings.TrimSpace(formatOverride))
+		if f == "md" {
+			f = "markdown"
+		}
+		if f != "text" && f != "markdown" {
+			return "", fmt.Errorf("format must be \"text\" or \"markdown\"")
+		}
+		format = f
+	}
+	color := ctx.Spec.Color
+	if colorOverride != nil {
+		color = *colorOverride
+	}
+	width := ctx.Spec.HelpWidth
+	if widthOverride != nil && *widthOverride > 0 {
+		width = *widthOverride
+	}
+	if width <= 0 {
+		if MW > 0 {
+			width = MW
+		} else {
+			width = 80
+		}
+	}
+	if width < 20 {
+		width = 20
+	}
+	if format == "markdown" {
+		return argsRenderMarkdownHelp(ctx, width, color), nil
+	}
+	return argsRenderTextHelp(ctx, width, color), nil
+}
+
+func argsStdParse(ns string, evalfs uint32, ident *[]Variable, args ...any) (any, error) {
+	if len(args) < 1 || len(args) > 2 {
+		return nil, errors.New("args::parse expects spec_map[, argument_array]")
+	}
+	specRaw, ok := args[0].(map[string]any)
+	if !ok {
+		return nil, errors.New("args::parse: spec must be a map")
+	}
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		res := argsParseResultMap()
+		argsSetResultErrors(res, []string{"invalid spec: " + err.Error()})
+		return res, nil
+	}
+	tokens := []string{}
+	if len(args) == 2 {
+		switch v := args[1].(type) {
+		case []string:
+			tokens = append(tokens, v...)
+		case []any:
+			for _, item := range v {
+				s, ok := item.(string)
+				if !ok {
+					return nil, errors.New("args::parse: argument_array must contain strings")
+				}
+				tokens = append(tokens, s)
+			}
+		default:
+			return nil, errors.New("args::parse: argument_array must be an array")
+		}
+	} else {
+		tokens = append(tokens, cmdargs...)
+	}
+	return argsRunParse(spec, tokens), nil
+}
+
+func argsHelpOverrides(v any) (string, *bool, *int, error) {
+	if v == nil {
+		return "", nil, nil, nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return "", nil, nil, errors.New("args::help: options must be a map")
+	}
+	format := ""
+	if f, ok := m["format"]; ok && f != nil {
+		s, ok := f.(string)
+		if !ok {
+			return "", nil, nil, errors.New("args::help: format must be a string")
+		}
+		format = s
+	}
+	var color *bool
+	if c, ok := m["color"]; ok && c != nil {
+		b, ok := c.(bool)
+		if !ok {
+			return "", nil, nil, errors.New("args::help: color must be a bool")
+		}
+		color = &b
+	}
+	var width *int
+	if w, ok := m["width"]; ok && w != nil {
+		n, nerr := argsIntOption(map[string]any{"width": w}, "width", 0)
+		if nerr != nil {
+			return "", nil, nil, nerr
+		}
+		width = &n
+	} else if w, ok := m["help_width"]; ok && w != nil {
+		n, nerr := argsIntOption(map[string]any{"help_width": w}, "help_width", 0)
+		if nerr != nil {
+			return "", nil, nil, nerr
+		}
+		width = &n
+	}
+	return format, color, width, nil
+}
+
+func argsStdHelp(ns string, evalfs uint32, ident *[]Variable, args ...any) (any, error) {
+	if len(args) < 1 || len(args) > 3 {
+		return nil, errors.New("args::help expects spec_map[, context][, options_map]")
+	}
+	specRaw, ok := args[0].(map[string]any)
+	if !ok {
+		return nil, errors.New("args::help: spec must be a map")
+	}
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		return nil, fmt.Errorf("args::help: invalid spec: %v", err)
+	}
+	context := ""
+	var overrides any
+	if len(args) >= 2 {
+		if m, ok := args[1].(map[string]any); ok {
+			overrides = m
+		} else if s, ok := args[1].(string); ok {
+			context = s
+		} else if args[1] == nil {
+			context = ""
+		} else {
+			return nil, errors.New("args::help: context must be a string")
+		}
+	}
+	if len(args) == 3 {
+		overrides = args[2]
+	}
+	formatOverride, colorOverride, widthOverride, oerr := argsHelpOverrides(overrides)
+	if oerr != nil {
+		return nil, oerr
+	}
+	ctxSpec, err := argsBuildContext(spec, context)
+	if err != nil {
+		return nil, fmt.Errorf("args::help: %v", err)
+	}
+	return argsRenderHelp(ctxSpec, formatOverride, colorOverride, widthOverride)
+}
+
+func argsRunInternal(specRaw map[string]any, tokens []string, options map[string]any) (map[string]any, bool, int, string, string) {
+	spec, err := argsParseSpec(specRaw)
+	if err != nil {
+		res := argsParseResultMap()
+		argsSetResultErrors(res, []string{"invalid spec: " + err.Error()})
+		return res, true, 2, "", "[#2]error:[#-] " + res["error"].(string) + "\nTry '--help' for usage."
+	}
+	errorExit := 2
+	helpExit := 0
+	hint := true
+	if options != nil {
+		if v, ok := options["error_exit"]; ok && v != nil {
+			if n, nerr := argsIntOption(map[string]any{"error_exit": v}, "error_exit", 2); nerr != nil {
+				return argsParseResultMap(), true, 2, "", "[#2]error:[#-] invalid run option: " + nerr.Error()
+			} else {
+				errorExit = n
+			}
+		}
+		if v, ok := options["help_exit"]; ok && v != nil {
+			if n, nerr := argsIntOption(map[string]any{"help_exit": v}, "help_exit", 0); nerr != nil {
+				return argsParseResultMap(), true, 2, "", "[#2]error:[#-] invalid run option: " + nerr.Error()
+			} else {
+				helpExit = n
+			}
+		}
+		if v, ok := options["hint"]; ok && v != nil {
+			b, ok := v.(bool)
+			if !ok {
+				return argsParseResultMap(), true, 2, "", "[#2]error:[#-] invalid run option: hint must be a bool"
+			}
+			hint = b
+		}
+	}
+	if errorExit < 0 || errorExit > 255 || helpExit < 0 || helpExit > 255 {
+		return argsParseResultMap(), true, 2, "", "[#2]error:[#-] invalid run option: exit codes must be 0..255"
+	}
+	res := argsRunParse(spec, tokens)
+	if res["help"] == true {
+		return res, true, helpExit, res["help_text"].(string), ""
+	}
+	if res["ok"] != true {
+		msg := "[#2]error:[#-] " + res["error"].(string)
+		if hint {
+			msg += "\nTry '--help' for usage."
+		}
+		return res, true, errorExit, "", msg
+	}
+	return res, false, 0, "", ""
+}
+
+func argsWriteStyled(w *os.File, text string) {
+	if text == "" {
+		return
+	}
+	if fairyReplacer == nil {
+		setupAnsiPalette()
+	}
+	fmt.Fprintln(w, sparkle(text))
+}
+
+func argsStdRun(ns string, evalfs uint32, ident *[]Variable, args ...any) (any, error) {
+	if len(args) < 1 || len(args) > 3 {
+		return nil, errors.New("args::run expects spec_map[, argument_array][, options_map]")
+	}
+	specRaw, ok := args[0].(map[string]any)
+	if !ok {
+		return nil, errors.New("args::run: spec must be a map")
+	}
+	tokens := append([]string{}, cmdargs...)
+	var options map[string]any
+	if len(args) >= 2 && args[1] != nil {
+		switch v := args[1].(type) {
+		case map[string]any:
+			options = v
+		case []string:
+			tokens = append(tokens[:0], v...)
+		case []any:
+			tokens = tokens[:0]
+			for _, item := range v {
+				s, ok := item.(string)
+				if !ok {
+					return nil, errors.New("args::run: argument_array must contain strings")
+				}
+				tokens = append(tokens, s)
+			}
+		default:
+			return nil, errors.New("args::run: argument_array must be an array")
+		}
+	}
+	if len(args) == 3 {
+		if args[2] == nil {
+			options = nil
+		} else if m, ok := args[2].(map[string]any); ok {
+			options = m
+		} else {
+			return nil, errors.New("args::run: options must be a map")
+		}
+	}
+	res, exit, code, outText, errText := argsRunInternal(specRaw, tokens, options)
+	if exit {
+		argsWriteStyled(os.Stdout, outText)
+		argsWriteStyled(os.Stderr, errText)
+		rtuiRestoreAtExit()
+		os.Exit(code)
+	}
+	return res, nil
+}
+
+func buildArgsLib() {
+	parseHelp := LibHelp{
+		in: "spec_map[,argument_array]", out: "map",
+		action: "Parse command-line arguments from an ordered spec with short/long options, value clusters, -- termination, typed values, repeatable/count options, positionals, optional subcommands and optional help. Bool options with help_view (text/markdown) act as first-class help requests that bypass validation. Returns a result map with ok, options, provided, positionals, command, help, help_context, help_text, error and errors.",
+	}
+	if err := registerStdCategoryLocalFunctionWithHelp("args", "parse", parseHelp, argsStdParse); err != nil {
+		panic(err)
+	}
+	helpHelp := LibHelp{
+		in: "spec_map[,context][,options_map]", out: "string",
+		action: "Return formatted help text for an args spec or command context. Supports multiline text, Za colour markup [#...]/[#SOL], and optional markdown rendering via md2ansi. Options map may override format (\"text\" or \"markdown\"), color, and width.",
+	}
+	if err := registerStdCategoryLocalFunctionWithHelp("args", "help", helpHelp, argsStdHelp); err != nil {
+		panic(err)
+	}
+	runHelp := LibHelp{
+		in: "spec_map[,argument_array][,options_map]", out: "map",
+		action: "Parse arguments and handle CLI policy automatically: print help and exit 0 on help, print errors and hint to stderr and exit 2 on invalid usage, or return the successful parse result map. Options map may set error_exit, help_exit, and hint.",
+	}
+	if err := registerStdCategoryLocalFunctionWithHelp("args", "run", runHelp, argsStdRun); err != nil {
+		panic(err)
+	}
 }
 
 func getclktck() int {

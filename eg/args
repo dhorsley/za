@@ -1,87 +1,151 @@
 #!/usr/bin/za
 
-#
-# argument parsing
-#
-
 doc `
-The Za interpreter will first take it's own parameters from the command line before
-handing over any remnant arguments on the right-hand side of the call to user code 
-for processing. Those remnants will be presented as argc() and argv() to Za scripts.
+Modern stdlib argument parsing example using args::.
+
+Minimal use:
+
+    spec = map(
+        .program "hello",
+        .usage "[options] NAME",
+        .options [
+            map(.name "verbose", .short "v", .type "bool", .help "Verbose output")
+        ],
+        .positionals [
+            map(.name "name", .type "string", .required true, .help "Name to greet")
+        ]
+    )
+
+    res = args::run(spec, argv())
+    println res.options.verbose, " ", res.positionals[0]
+
+That compact spec handles -v/--verbose, one required positional, and
+-h/--help automatically. `args::run` prints help/errors and exits for you;
+use `args::parse` instead when you need to handle results yourself.
+
+Examples:
+    ./za eg/args --help
+    ./za eg/args convert --help
+    ./za eg/args convert -vv -c2 --tag a --tag b -o out.txt in.txt extra.txt
+    ./za eg/args convert --plain-help
+
+The older argv/argc, INPUT, and manual parsing demonstrations are preserved
+in eg/args.legacy.
 `
 
-# method 1: ARGV
-println "\n[#7]1. argv/argc"
-println "Argc   : {=argc()}"
-println "Argv   : {=argv()}"
+spec = map(
+    .program "args",
+    .usage "COMMAND [options] [ARGS]",
+    .description "A [#4]markdown-rendered[#-] help example for args::.\n\nIt supports short and long options, clusters, typed values, repeatable options, positionals, subcommands, and context-sensitive help.",
+    .help_format "markdown",
+    .color true,
+    .auto_help true,
+    .help_width 88,
+    .options [
+        map(
+            .name "verbose",
+            .short "v",
+            .type "count",
+            .help "Increase verbosity (-v, -vv, --verbose)"
+        ),
+        map(
+            .name "plain-help",
+            .long "plain-help",
+            .type "bool",
+            .help_view "text",
+            .help "Show plain text help (Za colour markup) instead of markdown-rendered help"
+        ),
+    ],
+    .commands map(
+        .convert map(
+            .help "Convert files (demonstrates options, defaults, choices and positionals)",
+            .description "Convert one input path and optional extra paths.\n\nOptions accept attached values (-oFILE), equals (--output=FILE), and clusters (-vqc2).",
+            .options [
+                map(
+                    .name "output",
+                    .short "o",
+                    .type "string",
+                    .metavar "FILE",
+                    .help "Output file"
+                ),
+                map(
+                    .name "count",
+                    .short "c",
+                    .long "count",
+                    .type "int",
+                    .default 1,
+                    .choices [1, 2, 4],
+                    .help "Repeat count"
+                ),
+                map(
+                    .name "tag",
+                    .long "tag",
+                    .type "string",
+                    .repeatable true,
+                    .help "Add a tag; may be repeated"
+                ),
+                map(
+                    .name "quiet",
+                    .short "q",
+                    .type "bool",
+                    .help "Suppress normal output"
+                ),
+            ],
+            .positionals [
+                map(
+                    .name "input",
+                    .type "string",
+                    .required true,
+                    .help "Input path"
+                ),
+                map(
+                    .name "extra",
+                    .type "string",
+                    .variadic true,
+                    .help "Additional input paths"
+                ),
+            ]
+        ),
+        .sync map(
+            .help "Sync a target directory",
+            .description "Sync a source directory to a target.",
+            .options [
+                map(
+                    .name "dry-run",
+                    .short "n",
+                    .type "bool",
+                    .help "Show what would be done without changing files"
+                ),
+                map(
+                    .name "jobs",
+                    .short "j",
+                    .type "int",
+                    .default 2,
+                    .help "Parallel jobs"
+                ),
+            ],
+            .positionals [
+                map(
+                    .name "target",
+                    .type "string",
+                    .required true,
+                    .help "Target directory"
+                ),
+            ]
+        )
+    ),
+    .footer "Examples:\n- args convert -vvc2 -oout.txt --tag x --tag y input.txt extra.txt\n- args sync --dry-run /tmp/out\n- args convert --help"
+)
 
-if argc() > 0
-    foreach a in argv()
-        println "  ",1+key_a," -> ",a
-    endfor
-endif
+res = args::run(spec, argv())
+opts = res.options
+println "[#4][#bold]Parsed command:[#-] " + (res.command == "" ? "(none)" : res.command)
+println "[#6][#bold]Options:[#-]"
+ks = opts.keys
+ks = ks.sort()
+foreach k in ks
+    println "  [#4]", k, "[#-] = ", opts[k]
+endfor
 
-# method 2: mandatory arguments
-println "\n2. mandatory parameters"
-println "( not processed in example! )"
-# INPUT colour PARAM 1
-# INPUT num PARAM 2
-println "Colour : {colour}"
-println "Num    : {num}"
-
-# method 3: optional arguments
-println "\n3. optional parameters"
-INPUT colour OPTARG 1
-INPUT num    OPTARG 2
-println "k.colour -> ",colour.kind
-println "k.num    -> ",num.kind
-
-println "Colour : {colour}"
-println "Number : {num}"
-
-
-# method 4: traditional arg parsing
-
-define next()
-    local_av=av
-    arg=head(local_av)
-    local_av=tail(local_av)
-    @ av = local_av
-    return arg
-end    
-
-av=argv()
-ac=argc()
-var svar string
-var bvar bool
-var nvar int
-
-println "\n4. arg loop parsing"
-println "working with these args: [#4][#i1]{av}[#i0][#7]"
-
-while !empty(av)
-    arg=next()
-    if len(arg)>1 && has_start(arg,"-")
-        opt=substr(arg,0,2)
-        case opt
-        is "-h"
-            println "Help requested."
-        is "-s"
-            println "string"
-            svar=as_string(next())
-        is "-b"
-            println "bool"
-            bvar=as_bool(next())
-        is "-n"
-            println "number"
-            nvar=as_int(next())
-        endcase
-    else
-        println "unprocessed argument found: {arg}"
-    endif
-endwhile
-
-println format("string option provided : {svar} [%T]",svar)
-println format("bool option provided   : {bvar} [%T]",bvar)
-println format("number option provided : {nvar} [%T]",nvar)
-
+println "[#6][#bold]Provided:[#-] ", res.provided
+println "[#6][#bold]Positionals:[#-] ", res.positionals
