@@ -760,6 +760,7 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 	beforeTop := s.activeModalLocked()
 	wasFileSelector := w.kind == "file_selector"
 	oldPath := w.path
+	oldSelected := w.selected
 	wasResizable := w.resizable
 	wasFloating := w.floating
 	wasHidden := w.hidden
@@ -848,6 +849,9 @@ func (s *rtuiSession) applyWidgetUpdateLocked(w *rtuiWidget, opts map[string]any
 			w.scroll = 0
 		}
 		rtuiFileSelectorRefresh(w)
+	}
+	if w.kind == "table" && w.selected != oldSelected {
+		rtuiTableEnsureSelectedVisible(w, w.contentRect(s.theme).h)
 	}
 	if w.kind == "menubar" {
 		if w.hidden || !w.enabled {

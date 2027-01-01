@@ -9890,8 +9890,13 @@ The remaining options are documented with their widgets in H.4:
   Clicking/keyboard selects rows; Enter/double-click activates; Ctrl-C copies;
   header clicks emit `sort`; column separator drags emit column-resize events;
   tree rows emit `toggle` on branches and include `id` when present. It draws
-  a vertical scrollbar when rows exceed height; dragging that thumb updates
-  selection/scroll.
+  a vertical scrollbar when rows exceed height. Vertical viewport position is
+  maintained independently of `selected`: keyboard/wheel selection movement
+  scrolls minimally to keep the selected row visible, mouse clicks select the
+  clicked visible row without recentering the viewport, and dragging the
+  scrollbar thumb updates the viewport without changing selection. Setting
+  `.selected` to a new row ensures it is visible; setting the same selected
+  value does not reset the user's scroll position.
 - **`tree`** — Nested node list. `items` entries are strings or maps with
   `text`, optional `expanded` (default true), and recursive `children`.
   `selected` is the visible-row index. Up/Down/Home/End/Page keys navigate;

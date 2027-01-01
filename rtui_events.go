@@ -3869,30 +3869,10 @@ func (s *rtuiSession) setScrollbarOffsetLocked(info rtuiScrollbarInfo, offset in
 		s.renderDirty = true
 		return true
 	case "table":
-		content := info.w.contentRect(s.theme)
-		available := content.h - rtuiTableHeaderRows(info.w)
-		if available < 1 {
-			available = 1
-		}
-		total := rtuiTableVisibleRowCount(info.w)
-		selected := 0
-		if offset > 0 {
-			selected = offset + available - 1
-		}
-		if selected >= total {
-			selected = total - 1
-		}
-		if selected < 0 {
-			selected = 0
-		}
-		oldOffset, _, _ := rtuiTableVisible(info.w, content.h)
-		if oldOffset == offset && info.w.selected == selected {
+		if info.w.scroll == offset {
 			return false
 		}
-		info.w.selected = selected
-		if info.w.multiSelect {
-			info.w.selectedRows = map[int]bool{selected: true}
-		}
+		info.w.scroll = offset
 		s.renderDirty = true
 		return true
 	}
@@ -5967,7 +5947,7 @@ func (s *rtuiSession) handleTableKeyLocked(w *rtuiWidget, ev map[string]any, key
 		if tr.branch && tr.expanded {
 			expanded, ok := rtuiTableToggleRow(tr.row)
 			if ok {
-				w.selected = idx
+				rtuiTableSetSelected(w, content.h, idx)
 				s.renderDirty = true
 				return rtuiTableToggleEvent(w, idx, tr, expanded), true
 			}
@@ -5993,7 +5973,7 @@ func (s *rtuiSession) handleTableKeyLocked(w *rtuiWidget, ev map[string]any, key
 			if !tr.expanded {
 				expanded, ok := rtuiTableToggleRow(tr.row)
 				if ok {
-					w.selected = idx
+					rtuiTableSetSelected(w, content.h, idx)
 					s.renderDirty = true
 					return rtuiTableToggleEvent(w, idx, tr, expanded), true
 				}
@@ -6015,13 +5995,13 @@ func (s *rtuiSession) handleTableKeyLocked(w *rtuiWidget, ev map[string]any, key
 			if tr.branch {
 				expanded, ok := rtuiTableToggleRow(tr.row)
 				if ok {
-					w.selected = idx
+					rtuiTableSetSelected(w, content.h, idx)
 					s.renderDirty = true
 					return rtuiTableToggleEvent(w, idx, tr, expanded), true
 				}
 			}
 		}
-		w.selected = idx
+		rtuiTableSetSelected(w, content.h, idx)
 		s.renderDirty = true
 		out := rtuiTableSelectEvent(w)
 		out["type"] = "activate"
@@ -6030,7 +6010,7 @@ func (s *rtuiSession) handleTableKeyLocked(w *rtuiWidget, ev map[string]any, key
 		return ev, false
 	}
 	if idx != old {
-		w.selected = idx
+		rtuiTableSetSelected(w, content.h, idx)
 		if w.multiSelect {
 			w.selectedRows = map[int]bool{idx: true}
 		}
@@ -6807,7 +6787,7 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 					next = n - 1
 				}
 				if next != idx {
-					hit.selected = next
+					rtuiTableSetSelected(hit, hit.contentRect(s.theme).h, next)
 					s.renderDirty = true
 					return rtuiTableSelectEvent(hit), true
 				}

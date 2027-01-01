@@ -6760,33 +6760,101 @@ func rtuiTableHeaderRows(w *rtuiWidget) int {
 	return 0
 }
 
-func rtuiTableVisible(w *rtuiWidget, height int) (offset, visibleRows, visibleHeight int) {
-	available := height - rtuiTableHeaderRows(w)
+func rtuiTableGeometry(w *rtuiWidget, height int) (available, total, maxOffset int) {
+	available = height - rtuiTableHeaderRows(w)
 	if available < 1 {
 		available = 1
 	}
-	n := rtuiTableVisibleRowCount(w)
-	if n <= available {
-		return 0, n, available
+	total = rtuiTableVisibleRowCount(w)
+	maxOffset = total - available
+	if maxOffset < 0 {
+		maxOffset = 0
 	}
-	selected := w.selected
-	if selected < 0 {
-		selected = 0
+	return available, total, maxOffset
+}
+
+func rtuiTableOffset(w *rtuiWidget, height int) int {
+	_, _, maxOffset := rtuiTableGeometry(w, height)
+	offset := w.scroll
+	if offset < 0 {
+		offset = 0
 	}
-	if selected >= n {
-		selected = n - 1
-	}
-	if selected >= available {
-		offset = selected - available + 1
-	}
-	maxOffset := n - available
 	if offset > maxOffset {
 		offset = maxOffset
+	}
+	return offset
+}
+
+func rtuiTableEnsureSelectedVisible(w *rtuiWidget, height int) {
+	available, total, maxOffset := rtuiTableGeometry(w, height)
+	if total <= 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	idx := w.selected
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	w.selected = idx
+	offset := w.scroll
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if idx < offset {
+		offset = idx
+	}
+	if idx >= offset+available {
+		offset = idx - available + 1
 	}
 	if offset < 0 {
 		offset = 0
 	}
-	return offset, available, available
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	w.scroll = offset
+}
+
+func rtuiTableSetSelected(w *rtuiWidget, height int, idx int) {
+	available, total, _ := rtuiTableGeometry(w, height)
+	_ = available
+	if total <= 0 {
+		w.selected = 0
+		w.scroll = 0
+		return
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	w.selected = idx
+	rtuiTableEnsureSelectedVisible(w, height)
+}
+
+func rtuiTableVisible(w *rtuiWidget, height int) (offset, visibleRows, visibleHeight int) {
+	available, total, maxOffset := rtuiTableGeometry(w, height)
+	offset = w.scroll
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	w.scroll = offset
+	visibleRows = total
+	if visibleRows > available {
+		visibleRows = available
+	}
+	return offset, visibleRows, available
 }
 
 func rtuiTableRowAt(w *rtuiWidget, content rtuiRect, y int) int {

@@ -1890,6 +1890,71 @@ func TestRTUITableScrollColumnsMultiSelectAndCopy(t *testing.T) {
 	}
 }
 
+func TestRTUITableScrolledMouseSelectionAndViewport(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	table, _ := rtuiSessionCreateWidget("table")
+	rows := []any{}
+	for i := 0; i < 20; i++ {
+		rows = append(rows, []any{fmt.Sprintf("r%02d", i), fmt.Sprintf("%d", i)})
+	}
+	if err := rtuiSessionSetWidget(table, map[string]any{
+		"x": 1, "y": 3, "width": 30, "height": 6,
+		"headers": []any{"A", "B"}, "rows": rows,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, table)
+	if ok, err := rtuiSessionFocus(table); err != nil || !ok {
+		t.Fatalf("focus table: %v %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	// Move to the last row; viewport should scroll to keep it visible.
+	fake.feedInput("\x1b[F")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 19 {
+		t.Fatalf("table end key = %#v, %v", ev, err)
+	}
+	g, _ := rtuiSessionGetWidget(table)
+	if g["selected"] != 19 || g["scroll"] != 15 {
+		t.Fatalf("table after end = selected %v scroll %v, want 19/15", g["selected"], g["scroll"])
+	}
+	// Click the top visible body row (index 15) while scrolled.
+	fake.feedInput("\x1b[<0;5;4M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "select" || ev["index"] != 15 {
+		t.Fatalf("scrolled table click = %#v, %v", ev, err)
+	}
+	g, _ = rtuiSessionGetWidget(table)
+	if g["selected"] != 15 || g["scroll"] != 15 {
+		t.Fatalf("clicked table moved viewport: selected %v scroll %v", g["selected"], g["scroll"])
+	}
+	// Repeated programmatic selected update with same value must not reset scroll.
+	if err := rtuiSessionSetWidget(table, map[string]any{"selected": 15}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = rtuiSessionGetWidget(table)
+	if g["scroll"] != 15 {
+		t.Fatalf("same selected reset scroll: %v", g["scroll"])
+	}
+	// Changing selected programmatically ensures visibility when far away.
+	if err := rtuiSessionSetWidget(table, map[string]any{"selected": 2}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = rtuiSessionGetWidget(table)
+	if g["selected"] != 2 || g["scroll"] != 2 {
+		t.Fatalf("programmatic selection visibility = selected %v scroll %v", g["selected"], g["scroll"])
+	}
+}
+
 func TestRTUIFileSelectorMouseWheel(t *testing.T) {
 	resetRTUITestState()
 	defer resetRTUITestState()

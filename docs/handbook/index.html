@@ -11291,7 +11291,13 @@ Enter/double-click activates; Ctrl-C copies; header clicks emit
 <code>sort</code>; column separator drags emit column-resize events;
 tree rows emit <code>toggle</code> on branches and include
 <code>id</code> when present. It draws a vertical scrollbar when rows
-exceed height; dragging that thumb updates selection/scroll.</li>
+exceed height. Vertical viewport position is maintained independently of
+<code>selected</code>: keyboard/wheel selection movement scrolls
+minimally to keep the selected row visible, mouse clicks select the
+clicked visible row without recentering the viewport, and dragging the
+scrollbar thumb updates the viewport without changing selection. Setting
+<code>.selected</code> to a new row ensures it is visible; setting the
+same selected value does not reset the user’s scroll position.</li>
 <li><strong><code>tree</code></strong> — Nested node list.
 <code>items</code> entries are strings or maps with <code>text</code>,
 optional <code>expanded</code> (default true), and recursive
