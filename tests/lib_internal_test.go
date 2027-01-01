@@ -1089,6 +1089,81 @@ println res.options.output
 	}
 }
 
+func TestArgsShortHelpValuesCountOverflowAndImplicitChoices(t *testing.T) {
+	// Short automatic and custom help flags reject attached values.
+	helpSpec := map[string]any{
+		"program": "t",
+		"options": []any{
+			map[string]any{"name": "verbose", "short": "v", "type": "bool"},
+			map[string]any{"name": "plain-help", "short": "p", "long": "plain-help", "type": "bool", "help_view": "text"},
+		},
+	}
+	parsed, err := argsParseSpec(helpSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range [][]string{{"-h=false"}, {"-h=true"}, {"-p=false"}} {
+		res := argsRunParse(parsed, argv)
+		if res["ok"] != false || res["help"] != false || !strings.Contains(res["error"].(string), "does not take a value") {
+			t.Fatalf("short help attached value %v = %#v", argv, res)
+		}
+	}
+	for _, argv := range [][]string{{"-h"}, {"-p"}, {"-vp"}} {
+		res := argsRunParse(parsed, argv)
+		if res["ok"] != true || res["help"] != true {
+			t.Fatalf("short help cluster %v = %#v", argv, res)
+		}
+	}
+	// Count increments must not overflow int.
+	maxInt := int(^uint(0) >> 1)
+	countSpec := map[string]any{
+		"program": "t",
+		"options": []any{
+			map[string]any{"name": "verbose", "short": "v", "type": "count", "default": maxInt},
+		},
+	}
+	parsed, err = argsParseSpec(countSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := argsRunParse(parsed, nil)
+	if res["ok"] != true || res["options"].(map[string]any)["verbose"] != maxInt {
+		t.Fatalf("max count default = %#v", res)
+	}
+	res = argsRunParse(parsed, []string{"-v"})
+	if res["ok"] != false || !strings.Contains(res["error"].(string), "count overflow") {
+		t.Fatalf("count overflow = %#v", res)
+	}
+	// Choices constrain explicit values and declared defaults; implicit zero values stay available.
+	choiceSpec := map[string]any{
+		"program": "t",
+		"options": []any{
+			map[string]any{"name": "enabled", "long": "enabled", "type": "bool", "choices": []any{true}},
+			map[string]any{"name": "level", "long": "level", "type": "int", "choices": []any{1, 2}},
+		},
+	}
+	parsed, err = argsParseSpec(choiceSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = argsRunParse(parsed, nil)
+	if res["ok"] != true {
+		t.Fatalf("implicit choice result failed: %#v", res)
+	}
+	opts := res["options"].(map[string]any)
+	if opts["enabled"] != false || opts["level"] != 0 {
+		t.Fatalf("implicit values = %#v", opts)
+	}
+	prov := res["provided"].(map[string]any)
+	if len(prov) != 0 {
+		t.Fatalf("implicit values marked provided: %#v", prov)
+	}
+	res = argsRunParse(parsed, []string{"--enabled=false"})
+	if res["ok"] != false || !strings.Contains(res["error"].(string), "expected one of true") {
+		t.Fatalf("explicit bool choice = %#v", res)
+	}
+}
+
 func TestArgsStdlibNamespaceRegistrationAndCalls(t *testing.T) {
 	buildStandardLib()
 	if stdCategoryLocalFunctions["args"] == nil {

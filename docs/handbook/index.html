@@ -3588,7 +3588,11 @@ and <code>.help_width</code>.</li>
 <code>count</code> options cannot use <code>.choices</code>; count
 defaults must be non-negative integers. <code>.choices</code> is
 validated for boolean, string, int, and number options and for
-positionals.</li>
+positionals. Choices constrain explicitly supplied values and declared
+defaults; an omitted option still receives its type zero value in
+<code>.options</code> (which is not validated against
+<code>.choices</code>), and <code>.provided</code> distinguishes
+supplied values from implicit ones.</li>
 <li>Positionals may be required, optional, typed, or variadic. Required
 positionals must precede optional positionals, and a variadic positional
 must be last. An optional positional preceding a required positional is

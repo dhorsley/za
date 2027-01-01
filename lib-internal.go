@@ -4943,6 +4943,9 @@ func argsApplyOption(def argsOptionSpec, raw string, hasRaw bool, values map[str
 		if cur, ok := values[def.Name].(int); ok {
 			n = cur
 		}
+		if n >= int(^uint(0)>>1) {
+			return fmt.Errorf("option %s: count overflow", argsOptionLabel(def))
+		}
 		values[def.Name] = n + 1
 		provided[def.Name] = true
 		return nil
@@ -5116,6 +5119,11 @@ func argsRunParse(spec *argsSpec, tokens []string) map[string]any {
 			for j := 0; j < len(runes); j++ {
 				ch := string(runes[j])
 				if curCtx.HelpShort != "" && ch == curCtx.HelpShort {
+					if j+1 < len(runes) && runes[j+1] == '=' {
+						cmdError(fmt.Sprintf("option -%s does not take a value", ch))
+						consumed = true
+						break
+					}
 					helpRequested = true
 					break
 				}
@@ -5126,6 +5134,11 @@ func argsRunParse(spec *argsSpec, tokens []string) map[string]any {
 				}
 				def := curCtx.Options[idx]
 				if def.HelpView != "" {
+					if j+1 < len(runes) && runes[j+1] == '=' {
+						cmdError(fmt.Sprintf("option %s does not take a value", argsOptionLabel(def)))
+						consumed = true
+						break
+					}
 					helpRequested = true
 					helpFormatOverride = def.HelpView
 					break

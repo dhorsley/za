@@ -3763,7 +3763,10 @@ override that default.
 - Options may be required, have defaults, or be repeatable. `bool` and `count`
   options cannot be repeatable; `count` options cannot use `.choices`; count
   defaults must be non-negative integers. `.choices` is validated for boolean,
-  string, int, and number options and for positionals.
+  string, int, and number options and for positionals. Choices constrain
+  explicitly supplied values and declared defaults; an omitted option still
+  receives its type zero value in `.options` (which is not validated against
+  `.choices`), and `.provided` distinguishes supplied values from implicit ones.
 - Positionals may be required, optional, typed, or variadic. Required
   positionals must precede optional positionals, and a variadic positional must
   be last. An optional positional preceding a required positional is rejected
