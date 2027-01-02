@@ -17,6 +17,8 @@ Usage: install.sh [--prefix <dir>]
 Install ${SOURCE_NAME} as <prefix>/bin/monza and its stock syntax definitions
 in <prefix>/share/za/syntax (default prefix: /usr/local).
 Environment: MONZA_PREFIX or PREFIX may set the default prefix.
+Custom prefixes other than /usr or /usr/local require ZA_SYNTAX_DIR to point
+at <prefix>/share/za/syntax for runtime syntax highlighting.
 EOF
 }
 
@@ -118,3 +120,6 @@ fi
 
 printf 'installed %s -> %s (mode %s)\n' "$source_path" "$target" "$installed_mode"
 printf 'installed %d syntax definitions -> %s\n' "$((${#syntax_sources[@]} - $( [[ -f "${syntax_source_dir}/LICENSE.micro" ]] && echo 1 || echo 0 )))" "$syntax_target_dir"
+if [[ "$prefix" != "/usr" && "$prefix" != "/usr/local" ]]; then
+    printf 'note: custom prefix detected; enable syntax highlighting with: export ZA_SYNTAX_DIR=%q\n' "$syntax_target_dir"
+fi

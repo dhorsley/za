@@ -11401,8 +11401,10 @@ or <code>"dockerfile"</code>, loaded from
 <code>/usr/local/share/za/syntax/&lt;filetype&gt;.yaml</code> or
 <code>/usr/share/za/syntax/&lt;filetype&gt;.yaml</code> on Unix (or the
 platform’s system-wide data directory); no per-user directories are
-searched). Missing or unreadable system files fall back to plain text
-without error. Inline definitions support ordered regex rules and
+searched). <code>ZA_SYNTAX_DIR</code> may specify a platform path-list
+of additional system syntax directories searched first. Missing or
+unreadable system files fall back to plain text without error. Inline
+definitions support ordered regex rules and
 <code>start</code>/<code>end</code> region rules with nested
 <code>rules</code> and <code>skip</code>; rule groups such as
 <code>statement</code>, <code>type</code>, <code>constant.string</code>,
@@ -11412,8 +11414,9 @@ map to theme roles (<code>accent</code>, <code>success</code>,
 <code>warning</code>, <code>muted</code>, <code>marked</code>, etc.;
 override with a top-level <code>roles</code> map). Syntax regexes use
 Go/RE2; invalid inline definitions are rejected by
-<code>rt::set()</code>. Highlight spans are cached per line and
-recomputed only for changed lines. Read-only
+<code>rt::set()</code>. Flat-rule definitions cache and recompute
+highlight spans per changed line; definitions containing multiline
+regions tokenize the document when content changes. Read-only
 <code>syntax_enabled</code>, <code>syntax_filetype</code>, and
 <code>syntax_rule_count</code> are exposed by
 <code>rt::get()</code>.</li>

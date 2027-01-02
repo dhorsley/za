@@ -780,7 +780,7 @@ func TestRTUITextAreaReadOnlyAndWheel(t *testing.T) {
 	}
 	_, _ = rtuiSessionPoll(0)
 	// Printable and editing keys must not modify the read-only document.
-	for _, seq := range []string{"x", "\r", "\x7f", "\x1b[3~"} {
+	for _, seq := range []string{"x", "\r", "\x7f", "\x1b[3~", "\x1b[200~PASTED\x1b[201~"} {
 		fake.feedInput(seq)
 		ev, err := rtuiSessionPoll(20)
 		if err != nil {
@@ -794,18 +794,66 @@ func TestRTUITextAreaReadOnlyAndWheel(t *testing.T) {
 	if state["text"] != text {
 		t.Fatalf("read-only text changed to %q", state["text"])
 	}
-	// Wheel scrolling works on read-only text areas.
-	fake.feedInput("\x1b[<65;2;2M")
+	// Select all, then wheel-scroll; the viewport moves without losing selection.
+	fake.feedInput("\x1ba")
 	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "cursor" || ev["selection_start"] != 0 || ev["cursor"] != len([]rune(text)) {
+		t.Fatalf("read-only select all = %#v, %v", ev, err)
+	}
+	beforeScroll, _ := state["scroll"].(int)
+	fake.feedInput("\x1b[<64;2;2M")
+	ev, err = rtuiSessionPoll(100)
 	if err != nil || ev == nil || ev["type"] != "scroll" || ev["widget"] != ta {
 		t.Fatalf("read-only wheel scroll = %#v, %v", ev, err)
 	}
 	state, _ = rtuiSessionGetWidget(ta)
-	if sc, _ := state["scroll"].(int); sc <= 0 {
-		t.Fatalf("read-only scroll = %v", state["scroll"])
+	if sc, _ := state["scroll"].(int); sc == beforeScroll || sc < 0 {
+		t.Fatalf("read-only wheel did not scroll: before=%d after=%v", beforeScroll, state["scroll"])
+	}
+	if state["selection_start"] != 0 || state["selection_text"] != text || state["cursor"] != len([]rune(text)) {
+		t.Fatalf("wheel scroll lost selection: %#v", state)
 	}
 	if state["text"] != text {
 		t.Fatalf("read-only text changed after wheel to %q", state["text"])
+	}
+}
+
+func TestRTUIReadOnlyInputBlocksPaste(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 6)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	in, _ := rtuiSessionCreateWidget("input")
+	if err := rtuiSessionSetWidget(in, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 1,
+		"text": "abc", "read_only": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, in)
+	if ok, err := rtuiSessionFocus(in); err != nil || !ok {
+		t.Fatalf("focus input = %v, %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	for _, seq := range []string{"x", "\x7f", "\x1b[200~PASTE\x1b[201~", "\x1b[200~Z\nQ\x1b[201~"} {
+		fake.feedInput(seq)
+		ev, err := rtuiSessionPoll(30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev != nil && ev["type"] == "change" {
+			t.Fatalf("read-only input emitted change for %q: %#v", seq, ev)
+		}
+	}
+	state, _ := rtuiSessionGetWidget(in)
+	if state["text"] != "abc" {
+		t.Fatalf("read-only input text = %q, want abc", state["text"])
 	}
 }
 

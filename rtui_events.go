@@ -5195,9 +5195,13 @@ func rtuiInputRestoreSnapshot(w *rtuiWidget, snap rtuiEditSnapshot) {
 	w.text = snap.text
 	w.inputCursor = snap.cursor
 	w.inputSelect = snap.selectStart
+	w.scrollManual = false
 }
 
 func rtuiInputUndo(w *rtuiWidget, redo bool) bool {
+	if w == nil || w.readOnly {
+		return false
+	}
 	if redo {
 		if len(w.redoStack) == 0 {
 			return false
@@ -5239,6 +5243,9 @@ func rtuiInputSelectedText(w *rtuiWidget) string {
 }
 
 func rtuiInputDeleteRangeRaw(w *rtuiWidget, lo, hi int) bool {
+	if w == nil || w.readOnly {
+		return false
+	}
 	runes := []rune(w.text)
 	if lo < 0 {
 		lo = 0
@@ -5254,10 +5261,14 @@ func rtuiInputDeleteRangeRaw(w *rtuiWidget, lo, hi int) bool {
 	w.text = string(newRunes)
 	w.inputCursor = lo
 	w.inputSelect = -1
+	w.scrollManual = false
 	return true
 }
 
 func rtuiInputDeleteRange(w *rtuiWidget, lo, hi int) bool {
+	if w == nil || w.readOnly {
+		return false
+	}
 	runes := []rune(w.text)
 	if lo < 0 {
 		lo = 0
@@ -5282,6 +5293,9 @@ func rtuiInputDeleteSelection(w *rtuiWidget) bool {
 }
 
 func rtuiInputInsertText(w *rtuiWidget, text string, multiline bool) bool {
+	if w == nil || w.readOnly {
+		return false
+	}
 	if multiline {
 		text = rtuiSanitizeMultiline(text)
 	} else {
@@ -5327,6 +5341,7 @@ func rtuiInputInsertText(w *rtuiWidget, text string, multiline bool) bool {
 	w.text = string(out)
 	w.inputCursor = cursor + len(insert)
 	w.inputSelect = -1
+	w.scrollManual = false
 	return true
 }
 
@@ -5341,6 +5356,7 @@ func rtuiInputMoveCursor(w *rtuiWidget, pos int, shift bool) bool {
 	pos = rtuiGraphemeSnap(w.text, pos)
 	oldPos := w.inputCursor
 	oldSel := w.inputSelect
+	w.scrollManual = false
 	if shift {
 		if w.inputSelect < 0 {
 			w.inputSelect = w.inputCursor
@@ -6284,23 +6300,7 @@ func (s *rtuiSession) scrollTextAreaLocked(w *rtuiWidget, delta int) map[string]
 		return nil
 	}
 	w.scroll = next
-	line, col := rtuiTextAreaCursorPos(w.text, w.inputCursor)
-	if line < w.scroll {
-		line = w.scroll
-	}
-	if line >= w.scroll+content.h {
-		line = w.scroll + content.h - 1
-	}
-	if line < 0 {
-		line = 0
-	}
-	if line >= len(lines) {
-		line = len(lines) - 1
-	}
-	if line >= 0 {
-		w.inputCursor = rtuiTextAreaCursorLineCol(w.text, line, col)
-		w.inputSelect = -1
-	}
+	w.scrollManual = true
 	s.renderDirty = true
 	return map[string]any{"type": "scroll", "widget": w.id, "scroll": w.scroll}
 }
@@ -6713,6 +6713,9 @@ func (s *rtuiSession) handleAdvancedPasteLocked(ev map[string]any) map[string]an
 	s.ensureFocusLocked()
 	w := s.widgets[s.focusID]
 	if w == nil || !s.widgetFocusableLocked(w) {
+		return ev
+	}
+	if w.readOnly {
 		return ev
 	}
 	text, _ := ev["text"].(string)

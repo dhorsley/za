@@ -23,7 +23,8 @@ Alternatively, keep it local to where your script is.
 The binary itself is self contained; optional stock syntax highlighting
 definitions can be installed system-wide in `/usr/local/share/za/syntax/` or
 `/usr/share/za/syntax/` (from `shared/syntax/*.yaml`; the Mon `install.sh`
-installs them under its prefix). A widget that requests a syntax filetype
+installs them under its prefix). `ZA_SYNTAX_DIR` may provide a path-list of
+additional system syntax directories. A widget that requests a syntax filetype
 whose definition is not present on disk renders as plain text.
 
 

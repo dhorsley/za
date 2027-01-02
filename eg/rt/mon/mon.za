@@ -5663,20 +5663,30 @@ def docker_json_lines(kind, id, res, include_env)
     obj = res["obj"]
     if not include_env
         copied = parse_json_safe(json_encode(obj))
-        if copied != nil
-            obj = copied
-            cfg = jget(obj, "Config")
+        if copied == nil
+            return [
+                "Unable to redact environment values in inspect JSON",
+                "Refusing to display raw inspect data because environment redaction failed."
+            ]
+        endif
+        obj = copied
+        foreach ck in ["Config", "ContainerConfig"]
+            cfg = jget(obj, ck)
             if cfg is map
                 env = jget(cfg, "Env")
-                if env != nil and type(env) == "[]any"
-                    red = []
-                    for ei = 0 to env.len - 1
-                        red = red.append(replace(docker_env_redacted(scalar_text(env[ei])), "<redacted>", "[redacted]"))
-                    endfor
-                    cfg["Env"] = red
+                if env != nil
+                    if type(env) == "[]any"
+                        red = []
+                        for ei = 0 to env.len - 1
+                            red = red.append(replace(docker_env_redacted(scalar_text(env[ei])), "<redacted>", "[redacted]"))
+                        endfor
+                        cfg["Env"] = red
+                    else
+                        cfg["Env"] = ["[redacted]"]
+                    endif
                 endif
             endif
-        endif
+        endfor
     endif
     encoded = json_encode(obj, false)
     txt = json_format(encoded)
@@ -7610,11 +7620,11 @@ try
         .text ""
     ))
     chk_docker_env = add_widget(docker_detail_controls_panel, "checkbox", map(
-        .text "Include env values in inspect/copy (may contain secrets)",
+        .text "Include Config.Env values in inspect/copy (only Config.Env is redacted)",
         .checked false,
         .height 1,
         .expand false,
-        .tooltip "Off: environment values are hidden/omitted. On: raw environment values are included in inspect details and generated commands."
+        .tooltip "Off: Config.Env values are redacted in JSON and omitted/redacted in copy. On: raw Config.Env values are included. Other inspect fields (Cmd, Entrypoint, Labels, health checks, etc.) are always shown and may contain secrets."
     ))
     docker_detail_buttons = add_widget(docker_detail_controls_panel, "container", map(
         .layout "horizontal",
@@ -8824,9 +8834,9 @@ try
                 if kind == "change" and ev["widget"] == chk_docker_env and docker_detail_visible
                     @docker_include_env = ev["checked"] == true
                     if docker_include_env
-                        msg = "Env values included — copied output may contain secrets"
+                        msg = "Config.Env values included — inspect/copy can contain secrets in Env and other fields"
                     else
-                        msg = "Env values hidden — generated commands omit environment settings"
+                        msg = "Config.Env values redacted — other inspect fields may still contain secrets"
                     endif
                     docker_update_detail_content(docker_detail_kind, docker_detail_id, docker_detail_res, msg)
                     rt::render()

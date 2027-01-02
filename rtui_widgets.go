@@ -249,6 +249,7 @@ type rtuiWidget struct {
 	inputCursor           int
 	inputSelect           int
 	scroll                int
+	scrollManual          bool
 	scrollX               int
 	fileNavClickTime      time.Time
 	fileNavClickX         int
@@ -1273,6 +1274,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 				w.inputCursor = utf8.RuneCountInString(s)
 				w.inputSelect = -1
 				w.scroll = 0
+				w.scrollManual = false
 				w.scrollX = 0
 			} else if w.kind == "fuzzy_selector" || w.kind == "command_palette" {
 				w.selected = 0
@@ -1547,6 +1549,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		}
 		w.inputCursor = n
 		w.inputSelect = -1
+		w.scrollManual = false
 	case "scroll", "scroll_x":
 		n, err := needInt()
 		if err != nil {
@@ -1559,6 +1562,9 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.scrollX = n
 		} else {
 			w.scroll = n
+			if w.kind == "text_area" {
+				w.scrollManual = true
+			}
 		}
 	case "open":
 		b, err := needBool()
@@ -10418,13 +10424,22 @@ func rtuiStandardSyntaxDirs() []string {
 	if rtuiSyntaxSystemDir != "" {
 		return []string{rtuiSyntaxSystemDir}
 	}
+	dirs := []string{}
+	for _, part := range filepath.SplitList(os.Getenv("ZA_SYNTAX_DIR")) {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			dirs = append(dirs, filepath.Clean(part))
+		}
+	}
 	if filepath.Separator == '\\' {
 		if pd := os.Getenv("ProgramData"); pd != "" {
-			return []string{filepath.Join(pd, "za", "syntax")}
+			dirs = append(dirs, filepath.Join(pd, "za", "syntax"))
+		} else {
+			dirs = append(dirs, `C:\ProgramData\za\syntax`)
 		}
-		return []string{`C:\ProgramData\za\syntax`}
+		return dirs
 	}
-	return []string{"/usr/local/share/za/syntax", "/usr/share/za/syntax"}
+	return append(dirs, "/usr/local/share/za/syntax", "/usr/share/za/syntax")
 }
 
 func rtuiLoadSyntaxFile(name string) *rtuiSyntaxSpec {
@@ -11106,14 +11121,21 @@ func (r *rtuiRenderer) drawTextAreaWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 		cursorLine = len(lines) - 1
 	}
 	cursorDisplayCol := rtuiTextDisplayCol(displayLines[cursorLine], cursorCol)
-	if cursorLine < w.scroll {
-		w.scroll = cursorLine
-	}
-	if cursorLine >= w.scroll+content.h {
-		w.scroll = cursorLine - content.h + 1
+	if !w.scrollManual {
+		if cursorLine < w.scroll {
+			w.scroll = cursorLine
+		}
+		if cursorLine >= w.scroll+content.h {
+			w.scroll = cursorLine - content.h + 1
+		}
 	}
 	if w.scroll < 0 {
 		w.scroll = 0
+	}
+	if maxScroll := len(lines) - content.h; maxScroll < 0 {
+		w.scroll = 0
+	} else if w.scroll > maxScroll {
+		w.scroll = maxScroll
 	}
 	if cursorDisplayCol < w.scrollX {
 		w.scrollX = cursorDisplayCol

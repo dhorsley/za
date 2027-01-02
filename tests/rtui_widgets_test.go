@@ -726,3 +726,20 @@ func TestRTUILogViewSyntaxHighlighting(t *testing.T) {
 		t.Fatalf("log_view syntax metadata = %#v", state)
 	}
 }
+
+func TestRTUISyntaxDirEnvironmentOverride(t *testing.T) {
+	oldDir := rtuiSyntaxSystemDir
+	rtuiSyntaxSystemDir = ""
+	defer func() { rtuiSyntaxSystemDir = oldDir }()
+	missing := filepath.Join(t.TempDir(), "missing")
+	dir := t.TempDir()
+	def := "filetype: envsyntax\nrules:\n  - statement: 'ENV'\n"
+	if err := os.WriteFile(filepath.Join(dir, "envsyntax.yaml"), []byte(def), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZA_SYNTAX_DIR", missing+string(os.PathListSeparator)+dir)
+	spec := rtuiLoadSyntaxFile("envsyntax")
+	if spec == nil || spec.filetype != "envsyntax" || len(spec.rules) != 1 {
+		t.Fatalf("ZA_SYNTAX_DIR lookup failed: %#v", spec)
+	}
+}

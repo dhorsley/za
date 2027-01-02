@@ -9976,15 +9976,19 @@ The remaining options are documented with their widgets in H.4:
   filetype name (for example `"yaml"` or `"dockerfile"`, loaded from
   `/usr/local/share/za/syntax/<filetype>.yaml` or
   `/usr/share/za/syntax/<filetype>.yaml` on Unix (or the platform's
-  system-wide data directory); no per-user directories are searched). Missing
-  or unreadable system files fall back to plain text without error. Inline
+  system-wide data directory); no per-user directories are searched).
+  `ZA_SYNTAX_DIR` may specify a platform path-list of additional system syntax
+  directories searched first. Missing or unreadable system files fall back to
+  plain text without error. Inline
   definitions support ordered regex rules and `start`/`end` region rules with
   nested `rules` and `skip`; rule groups such as `statement`, `type`,
   `constant.string`, `constant.number`, `constant.bool`, `comment`, `preproc`,
   `symbol.operator` map to theme roles (`accent`, `success`, `warning`,
   `muted`, `marked`, etc.; override with a top-level `roles` map). Syntax regexes use
-  Go/RE2; invalid inline definitions are rejected by `rt::set()`. Highlight
-  spans are cached per line and recomputed only for changed lines. Read-only
+  Go/RE2; invalid inline definitions are rejected by `rt::set()`. Flat-rule
+  definitions cache and recompute highlight spans per changed line; definitions
+  containing multiline regions tokenize the document when content changes.
+  Read-only
   `syntax_enabled`, `syntax_filetype`, and `syntax_rule_count` are exposed by
   `rt::get()`.
 - **`status_bar`** (alias `status`) — One-line reverse-styled status area
