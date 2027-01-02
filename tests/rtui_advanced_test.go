@@ -5472,3 +5472,309 @@ func TestRTUIFuzzyScrolledMouseSelectionAndViewport(t *testing.T) {
 		t.Fatalf("palette typing did not reset scroll: %v", g["scroll"])
 	}
 }
+
+func rtuiTestDisplayLines(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		b := s.renderer.displayed
+		for y := 0; y < b.height; y++ {
+			var row strings.Builder
+			for x := 0; x < b.width; x++ {
+				g := b.cellAt(x, y).glyph
+				if g == "" {
+					g = " "
+				}
+				row.WriteString(g)
+			}
+			out = append(out, row.String())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestRTUITooltipWrapsAndFitsTerminal(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	if err := rtuiSessionSetWidget(0, map[string]any{"tooltip_delay_ms": 0}); err != nil {
+		t.Fatal(err)
+	}
+	longTip := "Header line\nalpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon"
+	target, _ := rtuiSessionCreateWidget("label")
+	if err := rtuiSessionSetWidget(target, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 1,
+		"text": "target", "tooltip": longTip,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, target)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	fake.feedInput("\x1b[<35;3;1M")
+	_, _ = rtuiSessionPoll(100)
+	_, _ = rtuiSessionPoll(100)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	rows := rtuiTestDisplayLines(t)
+	screen := strings.Join(rows, "\n")
+	for _, word := range []string{"Header", "line", "alpha", "beta", "gamma", "tau", "upsilon"} {
+		if !strings.Contains(screen, word) {
+			t.Fatalf("wrapped tooltip missing %q:\n%s", word, screen)
+		}
+	}
+	topRow, bottomRow := -1, -1
+	for y, row := range rows {
+		if strings.Contains(row, "╭") && strings.Contains(row, "╮") {
+			topRow = y
+			if idx := strings.Index(row, "╭"); idx < 1 {
+				t.Fatalf("tooltip left margin = %d:\n%s", idx, screen)
+			}
+		}
+		if strings.Contains(row, "╰") && strings.Contains(row, "╯") {
+			bottomRow = y
+		}
+	}
+	if topRow < 1 || bottomRow < 0 || bottomRow >= len(rows)-1 || bottomRow-topRow < 3 {
+		t.Fatalf("tooltip box rows top=%d bottom=%d:\n%s", topRow, bottomRow, screen)
+	}
+}
+
+func TestRTUITooltipTruncatesOnSmallTerminal(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(22, 6)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	if err := rtuiSessionSetWidget(0, map[string]any{"tooltip_delay_ms": 0}); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := rtuiSessionCreateWidget("label")
+	if err := rtuiSessionSetWidget(target, map[string]any{
+		"x": 1, "y": 1, "width": 10, "height": 1,
+		"text": "target", "tooltip": strings.Repeat("longword ", 40),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, target)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	fake.feedInput("\x1b[<35;3;1M")
+	_, _ = rtuiSessionPoll(100)
+	_, _ = rtuiSessionPoll(100)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	rows := rtuiTestDisplayLines(t)
+	screen := strings.Join(rows, "\n")
+	if !strings.Contains(screen, "…") {
+		t.Fatalf("oversized tooltip not truncated:\n%s", screen)
+	}
+	topRow, bottomRow := -1, -1
+	for y, row := range rows {
+		if strings.Contains(row, "╭") && strings.Contains(row, "╮") {
+			topRow = y
+		}
+		if strings.Contains(row, "╰") && strings.Contains(row, "╯") {
+			bottomRow = y
+		}
+	}
+	if topRow < 1 || bottomRow < 0 || bottomRow >= len(rows)-1 || bottomRow-topRow+1 > len(rows)-2 {
+		t.Fatalf("small-terminal tooltip box overflow top=%d bottom=%d:\n%s", topRow, bottomRow, screen)
+	}
+}
+
+func TestRTUIMenubarMouseHoverUpdatesHighlight(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 14)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	items := []any{
+		map[string]any{
+			"label": "File",
+			"items": []any{
+				map[string]any{"label": "New", "command": "new"},
+				map[string]any{
+					"label": "Recent",
+					"items": []any{
+						map[string]any{"label": "notes.txt", "command": "recent:notes"},
+						map[string]any{"separator": true},
+						map[string]any{"label": "Disabled", "command": "disabled", "enabled": false},
+						map[string]any{"label": "report.md", "command": "recent:report"},
+					},
+				},
+				map[string]any{"label": "Quit", "command": "quit"},
+			},
+		},
+		map[string]any{
+			"label": "View",
+			"items": []any{
+				map[string]any{"label": "Zoom", "command": "zoom"},
+			},
+		},
+	}
+	mb, _ := rtuiSessionCreateWidget("menubar")
+	if err := rtuiSessionSetWidget(mb, map[string]any{"x": 1, "y": 1, "width": 40, "height": 1, "items": items}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, mb)
+	if ok, err := rtuiSessionFocus(mb); err != nil || !ok {
+		t.Fatalf("focus menubar: %v, %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\x1b[B")
+	if ev, _ := rtuiSessionPoll(100); ev == nil || ev["type"] != "open" {
+		t.Fatalf("menubar open = %#v", ev)
+	}
+	pathOf := func() string {
+		g, _ := rtuiSessionGetWidget(mb)
+		return fmt.Sprint(g["menu_path"])
+	}
+	popups := func() []rtuiMenuPopup {
+		var out []rtuiMenuPopup
+		_ = rtuiWithSession(func(s *rtuiSession) error {
+			out = rtuiMenuBuildPopups(s.widgets[mb], s.theme, 50, 14)
+			return nil
+		})
+		return out
+	}
+	move := func(x, y int) {
+		fake.feedInput(fmt.Sprintf("\x1b[<35;%d;%dM", x+1, y+1))
+		_, _ = rtuiSessionPoll(20)
+		if err := rtuiSessionRender(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := popups()
+	if len(p) != 1 {
+		t.Fatalf("initial popups = %d", len(p))
+	}
+	// Hover Recent (second row) opens its submenu and updates path.
+	move(p[0].content.x+1, p[0].content.y+1)
+	if got := pathOf(); got != "[1 0]" {
+		t.Fatalf("hover Recent menu_path = %s, want [1 0]", got)
+	}
+	p = popups()
+	if len(p) != 2 {
+		t.Fatalf("submenu popups = %d, want 2", len(p))
+	}
+	// Separator and disabled items must not become the highlighted choice.
+	move(p[1].content.x+1, p[1].content.y+1)
+	if got := pathOf(); got != "[1 0]" {
+		t.Fatalf("hover separator menu_path = %s, want [1 0]", got)
+	}
+	move(p[1].content.x+1, p[1].content.y+2)
+	if got := pathOf(); got != "[1 0]" {
+		t.Fatalf("hover disabled menu_path = %s, want [1 0]", got)
+	}
+	move(p[1].content.x+1, p[1].content.y+3)
+	if got := pathOf(); got != "[1 3]" {
+		t.Fatalf("hover report.md menu_path = %s, want [1 3]", got)
+	}
+	// Hovering another top-level item switches the open menu.
+	p = popups()
+	top := func() []rtuiRect {
+		var out []rtuiRect
+		_ = rtuiWithSession(func(s *rtuiSession) error {
+			out = rtuiMenuTopRects(s.widgets[mb], s.theme)
+			return nil
+		})
+		return out
+	}()
+	move(top[1].x+1, top[1].y)
+	g, _ := rtuiSessionGetWidget(mb)
+	if g["open"] != true || g["selected"] != 1 || pathOf() != "[0]" {
+		t.Fatalf("top-level hover state = open %v selected %v path %s", g["open"], g["selected"], pathOf())
+	}
+	// Moving outside popup does not close the menu or change the path.
+	beforePath := pathOf()
+	move(45, 12)
+	g, _ = rtuiSessionGetWidget(mb)
+	if g["open"] != true || pathOf() != beforePath {
+		t.Fatalf("outside move changed menubar: open=%v path=%s want=%s", g["open"], pathOf(), beforePath)
+	}
+	// Clicking the hovered item still activates correctly.
+	p = popups()
+	if len(p) == 0 {
+		t.Fatal("missing popup before click")
+	}
+	cx, cy := p[0].content.x+1, p[0].content.y
+	fake.feedInput(fmt.Sprintf("\x1b[<0;%d;%dM", cx+1, cy+1))
+	ev, _ := rtuiSessionPoll(100)
+	if ev == nil || ev["type"] != "activate" || ev["command"] != "zoom" {
+		t.Fatalf("menubar click after hover = %#v", ev)
+	}
+}
+
+func TestRTUIDropdownMouseHoverSelectsOption(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 8)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	drop, _ := rtuiSessionCreateWidget("dropdown")
+	if err := rtuiSessionSetWidget(drop, map[string]any{
+		"x": 1, "y": 1, "width": 12, "height": 4,
+		"items": []any{"Alpha", "Beta", "Gamma"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, drop)
+	if ok, err := rtuiSessionFocus(drop); err != nil || !ok {
+		t.Fatalf("focus dropdown: %v, %v", ok, err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	fake.feedInput("\r")
+	if ev, _ := rtuiSessionPoll(100); ev == nil || ev["type"] != "open" {
+		t.Fatalf("dropdown open = %#v", ev)
+	}
+	// Move over the second option (row index 1).
+	fake.feedInput("\x1b[<35;2;2M")
+	if _, err := rtuiSessionPoll(50); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := rtuiSessionGetWidget(drop)
+	if g["selected"] != 1 {
+		t.Fatalf("dropdown hover selected = %v, want 1", g["selected"])
+	}
+	// Drain hover_enter queue before clicking.
+	for i := 0; i < 4; i++ {
+		ev, _ := rtuiSessionPoll(10)
+		if ev == nil || ev["type"] != "hover_enter" {
+			break
+		}
+	}
+	// Clicking the hovered option activates it.
+	fake.feedInput("\x1b[<0;2;2M")
+	ev, _ := rtuiSessionPoll(100)
+	if ev == nil || ev["type"] != "activate" || ev["widget"] != drop || ev["value"] != "Beta" {
+		t.Fatalf("dropdown click after hover = %#v", ev)
+	}
+}

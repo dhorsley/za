@@ -9408,8 +9408,10 @@ Any widget can set `.tooltip: "text"`. Hovering shows a themed overlay after
 fall back to `accessible_description`; table/list/tree/selector/checkbox/
 calendar items can supply `tooltip`, `description`, or `help` metadata.
 `tooltip_role` and `tooltip_border_role` override theme roles; defaults are
-`tooltip` and `tooltip_border` (rounded border). Tooltips dismiss on leave,
-click, or Escape and do not take focus.
+`tooltip` and `tooltip_border` (rounded border). Tooltip text word-wraps to fit
+the terminal width while preserving explicit newlines; the box is kept inside
+the screen margins and height-truncated with `…` when needed. Tooltips dismiss
+on leave, click, or Escape and do not take focus.
 
 Drag and drop uses declarative options:
 
@@ -10038,8 +10040,9 @@ The remaining options are documented with their widgets in H.4:
   the visible match count via `rt::get`.
 - **`dropdown`** — One-line collapsed selector showing selected item and
   `arrow_down` glyph; `.open: true` expands items. Enter/Space/click opens or
-  commits; arrows navigate; `open`, `select`, `activate`, and `close` events
-  are emitted as appropriate. `selected` is the committed index.
+  commits; arrows navigate; mouse movement over an open list updates
+  `selected`; `open`, `select`, `activate`, and `close` events are emitted as
+  appropriate. `selected` is the committed index.
 - **`menubar`** (alias `menu_bar`) — Horizontal menu bar with popup dropdowns.
   `items` are top-level maps (`label`, `items`); leaves accept `label`,
   `command`/`value`, `shortcut`, `enabled`, `checked`, `separator`, nested
@@ -10048,9 +10051,11 @@ The remaining options are documented with their widgets in H.4:
   top-level menus; Down/Enter/Space opens; arrows/Home/End/Page navigate
   (skipping disabled/separators); Enter/Space activates/opens submenus;
   Left/Right close/move between menus/submenus; mnemonic letters and Alt+key
-  activate; F10 toggles; Escape closes one level; Tab closes; mouse
-  opens/activates/dismisses outside clicks. Events: `open`, `select`, `close`,
-  `activate` with `path`/`indices` and item metadata.
+  activate; F10 toggles; Escape closes one level; Tab closes; mouse moves over
+  popup items update the highlighted path and open submenus, hovering another
+  top-level entry switches the open popup, and clicks activate or dismiss
+  outside clicks. Events: `open`, `select`, `close`, `activate` with
+  `path`/`indices` and item metadata.
 - **`tabs`** — Page container. `items` tab labels (or child titles) and child
   pages; only the `selected` page lays out/focuses/renders. Header displays
   labels separated by `│`; Left/Right/Home/End and header clicks select tabs

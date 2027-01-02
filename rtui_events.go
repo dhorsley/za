@@ -4582,7 +4582,7 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 			newHover := 0
 			if hit := s.widgetAtLocked(x, y); hit != nil && hit != s.root && hit.enabled && !hit.hidden {
 				newHover = hit.id
-				if hit.kind == "menu" {
+				if hit.kind == "menu" || (hit.kind == "dropdown" && hit.open) {
 					if idx := rtuiMenuItemAt(s, hit, x, y); idx >= 0 && idx < len(hit.items) && rtuiMenuItemSelectable(hit.items[idx]) {
 						if idx != hit.selected {
 							hit.selected = idx
@@ -7688,9 +7688,60 @@ func (s *rtuiSession) handleMenubarKeyLocked(w *rtuiWidget, ev map[string]any) m
 	return nil
 }
 
+func (s *rtuiSession) hoverMenubarMoveLocked(w *rtuiWidget, x, y int) {
+	if w == nil || !w.open || !rtuiMenuEnsureState(w) || !w.open {
+		return
+	}
+	if idx := rtuiMenuTopIndexAt(w, s.theme, x, y); idx >= 0 {
+		if idx < len(w.items) && rtuiMenuTopOpenable(w.items[idx]) && idx != w.selected {
+			w.selected = idx
+			w.menuPath = nil
+			if rtuiMenuEnsureState(w) {
+				s.renderDirty = true
+			}
+		}
+		return
+	}
+	popups := rtuiMenuBuildPopups(w, s.theme, s.renderer.width, s.renderer.height)
+	for i := len(popups) - 1; i >= 0; i-- {
+		p := popups[i]
+		if x < p.content.x || x >= p.content.x+p.content.w || y < p.content.y || y >= p.content.y+p.content.h {
+			continue
+		}
+		idx := p.scrollStart + (y - p.content.y)
+		if idx < 0 || idx >= len(p.items) {
+			return
+		}
+		item := p.items[idx]
+		if !rtuiMenuItemSelectable(item) {
+			return
+		}
+		newPath := append([]int(nil), w.menuPath...)
+		if i >= len(newPath) {
+			return
+		}
+		newPath = newPath[:i+1]
+		newPath[i] = idx
+		if children := rtuiMenuItemChildren(item); len(children) > 0 {
+			if first := rtuiMenuFindSelectable(children, 0, 1); first >= 0 {
+				newPath = append(newPath, first)
+			}
+		}
+		if !rtuiIntSlicesEqual(newPath, w.menuPath) {
+			w.menuPath = newPath
+			s.renderDirty = true
+		}
+		return
+	}
+}
+
 func (s *rtuiSession) handleMenubarMouseLocked(w *rtuiWidget, ev map[string]any, action string, button, x, y int) (map[string]any, bool) {
 	if w == nil || !w.open {
 		return nil, false
+	}
+	if action == "move" {
+		s.hoverMenubarMoveLocked(w, x, y)
+		return nil, true
 	}
 	if action != "press" || button != 1 {
 		return nil, true

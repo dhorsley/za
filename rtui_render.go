@@ -769,51 +769,92 @@ func (r *rtuiRenderer) drawTooltip(theme *rtuiTheme) {
 	if r == nil || theme == nil || r.tooltipText == "" || r.width <= 0 || r.height <= 0 {
 		return
 	}
-	lines := strings.Split(rtuiSanitizeMultiline(r.tooltipText), "\n")
-	if len(lines) == 0 {
+	marginX, marginY := 0, 0
+	if r.width >= 6 {
+		marginX = 1
+	}
+	if r.height >= 4 {
+		marginY = 1
+	}
+	maxBoxW := r.width - 2*marginX
+	if maxBoxW < 2 {
+		maxBoxW = r.width
+	}
+	maxBoxH := r.height - 2*marginY
+	if maxBoxH < 2 {
+		maxBoxH = r.height
+	}
+	if maxBoxW < 4 || maxBoxH < 3 {
 		return
 	}
-	if len(lines) > 8 {
-		lines = lines[:8]
+	maxContentW := maxBoxW - 2
+	wrapped := rtuiWrapLabelLines(rtuiSanitizeMultiline(r.tooltipText), maxContentW)
+	if len(wrapped) == 0 {
+		return
 	}
-	maxW := r.width - 2
-	if maxW < 4 {
-		maxW = 4
+	maxLines := maxBoxH - 2
+	if maxLines < 1 {
+		return
+	}
+	if len(wrapped) > maxLines {
+		wrapped = wrapped[:maxLines]
+		last := wrapped[len(wrapped)-1]
+		if maxContentW > 1 {
+			if last.width+1 <= maxContentW {
+				last.text += "…"
+			} else {
+				last.text = rtuiEllipsisText(last.text, maxContentW)
+			}
+		} else {
+			last.text = "…"
+		}
+		last.width = rtuiLineDisplayWidth(last.text)
+		wrapped[len(wrapped)-1] = last
 	}
 	textW := 0
-	for i, line := range lines {
-		lines[i] = rtuiEllipsisText(line, maxW-2)
-		if lw := rtuiLineDisplayWidth(lines[i]); lw > textW {
-			textW = lw
+	for _, line := range wrapped {
+		if line.width > textW {
+			textW = line.width
 		}
 	}
 	boxW := textW + 2
-	if boxW > maxW {
-		boxW = maxW
+	if boxW > maxBoxW {
+		boxW = maxBoxW
 	}
-	boxH := len(lines) + 2
+	if boxW < 2 {
+		boxW = 2
+	}
+	boxH := len(wrapped) + 2
+	if boxH > maxBoxH {
+		boxH = maxBoxH
+	}
+	if boxW < 2 || boxH < 2 {
+		return
+	}
+	minX := marginX
+	maxX := r.width - marginX - boxW
+	if maxX < minX {
+		maxX = minX
+	}
 	x := r.tooltipX + 2
-	y := r.tooltipY + 1
-	if x+boxW > r.width {
-		x = r.width - boxW
+	if x < minX {
+		x = minX
+	} else if x > maxX {
+		x = maxX
 	}
-	if y+boxH > r.height {
+	minY := marginY
+	maxY := r.height - marginY - boxH
+	if maxY < minY {
+		maxY = minY
+	}
+	y := r.tooltipY + 1
+	if y > maxY {
 		y = r.tooltipY - boxH
 	}
-	if x < 0 {
-		x = 0
-	}
-	if y < 0 {
-		y = 0
-	}
-	if x+boxW > r.width {
-		boxW = r.width - x
-	}
-	if y+boxH > r.height {
-		boxH = r.height - y
-	}
-	if boxW <= 0 || boxH <= 0 {
-		return
+	if y < minY {
+		y = minY
+	} else if y > maxY {
+		y = maxY
 	}
 	bodyRole := r.tooltipRole
 	if bodyRole == "" {
@@ -852,11 +893,11 @@ func (r *rtuiRenderer) drawTooltip(theme *rtuiTheme) {
 			r.putStyledTextClip(yy, x+boxW-1, chars.RM, borderStyle, x+boxW-1, yy, 1, 1)
 		}
 	}
-	for i, line := range lines {
+	for i, line := range wrapped {
 		if i+1 >= boxH-1 {
 			break
 		}
-		r.putStyledTextClip(y+1+i, x+1, line, bodyStyle, x+1, y+1+i, boxW-2, 1)
+		r.putStyledTextClip(y+1+i, x+1, line.text, bodyStyle, x+1, y+1+i, boxW-2, 1)
 	}
 }
 

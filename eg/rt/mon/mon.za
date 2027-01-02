@@ -6731,7 +6731,6 @@ try
         .height 1,
         .expand true,
         .selected 0,
-        .tooltip "Menus: View, Network, Processes, Options, Help",
         .items main_menu_items()
     ))
 

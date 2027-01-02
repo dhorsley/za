@@ -9673,8 +9673,11 @@ calendar items can supply <code>tooltip</code>,
 <code>description</code>, or <code>help</code> metadata.
 <code>tooltip_role</code> and <code>tooltip_border_role</code> override
 theme roles; defaults are <code>tooltip</code> and
-<code>tooltip_border</code> (rounded border). Tooltips dismiss on leave,
-click, or Escape and do not take focus.</p>
+<code>tooltip_border</code> (rounded border). Tooltip text word-wraps to
+fit the terminal width while preserving explicit newlines; the box is
+kept inside the screen margins and height-truncated with <code>…</code>
+when needed. Tooltips dismiss on leave, click, or Escape and do not take
+focus.</p>
 <p>Drag and drop uses declarative options:</p>
 <pre class="za"><code>source = rt::create(&quot;table&quot;)
 rt::set(source, map(
@@ -11488,7 +11491,8 @@ items. <code>filtered_count</code> reports the visible match count via
 <li><strong><code>dropdown</code></strong> — One-line collapsed selector
 showing selected item and <code>arrow_down</code> glyph;
 <code>.open: true</code> expands items. Enter/Space/click opens or
-commits; arrows navigate; <code>open</code>, <code>select</code>,
+commits; arrows navigate; mouse movement over an open list updates
+<code>selected</code>; <code>open</code>, <code>select</code>,
 <code>activate</code>, and <code>close</code> events are emitted as
 appropriate. <code>selected</code> is the committed index.</li>
 <li><strong><code>menubar</code></strong> (alias <code>menu_bar</code>)
@@ -11504,10 +11508,11 @@ choose top-level menus; Down/Enter/Space opens; arrows/Home/End/Page
 navigate (skipping disabled/separators); Enter/Space activates/opens
 submenus; Left/Right close/move between menus/submenus; mnemonic letters
 and Alt+key activate; F10 toggles; Escape closes one level; Tab closes;
-mouse opens/activates/dismisses outside clicks. Events:
-<code>open</code>, <code>select</code>, <code>close</code>,
-<code>activate</code> with <code>path</code>/<code>indices</code> and
-item metadata.</li>
+mouse moves over popup items update the highlighted path and open
+submenus, hovering another top-level entry switches the open popup, and
+clicks activate or dismiss outside clicks. Events: <code>open</code>,
+<code>select</code>, <code>close</code>, <code>activate</code> with
+<code>path</code>/<code>indices</code> and item metadata.</li>
 <li><strong><code>tabs</code></strong> — Page container.
 <code>items</code> tab labels (or child titles) and child pages; only
 the <code>selected</code> page lays out/focuses/renders. Header displays
