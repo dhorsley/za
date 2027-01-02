@@ -8,12 +8,14 @@ readonly TARGET_MODE="755"
 prefix="${MONZA_PREFIX:-${PREFIX:-/usr/local}}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 source_path="${script_dir}/${SOURCE_NAME}"
+syntax_source_dir="${script_dir}/../../../shared/syntax"
 
 usage() {
     cat <<EOF
 Usage: install.sh [--prefix <dir>]
 
-Install ${SOURCE_NAME} as <prefix>/bin/monza (default prefix: /usr/local).
+Install ${SOURCE_NAME} as <prefix>/bin/monza and its stock syntax definitions
+in <prefix>/share/za/syntax (default prefix: /usr/local).
 Environment: MONZA_PREFIX or PREFIX may set the default prefix.
 EOF
 }
@@ -51,9 +53,14 @@ fi
 prefix="${prefix%/}"
 [[ -n "$prefix" ]] || prefix="/"
 target="${prefix}/bin/monza"
+syntax_target_dir="${prefix}/share/za/syntax"
 
 if [[ ! -f "$source_path" ]]; then
     echo "install-monza: missing source file: $source_path" >&2
+    exit 1
+fi
+if [[ ! -d "$syntax_source_dir" ]]; then
+    echo "install-monza: missing syntax directory: $syntax_source_dir" >&2
     exit 1
 fi
 
@@ -63,26 +70,45 @@ if [[ "$first_line" != "$EXPECTED_SHEBANG" ]]; then
     exit 1
 fi
 
-install_cmd=(install -D -m "0755" -- "$source_path" "$target")
+shopt -s nullglob
+syntax_sources=("$syntax_source_dir"/*.yaml)
+shopt -u nullglob
+if ((${#syntax_sources[@]} == 0)); then
+    echo "install-monza: no syntax definitions found in $syntax_source_dir" >&2
+    exit 1
+fi
+if [[ -f "${syntax_source_dir}/LICENSE.micro" ]]; then
+    syntax_sources+=("${syntax_source_dir}/LICENSE.micro")
+fi
+
 needs_sudo=false
 if [[ "$EUID" -ne 0 ]]; then
-    probe="$(dirname -- "$target")"
-    while [[ ! -e "$probe" && "$probe" != "/" ]]; do
-        probe="$(dirname -- "$probe")"
+    for destination in "$target" "$syntax_target_dir"; do
+        probe="$(dirname -- "$destination")"
+        while [[ ! -e "$probe" && "$probe" != "/" ]]; do
+            probe="$(dirname -- "$probe")"
+        done
+        if [[ ! -w "$probe" ]] || [[ -e "$destination" && ! -w "$destination" ]]; then
+            needs_sudo=true
+            break
+        fi
     done
-    if [[ ! -w "$probe" ]] || [[ -e "$target" && ! -w "$target" ]]; then
-        needs_sudo=true
-    fi
 fi
 if [[ "$needs_sudo" == true ]]; then
     if ! command -v sudo >/dev/null 2>&1; then
         echo "install-monza: root privileges required; run as root or install sudo" >&2
         exit 1
     fi
-    sudo "${install_cmd[@]}"
+    run_install() { sudo "$@"; }
 else
-    "${install_cmd[@]}"
+    run_install() { "$@"; }
 fi
+
+run_install install -D -m "0755" -- "$source_path" "$target"
+for syntax_source in "${syntax_sources[@]}"; do
+    syntax_name="$(basename -- "$syntax_source")"
+    run_install install -D -m "0644" -- "$syntax_source" "${syntax_target_dir}/${syntax_name}"
+done
 
 installed_mode="$(stat -c '%a' -- "$target")"
 if [[ "$installed_mode" != "$TARGET_MODE" ]]; then
@@ -91,3 +117,4 @@ if [[ "$installed_mode" != "$TARGET_MODE" ]]; then
 fi
 
 printf 'installed %s -> %s (mode %s)\n' "$source_path" "$target" "$installed_mode"
+printf 'installed %d syntax definitions -> %s\n' "$((${#syntax_sources[@]} - $( [[ -f "${syntax_source_dir}/LICENSE.micro" ]] && echo 1 || echo 0 )))" "$syntax_target_dir"

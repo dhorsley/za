@@ -619,6 +619,305 @@ func TestRTUIModalRendersOpaquely(t *testing.T) {
 	}
 }
 
+func TestRTUIModalClickDoesNotStartUnderlyingPanelMove(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 12)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+
+	area, _ := rtuiSessionCreateWidget("panel_area")
+	if err := rtuiSessionSetWidget(area, map[string]any{
+		"x": 1, "y": 1, "width": 40, "height": 10,
+		"padding": 1, "spacing": 1,
+		"resizable": true, "reorderable": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, area)
+	panel, _ := rtuiSessionCreateWidget("panel")
+	if err := rtuiSessionSetWidget(panel, map[string]any{
+		"title": "Underlying", "flex": 1, "min_height": 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(area, panel)
+
+	modal, _ := rtuiSessionCreateWidget("modal")
+	if err := rtuiSessionSetWidget(modal, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 5, "title": "Dialog",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, modal)
+	check, _ := rtuiSessionCreateWidget("checkbox")
+	if err := rtuiSessionSetWidget(check, map[string]any{
+		"text": "Include env values", "height": 1, "expand": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(modal, check)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	geom := func(id int) (int, int, int, int) {
+		g, _ := rtuiSessionGetWidget(id)
+		x, _ := g["allocated_x"].(int)
+		y, _ := g["allocated_y"].(int)
+		w, _ := g["allocated_width"].(int)
+		h, _ := g["allocated_height"].(int)
+		return x, y, w, h
+	}
+	_, py, _, _ := geom(panel)
+	cx, cy, _, _ := geom(check)
+	if cy != py {
+		t.Fatalf("test layout did not align checkbox row %d with underlying panel title row %d", cy, py)
+	}
+	clickCol := cx + 2
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(clickCol) + ";" + fmt.Sprint(cy) + "M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "change" || ev["widget"] != check || ev["checked"] != true {
+		t.Fatalf("modal checkbox click = %#v, %v; want change for checkbox %d", ev, err, check)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(clickCol) + ";" + fmt.Sprint(cy) + "m")
+	_, _ = rtuiSessionPoll(20)
+
+	// The same coordinate hits the underlying panel title once the modal is
+	// hidden, proving the checkbox click had overlapped a panel-move target.
+	if err := rtuiSessionSetWidget(modal, map[string]any{"hidden": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(clickCol) + ";" + fmt.Sprint(cy) + "M")
+	ev, err = rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "move_start" || ev["widget"] != area {
+		t.Fatalf("underlying panel title click = %#v, %v; want move_start for area %d", ev, err, area)
+	}
+	fake.feedInput("\x1b[<0;" + fmt.Sprint(clickCol) + ";" + fmt.Sprint(cy) + "m")
+	_, _ = rtuiSessionPoll(20)
+}
+
+func TestRTUILogViewSyntaxTabsAlign(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(30, 6)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	lv, _ := rtuiSessionCreateWidget("log_view")
+	if err := rtuiSessionSetWidget(lv, map[string]any{
+		"x": 1, "y": 1, "width": 20, "height": 3,
+		"items": []any{"\tX", "1234567\tY"},
+		"syntax": map[string]any{
+			"filetype": "test",
+			"rules":    []any{map[string]any{"statement": "X|Y"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, lv)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		if got := s.renderer.displayed.cellAt(8, 0).glyph; got != "X" {
+			return fmt.Errorf("tabbed X at col 8 = %q, want X", got)
+		}
+		if got := s.renderer.displayed.cellAt(1, 0).glyph; got != " " {
+			return fmt.Errorf("col 1 after tab = %q, want space", got)
+		}
+		if got := s.renderer.displayed.cellAt(7, 1).glyph; got != " " {
+			return fmt.Errorf("tab stop col 7 = %q, want space", got)
+		}
+		if got := s.renderer.displayed.cellAt(8, 1).glyph; got != "Y" {
+			return fmt.Errorf("tabbed Y at col 8 = %q, want Y", got)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRTUITextAreaReadOnlyAndWheel(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	text := "line0\nline1\nline2\nline3\nline4\nline5\nline6\nline7"
+	ta, _ := rtuiSessionCreateWidget("text_area")
+	if err := rtuiSessionSetWidget(ta, map[string]any{
+		"x": 1, "y": 1, "width": 30, "height": 4,
+		"text": text, "read_only": true, "syntax": map[string]any{
+			"filetype": "test",
+			"rules":    []any{map[string]any{"statement": "line[0-9]"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, ta)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	state, _ := rtuiSessionGetWidget(ta)
+	if state["read_only"] != true {
+		t.Fatalf("read_only metadata = %#v", state)
+	}
+	if err := rtuiSessionSetWidget(ta, map[string]any{"cursor": 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	// Printable and editing keys must not modify the read-only document.
+	for _, seq := range []string{"x", "\r", "\x7f", "\x1b[3~"} {
+		fake.feedInput(seq)
+		ev, err := rtuiSessionPoll(20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev != nil && ev["type"] == "change" {
+			t.Fatalf("read-only text_area emitted change for %q: %#v", seq, ev)
+		}
+	}
+	state, _ = rtuiSessionGetWidget(ta)
+	if state["text"] != text {
+		t.Fatalf("read-only text changed to %q", state["text"])
+	}
+	// Wheel scrolling works on read-only text areas.
+	fake.feedInput("\x1b[<65;2;2M")
+	ev, err := rtuiSessionPoll(100)
+	if err != nil || ev == nil || ev["type"] != "scroll" || ev["widget"] != ta {
+		t.Fatalf("read-only wheel scroll = %#v, %v", ev, err)
+	}
+	state, _ = rtuiSessionGetWidget(ta)
+	if sc, _ := state["scroll"].(int); sc <= 0 {
+		t.Fatalf("read-only scroll = %v", state["scroll"])
+	}
+	if state["text"] != text {
+		t.Fatalf("read-only text changed after wheel to %q", state["text"])
+	}
+}
+
+func TestRTUISyntaxBackgroundInheritanceAndOverride(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(20, 4)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	if err := rtuiSessionThemeSet(map[string]any{
+		"styles": map[string]any{
+			"base":    map[string]any{"fg": int(rtuiColorIndexed(7)), "bg": int(rtuiColorIndexed(0))},
+			"input":   map[string]any{"fg": int(rtuiColorIndexed(7)), "bg": int(rtuiColorIndexed(4))},
+			"warning": map[string]any{"fg": int(rtuiColorIndexed(3))},
+			"error":   map[string]any{"fg": int(rtuiColorIndexed(1)), "bg": int(rtuiColorIndexed(5))},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ta, _ := rtuiSessionCreateWidget("text_area")
+	if err := rtuiSessionSetWidget(ta, map[string]any{
+		"x": 1, "y": 1, "width": 18, "height": 2,
+		"text": "TOKEN BAD x", "read_only": true,
+		"syntax": map[string]any{
+			"filetype": "test",
+			"roles":    map[string]any{"warn": "warning", "bad": "error"},
+			"rules": []any{
+				map[string]any{"warn": "TOKEN"},
+				map[string]any{"bad": "BAD"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, ta)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	err := rtuiWithSession(func(s *rtuiSession) error {
+		inputBG := rtuiColorIndexed(4)
+		baseBG := rtuiColorIndexed(0)
+		overrideBG := rtuiColorIndexed(5)
+		c := s.renderer.displayed.cellAt(0, 0)
+		if c.bg != inputBG {
+			return fmt.Errorf("syntax token bg = %v, want input bg %v (base %v)", c.bg, inputBG, baseBG)
+		}
+		if c.fg != rtuiColorIndexed(3) {
+			return fmt.Errorf("syntax token fg = %v, want warning fg", c.fg)
+		}
+		if c := s.renderer.displayed.cellAt(5, 0); c.glyph != " " || c.bg != inputBG {
+			return fmt.Errorf("plain space cell = %+v, want input bg %v", c, inputBG)
+		}
+		if c := s.renderer.displayed.cellAt(6, 0); c.bg != overrideBG || c.fg != rtuiColorIndexed(1) {
+			return fmt.Errorf("explicit background token cell = %+v, want bg %v fg %v", c, overrideBG, rtuiColorIndexed(1))
+		}
+		if c := s.renderer.displayed.cellAt(9, 0); c.glyph != " " || c.bg != inputBG {
+			return fmt.Errorf("space after explicit token = %+v, want input bg %v", c, inputBG)
+		}
+		if c := s.renderer.displayed.cellAt(10, 0); c.glyph != "x" || c.bg != inputBG {
+			return fmt.Errorf("plain trailing text = %+v, want input bg %v", c, inputBG)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRTUILogViewClickDoesNotScroll(t *testing.T) {
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(40, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	items := []any{}
+	for i := 0; i < 20; i++ {
+		items = append(items, fmt.Sprintf("row%02d", i))
+	}
+	lv, _ := rtuiSessionCreateWidget("log_view")
+	if err := rtuiSessionSetWidget(lv, map[string]any{
+		"x": 1, "y": 1, "width": 30, "height": 4,
+		"items": items, "follow": false, "scroll": 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rtuiSessionAddWidget(0, lv)
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rtuiSessionPoll(0)
+	for _, row := range []int{1, 3} {
+		fake.feedInput(fmt.Sprintf("\x1b[<0;5;%dM", row))
+		ev, err := rtuiSessionPoll(50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev != nil && ev["type"] == "scroll" {
+			t.Fatalf("log_view left click at row %d emitted scroll: %#v", row, ev)
+		}
+		fake.feedInput(fmt.Sprintf("\x1b[<0;5;%dm", row))
+		_, _ = rtuiSessionPoll(20)
+	}
+	state, _ := rtuiSessionGetWidget(lv)
+	if state["scroll"] != 5 {
+		t.Fatalf("log_view scroll after clicks = %v, want 5", state["scroll"])
+	}
+}
+
 func TestRTUIRootDockAndGridLayouts(t *testing.T) {
 	resetRTUITestState()
 	defer resetRTUITestState()
@@ -1887,6 +2186,25 @@ func TestRTUITableScrollColumnsMultiSelectAndCopy(t *testing.T) {
 	}
 	if clip, _ := rtuiSessionClipboardGet(); !strings.Contains(clip, "one\ttwo\tthree") {
 		t.Fatalf("table clipboard = %q", clip)
+	}
+}
+
+func TestRTUITableHeaderClipsToColumnWidth(t *testing.T) {
+	line := rtuiTableLine([]any{"NAME", "IMAGE", "STATE"}, []int{3, 4, 5})
+	want := "NA… │ IMA… │ STATE"
+	if line != want {
+		t.Fatalf("clipped header = %q, want %q", line, want)
+	}
+	// Separator positions must match a data row rendered with the same widths.
+	row := rtuiTableLine([]any{"ma…", "ma…", "exited"}, []int{3, 4, 5})
+	if strings.Count(line, "│") != strings.Count(row, "│") {
+		t.Fatalf("separator count mismatch: %q vs %q", line, row)
+	}
+	if ai, bi := strings.Index(line, "│"), strings.Index(row, "│"); ai != bi {
+		t.Fatalf("first separator mismatch: %q vs %q", line, row)
+	}
+	if ai, bi := strings.LastIndex(line, "│"), strings.LastIndex(row, "│"); ai != bi {
+		t.Fatalf("last separator mismatch: %q vs %q", line, row)
 	}
 }
 

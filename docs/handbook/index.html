@@ -9387,7 +9387,11 @@ Enter emits <code>activate</code> with the chosen value.
 <li><code>log_view</code> displays <code>items</code> as scrolling log
 lines and follows the tail by default (<code>follow: true</code>).
 Up/Down/PageUp/PageDown/Home/End and the wheel scroll; reach the bottom
-again to resume following.</li>
+again to resume following. Optional <code>syntax</code> applies either
+an inline Micro-compatible definition or a named system syntax file
+(such as <code>"yaml"</code>, <code>"json"</code>, <code>"sh"</code>, or
+<code>"dockerfile"</code>) to each line for read-only highlighting; a
+missing system file leaves the view plain text.</li>
 <li><code>markdown</code> renders headings, paragraphs,
 emphasis/code/links, lists, quotes, fenced code, tables, and rules with
 theme roles. Use <code>rt::from_md(markdown)</code> to create and
@@ -9604,7 +9608,12 @@ makes focus easy to follow. <code>hover</code>, <code>pressed</code>,
 and <code>button_focus</code> style interactive buttons;
 <code>dragging</code> and <code>drop_target</code> indicate drag state;
 <code>marked</code>, <code>tooltip</code>, and
-<code>tooltip_border</code> support calendar marks and tooltips.</li>
+<code>tooltip_border</code> support calendar marks and tooltips. Syntax
+highlighting applies a role’s foreground and attributes over the
+widget’s base style; a syntax role inherits the widget background unless
+that role explicitly defines <code>bg</code>, allowing intentional token
+backgrounds (or simply omitting <code>bg</code> so tokens share the
+editor/input background).</li>
 <li><code>border_styles</code> defines named glyph sets using keys
 <code>tl</code>, <code>tr</code>, <code>bl</code>, <code>br</code>,
 <code>tm</code>, <code>bm</code>, <code>lm</code>, <code>rm</code>,
@@ -10691,13 +10700,20 @@ Out-of-range values error where validated; renderers clamp.</td>
 </tr>
 <tr>
 <td><code>syntax</code></td>
-<td>YAML string, map, or <code>nil</code> / none</td>
-<td>For <code>text_area</code>: Micro-editor-compatible syntax
-definition. Supports ordered regex rules and
-<code>start</code>/<code>end</code> regions with nested
-<code>rules</code>; groups map to theme roles and optional top-level
-<code>roles</code> overrides. Invalid regex/structures fail
-<code>rt::set()</code>.</td>
+<td>YAML string, map, filetype name, or <code>nil</code> / none</td>
+<td>For <code>text_area</code> and <code>log_view</code>: inline
+Micro-compatible definition (YAML string or map) or a filetype name such
+as
+<code>"yaml"</code>/<code>"json"</code>/<code>"dockerfile"</code>/<code>"sh"</code>
+loaded from the system-wide syntax directory
+(<code>/usr/local/share/za/syntax</code> or
+<code>/usr/share/za/syntax</code> on Unix; the platform’s equivalent
+system-wide data directory on Windows). Missing or unreadable files
+silently leave the widget plain text. Inline definitions support ordered
+regex rules and <code>start</code>/<code>end</code> regions with nested
+<code>rules</code> and <code>skip</code>; groups map to theme roles with
+optional top-level <code>roles</code> overrides. Invalid inline
+regex/structures fail <code>rt::set()</code>.</td>
 </tr>
 <tr>
 <td><code>detail</code></td>
@@ -10720,6 +10736,13 @@ length and clears selection.</td>
 <td>bool / <code>false</code></td>
 <td>Displays input characters as mask glyphs while preserving actual
 text/events.</td>
+</tr>
+<tr>
+<td><code>read_only</code> (alias <code>readonly</code>)</td>
+<td>bool / <code>false</code></td>
+<td>For <code>input</code>/<code>text_area</code>: allows navigation,
+selection, copy, and wheel scrolling but suppresses edits, paste/cut,
+undo, and submit events.</td>
 </tr>
 <tr>
 <td><code>activate_on_select</code></td>
@@ -11347,11 +11370,11 @@ events.</li>
 <li><strong><code>input</code></strong> (alias <code>text_input</code>)
 — Single-line editor with <code>text</code>, <code>placeholder</code>,
 <code>max_length</code>, <code>cursor</code>,
-<code>masked</code>/<code>password</code>. Grapheme-aware
-Left/Right/Home/End, Shift+arrow selection, Ctrl-A select all,
-Backspace/Delete, Undo/Redo (Ctrl-Z/Ctrl-Y), copy/cut/paste (Ctrl-C/X/V;
-copy/cut disabled when masked), mouse click/drag selection, double-click
-word selection. Enter emits <code>submit</code>; edits emit
+<code>masked</code>/<code>password</code>, <code>read_only</code>.
+Grapheme-aware Left/Right/Home/End, Shift+arrow selection, Ctrl-A select
+all, Backspace/Delete, Undo/Redo (Ctrl-Z/Ctrl-Y), copy/cut/paste
+(Ctrl-C/X/V; copy/cut disabled when masked), mouse click/drag selection,
+double-click word selection. Enter emits <code>submit</code>; edits emit
 <code>change</code>
 (<code>value</code>/<code>text</code>/<code>cursor</code>); cursor moves
 emit <code>cursor</code> (with <code>selection_start</code>); paste
@@ -11368,19 +11391,29 @@ Home/End are line-local, PageUp/PageDown scroll vertically, cursor stays
 visible via internal <code>scroll</code>/<code>scroll_x</code>. Ctrl-S
 emits <code>submit</code>; Escape emits <code>cancel</code>;
 changes/cursor emit <code>change</code>/<code>cursor</code> with
-<code>row</code> and <code>col</code>. Optional <code>syntax</code>
-enables highlighting from a Micro-compatible YAML syntax definition
-(YAML string or parsed map): ordered regex rules and
+<code>row</code> and <code>col</code>. With
+<code>read_only: true</code>, navigation and selection remain available
+for copying but edits/undo/submit are suppressed. Optional
+<code>syntax</code> enables highlighting from either an inline
+Micro-compatible YAML definition (YAML string or parsed map) or a system
+syntax file referenced by filetype name (for example <code>"yaml"</code>
+or <code>"dockerfile"</code>, loaded from
+<code>/usr/local/share/za/syntax/&lt;filetype&gt;.yaml</code> or
+<code>/usr/share/za/syntax/&lt;filetype&gt;.yaml</code> on Unix (or the
+platform’s system-wide data directory); no per-user directories are
+searched). Missing or unreadable system files fall back to plain text
+without error. Inline definitions support ordered regex rules and
 <code>start</code>/<code>end</code> region rules with nested
-<code>rules</code>; rule groups such as <code>statement</code>,
-<code>type</code>, <code>constant.string</code>,
+<code>rules</code> and <code>skip</code>; rule groups such as
+<code>statement</code>, <code>type</code>, <code>constant.string</code>,
 <code>constant.number</code>, <code>constant.bool</code>,
 <code>comment</code>, <code>preproc</code>, <code>symbol.operator</code>
 map to theme roles (<code>accent</code>, <code>success</code>,
-<code>warning</code>, <code>muted</code>, etc.; override with a
-top-level <code>roles</code> map). Syntax regexes use Go/RE2; invalid
-definitions are rejected by <code>rt::set()</code>. Highlight spans are
-cached per line and recomputed only for changed lines. Read-only
+<code>warning</code>, <code>muted</code>, <code>marked</code>, etc.;
+override with a top-level <code>roles</code> map). Syntax regexes use
+Go/RE2; invalid inline definitions are rejected by
+<code>rt::set()</code>. Highlight spans are cached per line and
+recomputed only for changed lines. Read-only
 <code>syntax_enabled</code>, <code>syntax_filetype</code>, and
 <code>syntax_rule_count</code> are exposed by
 <code>rt::get()</code>.</li>

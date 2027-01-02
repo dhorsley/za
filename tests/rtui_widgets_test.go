@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -436,7 +438,7 @@ rules:
 	if roles["'FROM'"] != "warning" {
 		t.Fatalf("string overrides keyword: roles=%#v spans=%#v", roles, spans)
 	}
-	if roles["42"] != "warning" {
+	if roles["42"] != "success" {
 		t.Fatalf("number role = %q, spans=%#v", roles["42"], spans)
 	}
 	if roles["-- WHERE SELECT"] != "muted" {
@@ -517,5 +519,210 @@ rules:
 	state, _ = rtuiSessionGetWidget(editor)
 	if state["syntax_enabled"] != false {
 		t.Fatalf("cleared syntax state = %#v", state)
+	}
+}
+
+func TestRTUISyntaxFileLoadingRegionsAndFallback(t *testing.T) {
+	oldDir := rtuiSyntaxSystemDir
+	dir := t.TempDir()
+	rtuiSyntaxSystemDir = dir
+	defer func() { rtuiSyntaxSystemDir = oldDir }()
+
+	sample := `filetype: sample
+rules:
+  - statement: 'HELLO'
+  - constant.string:
+      start: '"'
+      end: '"'
+      skip: '\\.'
+      rules:
+        - constant.escape: '\\.'
+  - comment:
+      start: '#'
+      end: '$'
+`
+	if err := os.WriteFile(filepath.Join(dir, "sample.yaml"), []byte(sample), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := rtuiLoadSyntaxFile("sample")
+	if spec == nil || spec.filetype != "sample" || len(spec.rules) != 3 {
+		t.Fatalf("loaded file syntax = %#v", spec)
+	}
+	text := "HELLO \"a\\\"b\" # tail\n# next\nplain \"ok\""
+	lines := strings.Split(text, "\n")
+	spans := rtuiSyntaxTokenizeDocument(spec, text, lines)
+	roleAtText := func(lineIdx int, needle string) string {
+		col := strings.Index(lines[lineIdx], needle)
+		if col < 0 {
+			t.Fatalf("line %d missing %q", lineIdx, needle)
+		}
+		return rtuiSyntaxRoleAt(spans[lineIdx], len([]rune(lines[lineIdx][:col])))
+	}
+	if got := rtuiSyntaxRoleAt(spans[0], 0); got != "accent" {
+		t.Fatalf("statement role = %q spans=%#v", got, spans[0])
+	}
+	if got := roleAtText(0, `a\"b"`); got != "warning" {
+		t.Fatalf("escaped string body role = %q spans=%#v", got, spans[0])
+	}
+	if got := roleAtText(0, "# tail"); got != "muted" {
+		t.Fatalf("line comment role = %q spans=%#v", got, spans[0])
+	}
+	if got := roleAtText(1, "# next"); got != "muted" {
+		t.Fatalf("second line comment role = %q spans=%#v", got, spans[1])
+	}
+	if got := roleAtText(2, "plain"); got != "" {
+		t.Fatalf("plain role = %q spans=%#v", got, spans[2])
+	}
+	if got := roleAtText(2, `"ok"`); got != "warning" {
+		t.Fatalf("string after comment role = %q spans=%#v", got, spans[2])
+	}
+
+	// Inline user-defined definitions continue to work, while a missing
+	// file-based definition silently falls back to plain text.
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(50, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	view, _ := rtuiSessionCreateWidget("log_view")
+	if err := rtuiSessionSetWidget(view, map[string]any{
+		"x": 1, "y": 1, "width": 40, "height": 4,
+		"items":  []any{"HELLO \"x\""},
+		"syntax": "sample",
+	}); err != nil {
+		t.Fatalf("set file syntax: %v", err)
+	}
+	rtuiSessionAddWidget(0, view)
+	state, _ := rtuiSessionGetWidget(view)
+	if state["syntax_enabled"] != true || state["syntax_filetype"] != "sample" || state["syntax_rule_count"] != 3 {
+		t.Fatalf("file syntax metadata = %#v", state)
+	}
+	if err := rtuiSessionSetWidget(view, map[string]any{"syntax": "missing-definition"}); err != nil {
+		t.Fatalf("missing file syntax should fall back to plain text: %v", err)
+	}
+	state, _ = rtuiSessionGetWidget(view)
+	if state["syntax_enabled"] != false || state["syntax_filetype"] != "" || state["syntax_rule_count"] != 0 {
+		t.Fatalf("missing syntax metadata = %#v", state)
+	}
+	if err := rtuiSessionRender(); err != nil {
+		t.Fatal(err)
+	}
+
+	// All vendored stock definitions must compile with the loader.
+	rtuiSyntaxSystemDir = filepath.Join("shared", "syntax")
+	for _, name := range []string{"dockerfile", "yaml", "json", "sh"} {
+		stock := rtuiLoadSyntaxFile(name)
+		if stock == nil || len(stock.rules) == 0 {
+			t.Fatalf("stock syntax %q failed to load: %#v", name, stock)
+		}
+	}
+}
+
+func TestRTUISyntaxLexicalShieldingAndJSONRoles(t *testing.T) {
+	oldDir := rtuiSyntaxSystemDir
+	rtuiSyntaxSystemDir = filepath.Join("shared", "syntax")
+	defer func() { rtuiSyntaxSystemDir = oldDir }()
+	spec := rtuiLoadSyntaxFile("json")
+	if spec == nil {
+		t.Fatal("stock json syntax failed to load")
+	}
+	text := "{\n  \"url\": \"http://example.com:80/a\",\n  \"count\": 42,\n  \"ok\": true,\n  \"none\": null,\n  // comment\n}"
+	lines := strings.Split(text, "\n")
+	spans := rtuiSyntaxTokenizeDocument(spec, text, lines)
+	checkAll := func(lineIdx int, needle, want string) {
+		line := lines[lineIdx]
+		bytePos := strings.Index(line, needle)
+		if bytePos < 0 {
+			t.Fatalf("line %d missing %q", lineIdx, needle)
+		}
+		start := len([]rune(line[:bytePos]))
+		for i := 0; i < len([]rune(needle)); i++ {
+			if got := rtuiSyntaxRoleAt(spans[lineIdx], start+i); got != want {
+				t.Fatalf("line %d %q rune %d role = %q, want %q; spans=%#v", lineIdx, needle, i, got, want, spans[lineIdx])
+			}
+		}
+	}
+	checkAll(1, `"url"`, "accent")
+	checkAll(1, `"http://example.com:80/a"`, "warning")
+	checkAll(2, `"count"`, "accent")
+	checkAll(2, `42`, "success")
+	checkAll(3, `"ok"`, "accent")
+	checkAll(3, `true`, "marked")
+	checkAll(4, `"none"`, "accent")
+	checkAll(4, `null`, "marked")
+	checkAll(5, `// comment`, "muted")
+}
+
+func TestRTUILogViewSyntaxHighlighting(t *testing.T) {
+	spec, err := rtuiCompileSyntaxSpec(map[string]any{
+		"filetype": "docker-inspect",
+		"roles": map[string]any{
+			"key":     "accent",
+			"env_key": "success",
+			"command": "success",
+			"comment": "muted",
+			"number":  "warning",
+		},
+		"rules": []any{
+			map[string]any{"number": `\b\d+\b`},
+			map[string]any{"env_key": `^\s*[A-Z_][A-Z0-9_]*=`},
+			map[string]any{"key": `^\s*[A-Za-z][A-Za-z0-9 ./()_-]*:`},
+			map[string]any{"command": `^\s*docker .*$`},
+			map[string]any{"comment": `^\s*#.*$`},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newRTUIWidget(1, "log_view")
+	w.items = []any{
+		"State: running",
+		"  PATH=/usr/bin",
+		"  # note 123",
+		"  docker run -p 8080:80 nginx",
+	}
+	w.syntax = spec
+	rtuiSyntaxEnsureLogCache(w)
+	if !w.syntaxCache.valid || len(w.syntaxCache.spans) != 4 {
+		t.Fatalf("log syntax cache = %#v", w.syntaxCache)
+	}
+	if got := rtuiSyntaxRoleAt(w.syntaxCache.spans[0], 0); got != "accent" {
+		t.Fatalf("key role = %q spans=%#v", got, w.syntaxCache.spans[0])
+	}
+	if got := rtuiSyntaxRoleAt(w.syntaxCache.spans[1], 2); got != "success" {
+		t.Fatalf("env key role = %q spans=%#v", got, w.syntaxCache.spans[1])
+	}
+	if got := rtuiSyntaxRoleAt(w.syntaxCache.spans[2], 2); got != "muted" {
+		t.Fatalf("comment role = %q spans=%#v", got, w.syntaxCache.spans[2])
+	}
+	if got := rtuiSyntaxRoleAt(w.syntaxCache.spans[3], 2); got != "success" {
+		t.Fatalf("command role = %q spans=%#v", got, w.syntaxCache.spans[3])
+	}
+	// log_view accepts the generic syntax option through the session API.
+	resetRTUITestState()
+	defer resetRTUITestState()
+	fake := newFakeRTUITerminal(60, 10)
+	if err := rtuiOpenWithTerminal(fake); err != nil {
+		t.Fatal(err)
+	}
+	defer rtuiCloseSession()
+	lv, _ := rtuiSessionCreateWidget("log_view")
+	if err := rtuiSessionSetWidget(lv, map[string]any{
+		"x": 1, "y": 1, "width": 50, "height": 5,
+		"items": []any{"State: running", "  PATH=/usr/bin"},
+		"syntax": map[string]any{
+			"filetype": "docker-inspect",
+			"roles":    map[string]any{"key": "accent"},
+			"rules":    []any{map[string]any{"key": `^\s*[A-Za-z][A-Za-z0-9 ./()_-]*:`}},
+		},
+	}); err != nil {
+		t.Fatalf("set log_view syntax: %v", err)
+	}
+	rtuiSessionAddWidget(0, lv)
+	state, _ := rtuiSessionGetWidget(lv)
+	if state["syntax_enabled"] != true || state["syntax_filetype"] != "docker-inspect" {
+		t.Fatalf("log_view syntax metadata = %#v", state)
 	}
 }

@@ -4630,7 +4630,11 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 				return map[string]any{"type": "scroll", "widget": info.w.id, "scroll": offset, "dragging": true}
 			}
 		}
-		if area, panel, edge, ok := rtuiFindFloatingResizeTarget(s.root, x, y); ok && area != nil && panel != nil {
+		interactionRoot := s.root
+		if modal := s.activeModalLocked(); modal != nil {
+			interactionRoot = modal
+		}
+		if area, panel, edge, ok := rtuiFindFloatingResizeTarget(interactionRoot, x, y); ok && area != nil && panel != nil {
 			s.saveLayoutSnapshotLocked("resize")
 			panelID := panel.id
 			s.resizeWidgetID = area.id
@@ -4647,7 +4651,7 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 				"x": panel.floatX, "y": panel.floatY, "width": panel.floatWidth, "height": panel.floatHeight,
 			}
 		}
-		if area, axis, rowIdx, boundary, ok := rtuiFindPanelAreaResizeTarget(s.root, x, y); ok && area != nil {
+		if area, axis, rowIdx, boundary, ok := rtuiFindPanelAreaResizeTarget(interactionRoot, x, y); ok && area != nil {
 			rows := rtuiPanelRows(area)
 			var sizes []int
 			if axis == "h" && rowIdx >= 0 && rowIdx < len(rows) {
@@ -4682,7 +4686,7 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 				}
 			}
 		}
-		if container, childIdx, child, ok := rtuiFindPanelMoveTarget(s.root, x, y, ev); ok && container != nil && child != nil {
+		if container, childIdx, child, ok := rtuiFindPanelMoveTarget(interactionRoot, x, y, ev); ok && container != nil && child != nil {
 			s.saveLayoutSnapshotLocked("move")
 			s.moveWidgetID = container.id
 			s.moveChildID = child.id
@@ -4711,7 +4715,7 @@ func (s *rtuiSession) handleMouseEventLocked(ev map[string]any) map[string]any {
 			s.renderDirty = true
 			return map[string]any{"type": "move_start", "widget": container.id, "from_widget": container.id, "child": child.id, "index": childIdx, "from": childIdx, "to": visIdx, "floating": child.floating}
 		}
-		if container, idx, ok := rtuiFindEdgeResizeTarget(s.root, x, y); ok && container != nil {
+		if container, idx, ok := rtuiFindEdgeResizeTarget(interactionRoot, x, y); ok && container != nil {
 			s.saveLayoutSnapshotLocked("resize")
 			visible := rtuiSplitVisibleChildren(container)
 			sizes := rtuiSplitCurrentSizes(container, visible)
@@ -5446,6 +5450,12 @@ func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key
 	shift, _ := ev["shift"].(bool)
 	alt, _ := ev["alt"].(bool)
 	ctrl, _ := ev["ctrl"].(bool)
+	if w.readOnly {
+		switch key {
+		case "enter", "backspace", "delete", "ctrl_k", "ctrl_u", "ctrl_z", "ctrl_y", "ctrl_x", "ctrl_v":
+			return ev, true
+		}
+	}
 	switch key {
 	case "char":
 		if alt && !ctrl && strings.ToLower(ch) == "a" {
@@ -5455,6 +5465,9 @@ func (s *rtuiSession) handleInputKeyLocked(w *rtuiWidget, ev map[string]any, key
 			return rtuiInputCursorEvent(w), true
 		}
 		if alt || ctrl {
+			return ev, true
+		}
+		if w.readOnly {
 			return ev, true
 		}
 		if rtuiInputInsertText(w, ch, false) {
@@ -5629,6 +5642,12 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 	}
 	alt, _ := ev["alt"].(bool)
 	ctrl, _ := ev["ctrl"].(bool)
+	if w.readOnly {
+		switch key {
+		case "enter", "backspace", "delete", "ctrl_k", "ctrl_u", "ctrl_z", "ctrl_y", "ctrl_x", "ctrl_v", "ctrl_s":
+			return ev, true
+		}
+	}
 	switch key {
 	case "char":
 		if alt && !ctrl && strings.ToLower(ch) == "a" {
@@ -5638,6 +5657,9 @@ func (s *rtuiSession) handleTextAreaKeyLocked(w *rtuiWidget, ev map[string]any, 
 			return rtuiInputCursorEvent(w), true
 		}
 		if alt || ctrl {
+			return ev, true
+		}
+		if w.readOnly {
 			return ev, true
 		}
 		if rtuiInputInsertText(w, ch, false) {
@@ -6238,6 +6260,51 @@ func (s *rtuiSession) scrollAncestorLocked(w *rtuiWidget) *rtuiWidget {
 	return nil
 }
 
+func (s *rtuiSession) scrollTextAreaLocked(w *rtuiWidget, delta int) map[string]any {
+	if w == nil || w.kind != "text_area" {
+		return nil
+	}
+	content := w.contentRect(s.theme)
+	if content.h <= 0 {
+		return nil
+	}
+	lines := strings.Split(w.text, "\n")
+	maxScroll := len(lines) - content.h
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	next := w.scroll + delta
+	if next < 0 {
+		next = 0
+	}
+	if next > maxScroll {
+		next = maxScroll
+	}
+	if next == w.scroll {
+		return nil
+	}
+	w.scroll = next
+	line, col := rtuiTextAreaCursorPos(w.text, w.inputCursor)
+	if line < w.scroll {
+		line = w.scroll
+	}
+	if line >= w.scroll+content.h {
+		line = w.scroll + content.h - 1
+	}
+	if line < 0 {
+		line = 0
+	}
+	if line >= len(lines) {
+		line = len(lines) - 1
+	}
+	if line >= 0 {
+		w.inputCursor = rtuiTextAreaCursorLineCol(w.text, line, col)
+		w.inputSelect = -1
+	}
+	s.renderDirty = true
+	return map[string]any{"type": "scroll", "widget": w.id, "scroll": w.scroll}
+}
+
 func (s *rtuiSession) handleLogScrollLocked(w *rtuiWidget, delta int, absolute bool) (map[string]any, bool) {
 	content := w.contentRect(s.theme)
 	maxScroll := len(w.items) - content.h
@@ -6824,6 +6891,12 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 		if hit.kind == "log_view" {
 			return s.handleLogScrollLocked(hit, delta, false)
 		}
+		if hit.kind == "text_area" {
+			if out := s.scrollTextAreaLocked(hit, delta); out != nil {
+				return out, true
+			}
+			return ev, true
+		}
 		if hit.kind == "markdown" {
 			return s.handleMarkdownScrollLocked(hit, delta, false)
 		}
@@ -7223,16 +7296,6 @@ func (s *rtuiSession) handleAdvancedMouseLocked(hit *rtuiWidget, ev map[string]a
 			return rtuiTreeSelectEvent(hit, idx), true
 		}
 		return ev, true
-	case "log_view":
-		content := hit.contentRect(s.theme)
-		page := content.h
-		if page < 1 {
-			page = 1
-		}
-		if y < content.y+content.h/2 {
-			return s.handleLogScrollLocked(hit, -page, false)
-		}
-		return s.handleLogScrollLocked(hit, page, false)
 	case "markdown":
 		content := hit.contentRect(s.theme)
 		page := content.h

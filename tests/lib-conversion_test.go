@@ -305,3 +305,35 @@ func TestMarkdownFrontendBlocks(t *testing.T) {
 		t.Fatalf("missing inline styles: bold=%v italic=%v code=%v lines=%#v", foundBold, foundItalic, foundCode, lines)
 	}
 }
+
+func TestJSONEncodeEscapeHTMLOption(t *testing.T) {
+	v := map[string]any{
+		"maintainer": "Grafana Labs <hello@grafana.com>",
+		"url":        "https://example.test/?a=1&b=2",
+	}
+	escaped, err := stdlib["json_encode"]("", 0, nil, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es := escaped.(string)
+	if !strings.Contains(es, `\u003chello@grafana.com\u003e`) || !strings.Contains(es, `a=1\u0026b=2`) {
+		t.Fatalf("default json_encode did not HTML-escape: %q", es)
+	}
+	raw, err := stdlib["json_encode"]("", 0, nil, v, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := raw.(string)
+	if !strings.Contains(rs, `<hello@grafana.com>`) || !strings.Contains(rs, `a=1&b=2`) {
+		t.Fatalf("json_encode(raw) lost literal characters: %q", rs)
+	}
+	if strings.Contains(rs, `\u003c`) || strings.Contains(rs, `\u003e`) || strings.Contains(rs, `\u0026`) {
+		t.Fatalf("json_encode(raw) still HTML-escaped: %q", rs)
+	}
+	if strings.Contains(rs, "\n") {
+		t.Fatalf("json_encode(raw) added trailing newline: %q", rs)
+	}
+	if _, err := stdlib["json_encode"]("", 0, nil, v, "no"); err == nil {
+		t.Fatal("json_encode accepted non-bool escape option")
+	}
+}

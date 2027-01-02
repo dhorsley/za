@@ -9192,7 +9192,10 @@ Related data views:
   `command`/`label`/`value`, adding `command`/`label` to activation events.
 - `log_view` displays `items` as scrolling log lines and follows the tail by
   default (`follow: true`). Up/Down/PageUp/PageDown/Home/End and the wheel
-  scroll; reach the bottom again to resume following.
+  scroll; reach the bottom again to resume following. Optional `syntax` applies
+  either an inline Micro-compatible definition or a named system syntax file
+  (such as `"yaml"`, `"json"`, `"sh"`, or `"dockerfile"`) to each line for
+  read-only highlighting; a missing system file leaves the view plain text.
 - `markdown` renders headings, paragraphs, emphasis/code/links, lists, quotes,
   fenced code, tables, and rules with theme roles. Use
   `rt::from_md(markdown)` to create and populate one.
@@ -9361,7 +9364,10 @@ Key styling rules:
   distinct makes focus easy to follow. `hover`, `pressed`, and `button_focus`
   style interactive buttons; `dragging` and `drop_target` indicate drag state;
   `marked`, `tooltip`, and `tooltip_border` support calendar marks and
-  tooltips.
+  tooltips. Syntax highlighting applies a role's foreground and attributes over
+  the widget's base style; a syntax role inherits the widget background unless
+  that role explicitly defines `bg`, allowing intentional token backgrounds
+  (or simply omitting `bg` so tokens share the editor/input background).
 - `border_styles` defines named glyph sets using keys `tl`, `tr`, `bl`, `br`,
   `tm`, `bm`, `lm`, `rm`, `iv`, and `ih`; every glyph must be one printable
   cell. `borders` maps roles (including `default`, `panel`, `modal`,
@@ -9735,11 +9741,12 @@ are documented in H.4; read-only fields returned by `rt::get()` are in H.8.
 | `items` | array / kind-dependent | Choices for list/radio/checkbox_group/menu/dropdown/menubar, items for file/fuzzy selectors, frames for spinner, canvas rows, or palette colors for color_picker. |
 | `selected` | int ≥ 0 / `0` | Zero-based active index for lists, menus, dropdowns, tabs, radio groups, spinner frames, color picker palette, table rows, etc. Out-of-range values error where validated; renderers clamp. |
 | `placeholder` | string / `""` | Placeholder text for empty input/text_area. |
-| `syntax` | YAML string, map, or `nil` / none | For `text_area`: Micro-editor-compatible syntax definition. Supports ordered regex rules and `start`/`end` regions with nested `rules`; groups map to theme roles and optional top-level `roles` overrides. Invalid regex/structures fail `rt::set()`. |
+| `syntax` | YAML string, map, filetype name, or `nil` / none | For `text_area` and `log_view`: inline Micro-compatible definition (YAML string or map) or a filetype name such as `"yaml"`/`"json"`/`"dockerfile"`/`"sh"` loaded from the system-wide syntax directory (`/usr/local/share/za/syntax` or `/usr/share/za/syntax` on Unix; the platform's equivalent system-wide data directory on Windows). Missing or unreadable files silently leave the widget plain text. Inline definitions support ordered regex rules and `start`/`end` regions with nested `rules` and `skip`; groups map to theme roles with optional top-level `roles` overrides. Invalid inline regex/structures fail `rt::set()`. |
 | `detail` | string / `""` | Right-aligned detail text for `status_bar`. |
 | `max_length` | int ≥ 0 / `0` | Input character limit; 0 means unlimited. |
 | `cursor` | int ≥ 0 / end of text | Input/text_area cursor position in runes; setting clamps to text length and clears selection. |
 | `masked` (alias `password`) | bool / `false` | Displays input characters as mask glyphs while preserving actual text/events. |
+| `read_only` (alias `readonly`) | bool / `false` | For `input`/`text_area`: allows navigation, selection, copy, and wheel scrolling but suppresses edits, paste/cut, undo, and submit events. |
 | `activate_on_select` | bool / `false` | For `menu`: a single mouse click on an item emits `activate` immediately instead of waiting for a double-click. Keyboard activation is unchanged. |
 | `filterable` | bool / `false` | For `menu`: enables the type-to-filter query row. Non-filterable menus keep existing navigation/activation behavior. |
 | `filter_text` | string / `""` | Initial query for a filterable menu; setting it clamps `selected` to the first visible match. |
@@ -9945,7 +9952,7 @@ The remaining options are documented with their widgets in H.4:
   frames every `interval_ms` (default 100). Set `interval_ms: 0` and
   `selected` to display one frame statically. No events.
 - **`input`** (alias `text_input`) — Single-line editor with `text`,
-  `placeholder`, `max_length`, `cursor`, `masked`/`password`. Grapheme-aware
+  `placeholder`, `max_length`, `cursor`, `masked`/`password`, `read_only`. Grapheme-aware
   Left/Right/Home/End, Shift+arrow selection, Ctrl-A select all,
   Backspace/Delete, Undo/Redo (Ctrl-Z/Ctrl-Y), copy/cut/paste
   (Ctrl-C/X/V; copy/cut disabled when masked), mouse click/drag selection,
@@ -9961,15 +9968,23 @@ The remaining options are documented with their widgets in H.4:
   newline, Up/Down preserve display column across wrapped/wide text, Home/End
   are line-local, PageUp/PageDown scroll vertically, cursor stays visible via
   internal `scroll`/`scroll_x`. Ctrl-S emits `submit`; Escape emits `cancel`;
-  changes/cursor emit `change`/`cursor` with `row` and `col`. Optional
-  `syntax` enables highlighting from a Micro-compatible YAML syntax definition
-  (YAML string or parsed map): ordered regex rules and `start`/`end` region
-  rules with nested `rules`; rule groups such as `statement`, `type`,
+  changes/cursor emit `change`/`cursor` with `row` and `col`. With
+  `read_only: true`, navigation and selection remain available for copying but
+  edits/undo/submit are suppressed. Optional
+  `syntax` enables highlighting from either an inline Micro-compatible YAML
+  definition (YAML string or parsed map) or a system syntax file referenced by
+  filetype name (for example `"yaml"` or `"dockerfile"`, loaded from
+  `/usr/local/share/za/syntax/<filetype>.yaml` or
+  `/usr/share/za/syntax/<filetype>.yaml` on Unix (or the platform's
+  system-wide data directory); no per-user directories are searched). Missing
+  or unreadable system files fall back to plain text without error. Inline
+  definitions support ordered regex rules and `start`/`end` region rules with
+  nested `rules` and `skip`; rule groups such as `statement`, `type`,
   `constant.string`, `constant.number`, `constant.bool`, `comment`, `preproc`,
   `symbol.operator` map to theme roles (`accent`, `success`, `warning`,
-  `muted`, etc.; override with a top-level `roles` map). Syntax regexes use
-  Go/RE2; invalid definitions are rejected by `rt::set()`. Highlight spans are
-  cached per line and recomputed only for changed lines. Read-only
+  `muted`, `marked`, etc.; override with a top-level `roles` map). Syntax regexes use
+  Go/RE2; invalid inline definitions are rejected by `rt::set()`. Highlight
+  spans are cached per line and recomputed only for changed lines. Read-only
   `syntax_enabled`, `syntax_filetype`, and `syntax_rule_count` are exposed by
   `rt::get()`.
 - **`status_bar`** (alias `status`) — One-line reverse-styled status area

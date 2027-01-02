@@ -2027,16 +2027,22 @@ func buildConversionLib() {
 
 	}
 
-	slhelp["json_encode"] = LibHelp{in: "any", out: "string", action: "Convert value to a JSON string."}
+	slhelp["json_encode"] = LibHelp{in: "any[,bool]", out: "string", action: "Convert value to a JSON string. The optional second boolean controls HTML escaping of <, >, and & (default true, matching encoding/json; pass false to keep them literal)."}
 	stdlib["json_encode"] = func(ns string, evalfs uint32, ident *[]Variable, args ...any) (ret any, err error) {
-		if ok, err := expect_args("json_encode", args, 1, "1", "any"); !ok {
+		if ok, err := expect_args("json_encode", args, 2, "1", "any", "2", "any", "bool"); !ok {
 			return nil, err
 		}
-		b, err := json.Marshal(args[0])
-		if err != nil {
+		escapeHTML := true
+		if len(args) == 2 {
+			escapeHTML = args[1].(bool)
+		}
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(escapeHTML)
+		if err := enc.Encode(args[0]); err != nil {
 			return "", errors.New(sf("could not encode value in json_encode(): %v", err))
 		}
-		return string(b), nil
+		return strings.TrimSuffix(b.String(), "\n"), nil
 	}
 
 	slhelp["json_format"] = LibHelp{in: "string", out: "string", action: "Return a formatted JSON representation of [#i1]string[#i0], or an empty string on error."}

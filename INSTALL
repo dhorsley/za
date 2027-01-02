@@ -20,7 +20,11 @@ Copy za binary file to whichever path you want it to live on.
 
 Alternatively, keep it local to where your script is.
 
-It doesn't matter either way, it's self contained.
+The binary itself is self contained; optional stock syntax highlighting
+definitions can be installed system-wide in `/usr/local/share/za/syntax/` or
+`/usr/share/za/syntax/` (from `shared/syntax/*.yaml`; the Mon `install.sh`
+installs them under its prefix). A widget that requests a syntax filetype
+whose definition is not present on disk renders as plain text.
 
 
 LANGUAGE INSTALLATION FROM SOURCE

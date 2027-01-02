@@ -60,6 +60,7 @@ type rtuiSyntaxSpan struct {
 type rtuiSyntaxRegion struct {
 	start *regexp.Regexp
 	end   *regexp.Regexp
+	skip  *regexp.Regexp
 	role  string
 	rules []rtuiSyntaxRule
 }
@@ -84,6 +85,9 @@ type rtuiSyntaxCache struct {
 	lines []string
 	spans [][]rtuiSyntaxSpan
 }
+
+// rtuiSyntaxSystemDir overrides the standard system syntax directory for tests.
+var rtuiSyntaxSystemDir string
 
 type rtuiWidget struct {
 	id       int
@@ -192,6 +196,7 @@ type rtuiWidget struct {
 	ellipsis              bool
 	tabIndex              int
 	masked                bool
+	readOnly              bool
 	columnWidths          []int
 	cachedColumnWidths    []int
 	hscroll               bool
@@ -1152,7 +1157,7 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 		}
 		w.expand = b
 		w.expandSet = true
-	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating", "indeterminate", "tristate", "axes", "legend", "grid", "effect_loop", "show_seconds", "hour12", "range_select", "time_focused", "draggable", "droppable", "drag_ghost", "reduced_motion", "activate_on_select", "filterable":
+	case "hidden", "enabled", "focusable", "wrap", "ellipsis", "masked", "password", "read_only", "readonly", "hscroll", "resizable_columns", "multi_select", "resizable", "linked", "reorderable", "movable", "scrollable", "tile_break", "floating", "indeterminate", "tristate", "axes", "legend", "grid", "effect_loop", "show_seconds", "hour12", "range_select", "time_focused", "draggable", "droppable", "drag_ghost", "reduced_motion", "activate_on_select", "filterable":
 		b, err := needBool()
 		if err != nil {
 			return err
@@ -1170,6 +1175,8 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.ellipsis = b
 		case "masked", "password":
 			w.masked = b
+		case "read_only", "readonly":
+			w.readOnly = b
 		case "hscroll":
 			w.hscroll = b
 		case "resizable_columns":
@@ -1489,8 +1496,16 @@ func rtuiApplyWidgetOption(w *rtuiWidget, key string, value any, theme *rtuiThem
 			w.syntaxCache = rtuiSyntaxCache{}
 			return nil
 		case string:
-			if strings.TrimSpace(v) == "" {
+			trimmed := strings.TrimSpace(v)
+			if trimmed == "" {
 				w.syntax = nil
+				w.syntaxCache = rtuiSyntaxCache{}
+				return nil
+			}
+			if rtuiSyntaxFileTypeName(trimmed) {
+				// File-based definitions live in the standard system directory.
+				// A missing or unusable file falls back to plain text.
+				w.syntax = rtuiLoadSyntaxFile(trimmed)
 				w.syntaxCache = rtuiSyntaxCache{}
 				return nil
 			}
@@ -2358,6 +2373,20 @@ func (t *rtuiTheme) widgetStyle(w *rtuiWidget, role string) rtuiStyle {
 		st.attr = (st.attr &^ w.attrMask) | (w.attr & w.attrMask)
 	}
 	return rtuiQuantizeStyle(st, t.colorMode)
+}
+
+func (t *rtuiTheme) syntaxStyle(w *rtuiWidget, baseStyle rtuiStyle, role string) rtuiStyle {
+	if t == nil || role == "" {
+		return baseStyle
+	}
+	if _, ok := t.styles[role]; !ok {
+		return baseStyle
+	}
+	st := t.widgetStyle(w, role)
+	if !t.bgExplicit[role] {
+		st.bg = baseStyle.bg
+	}
+	return st
 }
 
 func (t *rtuiTheme) widgetBorder(w *rtuiWidget) (rtuiBorderChars, bool) {
@@ -5941,6 +5970,7 @@ func (w *rtuiWidget) optionsMap() map[string]any {
 	out["ellipsis"] = w.ellipsis
 	out["tab_index"] = w.tabIndex
 	out["masked"] = w.masked
+	out["read_only"] = w.readOnly
 	out["hscroll"] = w.hscroll
 	out["resizable_columns"] = w.resizableColumns
 	out["multi_select"] = w.multiSelect
@@ -6743,6 +6773,9 @@ func rtuiTableLine(values []any, widths []int) string {
 		var cell string
 		if i < len(values) {
 			cell = fmt.Sprint(values[i])
+		}
+		if widths[i] > 0 && rtuiLineDisplayWidth(cell) > widths[i] {
+			cell = rtuiEllipsisText(cell, widths[i])
 		}
 		pad := widths[i] - rtuiLineDisplayWidth(cell)
 		if pad < 0 {
@@ -10028,9 +10061,38 @@ func (r *rtuiRenderer) drawLogViewWidget(w *rtuiWidget, theme *rtuiTheme, clip r
 		role = "disabled"
 	}
 	style := theme.widgetStyle(w, role)
+	var syntaxSpans [][]rtuiSyntaxSpan
+	if w.syntax != nil {
+		rtuiSyntaxEnsureLogCache(w)
+		syntaxSpans = w.syntaxCache.spans
+	}
 	for row := 0; row < content.h && start+row < len(w.items); row++ {
 		line := fmt.Sprint(w.items[start+row])
-		r.putStyledTextClip(content.y+row, content.x, line, style, content.x, content.y+row, content.w, 1)
+		idx := start + row
+		if w.syntax == nil || idx >= len(syntaxSpans) || len(syntaxSpans[idx]) == 0 {
+			r.putStyledTextClip(content.y+row, content.x, line, style, content.x, content.y+row, content.w, 1)
+			continue
+		}
+		x := content.x
+		for _, c := range rtuiLineClusters(line) {
+			if x >= content.x+content.w {
+				break
+			}
+			cellStyle := style
+			if synRole := rtuiSyntaxRoleAt(syntaxSpans[idx], c.start); synRole != "" && theme.hasStyleRole(synRole) {
+				cellStyle = theme.syntaxStyle(w, style, synRole)
+			}
+			if c.text == "\t" {
+				nextX := content.x + ((x-content.x)/rtuiTabWidth+1)*rtuiTabWidth
+				for x < nextX && x < content.x+content.w {
+					r.putStyledTextClip(content.y+row, x, " ", cellStyle, content.x, content.y+row, content.w, 1)
+					x++
+				}
+				continue
+			}
+			r.putStyledTextClip(content.y+row, x, c.text, cellStyle, content.x, content.y+row, content.w, 1)
+			x += c.width
+		}
 	}
 }
 
@@ -10297,7 +10359,7 @@ func rtuiSyntaxResolveRole(spec *rtuiSyntaxSpec, group string) string {
 	switch {
 	case group == "statement":
 		return "accent"
-	case group == "type":
+	case strings.HasPrefix(group, "type"):
 		return "success"
 	case group == "comment":
 		return "muted"
@@ -10306,8 +10368,12 @@ func rtuiSyntaxResolveRole(spec *rtuiSyntaxSpec, group string) string {
 	case strings.HasPrefix(group, "constant.string"):
 		return "warning"
 	case strings.HasPrefix(group, "constant.number"):
-		return "warning"
+		return "success"
 	case strings.HasPrefix(group, "constant.bool"):
+		return "marked"
+	case group == "constant":
+		return "marked"
+	case strings.HasPrefix(group, "constant.specialChar"):
 		return "accent"
 	case strings.HasPrefix(group, "constant"):
 		return "warning"
@@ -10315,13 +10381,82 @@ func rtuiSyntaxResolveRole(spec *rtuiSyntaxSpec, group string) string {
 		return "accent"
 	case strings.HasPrefix(group, "symbol"):
 		return "accent"
+	case strings.HasPrefix(group, "special"):
+		return "accent"
+	case strings.HasPrefix(group, "identifier"):
+		return "success"
+	case group == "todo":
+		return "warning"
+	case group == "error":
+		return "error"
 	case strings.HasPrefix(group, "indent-char"):
 		return "muted"
-	case group == "identifier":
-		return ""
 	default:
 		return ""
 	}
+}
+
+func rtuiSyntaxFileTypeName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+				return false
+			}
+			continue
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' && r != '+' && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func rtuiStandardSyntaxDirs() []string {
+	if rtuiSyntaxSystemDir != "" {
+		return []string{rtuiSyntaxSystemDir}
+	}
+	if filepath.Separator == '\\' {
+		if pd := os.Getenv("ProgramData"); pd != "" {
+			return []string{filepath.Join(pd, "za", "syntax")}
+		}
+		return []string{`C:\ProgramData\za\syntax`}
+	}
+	return []string{"/usr/local/share/za/syntax", "/usr/share/za/syntax"}
+}
+
+func rtuiLoadSyntaxFile(name string) *rtuiSyntaxSpec {
+	if !rtuiSyntaxFileTypeName(name) {
+		return nil
+	}
+	filename := strings.ToLower(name) + ".yaml"
+	for _, dir := range rtuiStandardSyntaxDirs() {
+		data, err := os.ReadFile(filepath.Join(dir, filename))
+		if err != nil {
+			continue
+		}
+		var raw any
+		if err := yaml.Unmarshal(data, &raw); err != nil {
+			continue
+		}
+		spec, err := rtuiCompileSyntaxSpec(raw)
+		if err != nil {
+			continue
+		}
+		if spec.filetype == "" {
+			spec.filetype = strings.ToLower(name)
+		}
+		return spec
+	}
+	return nil
+}
+
+func rtuiCompileSyntaxRegionRegex(pattern string) (*regexp.Regexp, error) {
+	// Region scanning runs over a whole document; enable multiline anchors so
+	// existing Micro definitions using ^ and $ behave per line.
+	return regexp.Compile("(?m)" + pattern)
 }
 
 func rtuiParseSyntaxRules(spec *rtuiSyntaxSpec, raw any) ([]rtuiSyntaxRule, bool, error) {
@@ -10363,20 +10498,27 @@ func rtuiParseSyntaxRules(spec *rtuiSyntaxSpec, raw any) ([]rtuiSyntaxRule, bool
 				if startStr == "" {
 					return nil, false, fmt.Errorf("syntax region %q requires start", group)
 				}
-				startRE, err := regexp.Compile(startStr)
+				startRE, err := rtuiCompileSyntaxRegionRegex(startStr)
 				if err != nil {
 					return nil, false, fmt.Errorf("syntax region %q start: %v", group, err)
 				}
-				var endRE *regexp.Regexp
+				var endRE, skipRE *regexp.Regexp
 				if endStr, ok := regionMap["end"].(string); ok && endStr != "" {
-					endRE, err = regexp.Compile(endStr)
+					endRE, err = rtuiCompileSyntaxRegionRegex(endStr)
 					if err != nil {
 						return nil, false, fmt.Errorf("syntax region %q end: %v", group, err)
+					}
+				}
+				if skipStr, ok := regionMap["skip"].(string); ok && skipStr != "" {
+					skipRE, err = rtuiCompileSyntaxRegionRegex(skipStr)
+					if err != nil {
+						return nil, false, fmt.Errorf("syntax region %q skip: %v", group, err)
 					}
 				}
 				region := &rtuiSyntaxRegion{
 					start: startRE,
 					end:   endRE,
+					skip:  skipRE,
 					role:  rtuiSyntaxResolveRole(spec, group),
 				}
 				if nestedRaw, ok := regionMap["rules"]; ok && nestedRaw != nil {
@@ -10561,70 +10703,257 @@ func rtuiSyntaxApplyFlatRule(text string, byteStart, byteEnd int, rule rtuiSynta
 	}
 }
 
-func rtuiSyntaxApplyRules(text string, byteStart, byteEnd int, rules []rtuiSyntaxRule, roles []string, byteRune []int) {
-	if byteStart < 0 {
+func rtuiSyntaxRegexMatches(re *regexp.Regexp, text string, byteStart, byteEnd int, requireNonEmpty bool) [][2]int {
+	if re == nil || byteStart < 0 {
 		byteStart = 0
 	}
 	if byteEnd > len(text) {
 		byteEnd = len(text)
 	}
-	if byteStart >= byteEnd {
+	if re == nil || byteStart >= byteEnd {
+		return nil
+	}
+	ctxStart := byteStart
+	if ctxStart > 0 {
+		// Include one preceding byte so multiline ^/$ anchors see whether the
+		// range starts at a line boundary.
+		ctxStart--
+	}
+	locs := re.FindAllStringIndex(text[ctxStart:byteEnd], -1)
+	out := make([][2]int, 0, len(locs))
+	for _, loc := range locs {
+		s := ctxStart + loc[0]
+		e := ctxStart + loc[1]
+		if s < byteStart || s > byteEnd {
+			continue
+		}
+		if requireNonEmpty && e <= s {
+			continue
+		}
+		out = append(out, [2]int{s, e})
+	}
+	return out
+}
+
+func rtuiSyntaxFirstMatchAtOrAfter(matches [][2]int, pos int) int {
+	return sort.Search(len(matches), func(i int) bool {
+		return matches[i][0] >= pos
+	})
+}
+
+type rtuiSyntaxRuleRuntime struct {
+	rule   *rtuiSyntaxRule
+	flat   [][2]int
+	starts [][2]int
+	ends   [][2]int
+	skips  [][2]int
+}
+
+type rtuiSyntaxTokenizer struct {
+	text     string
+	byteRune []int
+	roles    []string
+	cache    map[*rtuiSyntaxRule]*rtuiSyntaxRuleRuntime
+}
+
+func rtuiSyntaxFlatMatches(re *regexp.Regexp, text string) [][2]int {
+	if re == nil || len(text) == 0 {
+		return nil
+	}
+	out := make([][2]int, 0)
+	for lineStart := 0; lineStart <= len(text); {
+		lineEndRel := strings.IndexByte(text[lineStart:], '\n')
+		lineEnd := len(text)
+		if lineEndRel >= 0 {
+			lineEnd = lineStart + lineEndRel
+		}
+		if lineEnd > lineStart {
+			for _, m := range re.FindAllStringIndex(text[lineStart:lineEnd], -1) {
+				if m[1] > m[0] {
+					out = append(out, [2]int{lineStart + m[0], lineStart + m[1]})
+				}
+			}
+		}
+		if lineEnd >= len(text) {
+			break
+		}
+		lineStart = lineEnd + 1
+	}
+	return out
+}
+
+func (tk *rtuiSyntaxTokenizer) runtimeRule(r *rtuiSyntaxRule) *rtuiSyntaxRuleRuntime {
+	if rt, ok := tk.cache[r]; ok {
+		return rt
+	}
+	rt := &rtuiSyntaxRuleRuntime{rule: r}
+	if r != nil {
+		if r.regex != nil {
+			rt.flat = rtuiSyntaxFlatMatches(r.regex, tk.text)
+		} else if r.region != nil {
+			if r.region.start != nil {
+				rt.starts = rtuiSyntaxRegexMatches(r.region.start, tk.text, 0, len(tk.text), true)
+			}
+			if r.region.end != nil {
+				rt.ends = rtuiSyntaxRegexMatches(r.region.end, tk.text, 0, len(tk.text), false)
+			}
+			if r.region.skip != nil {
+				rt.skips = rtuiSyntaxRegexMatches(r.region.skip, tk.text, 0, len(tk.text), false)
+			}
+		}
+	}
+	tk.cache[r] = rt
+	return rt
+}
+
+func (tk *rtuiSyntaxTokenizer) setRole(byteStart, byteEnd int, role string) {
+	if byteStart < 0 {
+		byteStart = 0
+	}
+	if byteEnd > len(tk.text) {
+		byteEnd = len(tk.text)
+	}
+	if byteEnd <= byteStart {
 		return
 	}
-	for _, rule := range rules {
-		if rule.regex != nil {
-			rtuiSyntaxApplyFlatRule(text, byteStart, byteEnd, rule, roles, byteRune)
+	startRune := tk.byteRune[byteStart]
+	endRune := tk.byteRune[byteEnd]
+	if startRune < 0 {
+		startRune = 0
+	}
+	if endRune > len(tk.roles) {
+		endRune = len(tk.roles)
+	}
+	for i := startRune; i < endRune; i++ {
+		tk.roles[i] = role
+	}
+}
+
+func (tk *rtuiSyntaxTokenizer) applyRules(rules []rtuiSyntaxRule, rangeStart, rangeEnd int) {
+	if rangeStart < 0 {
+		rangeStart = 0
+	}
+	if rangeEnd > len(tk.text) {
+		rangeEnd = len(tk.text)
+	}
+	pos := rangeStart
+	for pos < rangeEnd {
+		bestRule := -1
+		bestRT := (*rtuiSyntaxRuleRuntime)(nil)
+		bestStart, bestEnd := rangeEnd, rangeEnd
+		bestLen := -1
+		for i := range rules {
+			rt := tk.runtimeRule(&rules[i])
+			var matches [][2]int
+			if rt.rule.regex != nil {
+				matches = rt.flat
+			} else if rt.rule.region != nil && rt.rule.region.start != nil {
+				matches = rt.starts
+			} else {
+				continue
+			}
+			mi := rtuiSyntaxFirstMatchAtOrAfter(matches, pos)
+			if mi >= len(matches) {
+				continue
+			}
+			ms, me := matches[mi][0], matches[mi][1]
+			if ms < pos || ms >= rangeEnd {
+				continue
+			}
+			mlen := me - ms
+			if ms < bestStart || (ms == bestStart && mlen > bestLen) {
+				bestStart, bestEnd = ms, me
+				bestLen = mlen
+				bestRule = i
+				bestRT = rt
+			}
+		}
+		if bestRule < 0 || bestRT == nil {
+			break
+		}
+		r := bestRT.rule
+		if r.regex != nil {
+			end := bestEnd
+			if end > rangeEnd {
+				end = rangeEnd
+			}
+			tk.setRole(bestStart, end, r.role)
+			if end <= bestStart {
+				pos = bestStart + 1
+			} else {
+				pos = end
+			}
 			continue
 		}
-		if rule.region == nil || rule.region.start == nil {
-			continue
+		region := r.region
+		startPos := bestStart
+		contentStart := bestEnd
+		if contentStart < startPos {
+			contentStart = startPos
 		}
-		pos := byteStart
-		for pos < byteEnd {
-			loc := rule.region.start.FindStringIndex(text[pos:byteEnd])
-			if loc == nil {
+		if contentStart > rangeEnd {
+			contentStart = rangeEnd
+		}
+		endPos := rangeEnd
+		nextPos := rangeEnd
+		endMarkerStart := rangeEnd
+		if region.end != nil {
+			searchPos := contentStart
+			for searchPos <= rangeEnd {
+				ei := rtuiSyntaxFirstMatchAtOrAfter(bestRT.ends, searchPos)
+				if ei >= len(bestRT.ends) || bestRT.ends[ei][0] > rangeEnd {
+					break
+				}
+				es, ee := bestRT.ends[ei][0], bestRT.ends[ei][1]
+				si := rtuiSyntaxFirstMatchAtOrAfter(bestRT.skips, searchPos)
+				if si < len(bestRT.skips) && bestRT.skips[si][1] > bestRT.skips[si][0] && bestRT.skips[si][0] <= es && bestRT.skips[si][0] < rangeEnd {
+					next := bestRT.skips[si][1]
+					if next <= searchPos {
+						next = searchPos + 1
+					}
+					searchPos = next
+					continue
+				}
+				endMarkerStart = es
+				endPos = ee
+				if endPos > rangeEnd {
+					endPos = rangeEnd
+				}
+				nextPos = endPos
 				break
 			}
-			startPos := pos + loc[0]
-			contentStart := pos + loc[1]
-			if contentStart < startPos {
-				contentStart = startPos
+		}
+		if endPos > startPos {
+			tk.setRole(startPos, endPos, r.role)
+		}
+		if len(region.rules) > 0 {
+			contentEnd := endMarkerStart
+			if contentEnd > endPos {
+				contentEnd = endPos
 			}
-			endPos := byteEnd
-			nextPos := byteEnd
-			if rule.region.end != nil {
-				sub := text[contentStart:byteEnd]
-				if eloc := rule.region.end.FindStringIndex(sub); eloc != nil {
-					endPos = contentStart + eloc[1]
-					nextPos = endPos
-				}
-			}
-			if endPos > startPos {
-				startRune := byteRune[startPos]
-				endRune := byteRune[endPos]
-				if startRune < 0 {
-					startRune = 0
-				}
-				if endRune > len(roles) {
-					endRune = len(roles)
-				}
-				for i := startRune; i < endRune; i++ {
-					roles[i] = rule.role
-				}
-				if len(rule.region.rules) > 0 {
-					rtuiSyntaxApplyRules(text, contentStart, endPos, rule.region.rules, roles, byteRune)
-				}
-			}
-			if nextPos <= pos {
-				pos = startPos + 1
-			} else {
-				pos = nextPos
-			}
-			if pos < startPos {
-				pos = startPos + 1
+			if contentEnd > contentStart {
+				tk.applyRules(region.rules, contentStart, contentEnd)
 			}
 		}
+		if nextPos <= pos {
+			pos = startPos + 1
+		} else {
+			pos = nextPos
+		}
+		if pos <= startPos {
+			pos = startPos + 1
+		}
 	}
+}
+
+func rtuiSyntaxApplyRules(text string, byteStart, byteEnd int, rules []rtuiSyntaxRule, roles []string, byteRune []int) {
+	tk := &rtuiSyntaxTokenizer{
+		text:     text,
+		byteRune: byteRune,
+		roles:    roles,
+		cache:    make(map[*rtuiSyntaxRule]*rtuiSyntaxRuleRuntime),
+	}
+	tk.applyRules(rules, byteStart, byteEnd)
 }
 
 func rtuiSyntaxTokenizeDocument(spec *rtuiSyntaxSpec, text string, lines []string) [][]rtuiSyntaxSpan {
@@ -10680,6 +11009,43 @@ func rtuiSyntaxEnsureCache(w *rtuiWidget) {
 	w.syntaxCache = rtuiSyntaxCache{
 		valid: true,
 		text:  w.text,
+		lines: lines,
+		spans: spans,
+	}
+}
+
+func rtuiSyntaxEnsureLogCache(w *rtuiWidget) {
+	if w == nil || w.syntax == nil {
+		if w != nil {
+			w.syntaxCache = rtuiSyntaxCache{}
+		}
+		return
+	}
+	lines := make([]string, len(w.items))
+	for i, item := range w.items {
+		lines[i] = fmt.Sprint(item)
+	}
+	joined := strings.Join(lines, "\n")
+	if w.syntaxCache.valid && w.syntaxCache.text == joined && len(w.syntaxCache.lines) == len(lines) {
+		return
+	}
+	spec := w.syntax
+	var spans [][]rtuiSyntaxSpan
+	if spec.hasRegions {
+		spans = rtuiSyntaxTokenizeDocument(spec, joined, lines)
+	} else {
+		spans = make([][]rtuiSyntaxSpan, len(lines))
+		for i, line := range lines {
+			if w.syntaxCache.valid && i < len(w.syntaxCache.lines) && w.syntaxCache.lines[i] == line && i < len(w.syntaxCache.spans) {
+				spans[i] = w.syntaxCache.spans[i]
+			} else {
+				spans[i] = rtuiSyntaxTokenizeFlatLine(spec, line)
+			}
+		}
+	}
+	w.syntaxCache = rtuiSyntaxCache{
+		valid: true,
+		text:  joined,
 		lines: lines,
 		spans: spans,
 	}
@@ -10798,7 +11164,7 @@ func (r *rtuiRenderer) drawTextAreaWidget(w *rtuiWidget, theme *rtuiTheme, clip 
 				absEnd := lineBase + c.end
 				if li < len(syntaxSpans) {
 					if role := rtuiSyntaxRoleAt(syntaxSpans[li], c.start); role != "" {
-						style = theme.widgetStyle(w, role)
+						style = theme.syntaxStyle(w, baseStyle, role)
 					}
 				}
 				if w.inputSelect >= 0 && lo < hi && absStart < hi && absEnd > lo {

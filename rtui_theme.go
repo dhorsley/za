@@ -32,6 +32,7 @@ type rtuiProgressGlyphs struct {
 
 type rtuiTheme struct {
 	styles       map[string]rtuiStyle
+	bgExplicit   map[string]bool
 	borderStyles map[string]rtuiBorderChars
 	borderRoles  map[string]string
 	glyphs       map[string]string
@@ -48,6 +49,7 @@ func rtuiSingleBorder() rtuiBorderChars {
 func defaultRTUITheme() *rtuiTheme {
 	t := &rtuiTheme{
 		styles:       make(map[string]rtuiStyle),
+		bgExplicit:   make(map[string]bool),
 		borderStyles: make(map[string]rtuiBorderChars),
 		borderRoles:  make(map[string]string),
 		glyphs:       make(map[string]string),
@@ -132,12 +134,18 @@ func defaultRTUITheme() *rtuiTheme {
 	t.glyphs["scrollbar_track"] = "░"
 	t.glyphs["scrollbar_thumb"] = "█"
 	t.glyphs["meter"] = "■"
+	for role, st := range t.styles {
+		if st.bg != 0 {
+			t.bgExplicit[role] = true
+		}
+	}
 	return t
 }
 
 func (t *rtuiTheme) clone() *rtuiTheme {
 	c := &rtuiTheme{
 		styles:       make(map[string]rtuiStyle, len(t.styles)),
+		bgExplicit:   make(map[string]bool, len(t.bgExplicit)),
 		borderStyles: make(map[string]rtuiBorderChars, len(t.borderStyles)),
 		borderRoles:  make(map[string]string, len(t.borderRoles)),
 		glyphs:       make(map[string]string, len(t.glyphs)),
@@ -148,6 +156,9 @@ func (t *rtuiTheme) clone() *rtuiTheme {
 	}
 	for k, v := range t.styles {
 		c.styles[k] = v
+	}
+	for k, v := range t.bgExplicit {
+		c.bgExplicit[k] = v
 	}
 	for k, v := range t.borderStyles {
 		c.borderStyles[k] = v
@@ -396,10 +407,12 @@ func (t *rtuiTheme) applyStyleMap(role string, raw any) error {
 		return fmt.Errorf("style %q must be a map", role)
 	}
 	st := t.styles[role]
-	if _, ok := values["fg"]; !ok {
+	_, hasFG := values["fg"]
+	_, hasBG := values["bg"]
+	if !hasFG {
 		st.fg = 0
 	}
-	if _, ok := values["bg"]; !ok {
+	if !hasBG {
 		st.bg = 0
 	}
 	colorSet := false
@@ -462,6 +475,7 @@ func (t *rtuiTheme) applyStyleMap(role string, raw any) error {
 		st.attr &^= rtuiAttrReverse
 	}
 	t.styles[role] = st
+	t.bgExplicit[role] = hasBG && st.bg != 0
 	return nil
 }
 
